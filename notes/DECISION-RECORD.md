@@ -2492,3 +2492,34 @@ the Tools tab line, three on `timeout_ms` (default, asked-for, ceiling and zero)
 test that a child allocating past the ceiling is ended by the job. The three tests whose text asserted a lowercase
 label — `create a new folder`, `privacy`, `q quit`, `built in`, `admitted` — were updated rather than the labels, which
 is the right direction for a change a person asked for.
+
+## Part 35 — being the agent, and finding the field that was missing (after 1.6.0)
+
+The owner asked whether an agent outside this project could be let into a session. The only honest way to answer was to
+write one and try: `agent/px_agent.py` holds an Ed25519 key, signs `px1sig-v1` requests, and speaks nothing but the
+endpoints in the spec. Against a session started with `proxtrace serve`, it paired, was admitted, read, listed, wrote,
+took its own write back, and was refused `px1.jail.parent_escape` when it tried `../../etc/passwd`. The wire is the
+wire, which is what the test suite has been saying all along — from the inside.
+
+### D-127. The admission never told the agent the session id it has to sign with
+
+Found in the first minute of being an agent, and it is a hole rather than a nicety. Every request after pairing is
+signed over `…\nSESSION`, and `authenticate` compares that against the session's own id — but the id was only ever
+printed to a terminal (`session: ses_…` in `serve`), never shown in the window, and never returned to the agent. So an
+agent could complete the handshake and then have no string to sign with: a real agent could pair against a window and
+be stuck, and nobody would see why.
+
+It broke the spec as written, too: §5.4's pair status response has carried `session_id` since the first draft. The
+build stopped one field short.
+
+`POST /px1/pair/prove` now answers `{"state":"admitted","name":…,"session":…}`. It is safe because the code is
+redeemed against the candidate key (`candidate_public`), so the answer only ever reaches the key that asked; and the
+session id is not a secret — §6.5 binds it to the tunnel address as a staleness control, not as a password. The test in
+`app.rs` asserts the admission carries the id *and* that it is the same one the session is using, because a field that
+is present but wrong would be worse than one that is absent.
+
+### Counting, so far
+
+446 tests still, plus the assertion above rather than a new test. The client is not part of the build: it lives in
+`agent/` as a tool for testing the wire from the outside, and it is the only thing in this repository that is not
+Rust.

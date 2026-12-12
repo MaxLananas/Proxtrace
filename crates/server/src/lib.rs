@@ -234,7 +234,21 @@ impl Server {
             Ok(agent) => {
                 self.kernel().set_state(proxtrace_core::session::State::Admitted);
                 let _ = self.notices.send(Notice::Paired { name: agent.name.clone(), public: agent.public });
-                json_response(200, "OK", ok(id, now_ms, json!({ "state": "admitted", "name": agent.name })))
+                // The session id goes back with the admission, and this is the only moment it can: every later
+                // request has to be signed with it, so a handshake that withholds it leaves the agent holding a key
+                // it has no way to use. It is not a secret — §6.5 binds it to the tunnel address as a staleness
+                // control, not as a password — and it is only ever answered to the key that asked, because the code
+                // is redeemed against `candidate_public`. Spec §5.4 has returned it here since the beginning; the
+                // build stopped one field short.
+                json_response(
+                    200,
+                    "OK",
+                    ok(
+                        id,
+                        now_ms,
+                        json!({ "state": "admitted", "name": agent.name, "session": self.session_id }),
+                    ),
+                )
             }
             Err(error) => {
                 if let Some(name) = self.room.candidate_name().map(|n| n.to_string()) {

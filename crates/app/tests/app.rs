@@ -194,6 +194,10 @@ fn nothing_is_answered_until_a_human_hands_over_the_code() {
         &request(&agent, "POST", "/px1/pair/prove", &stolen, proxtrace_server::PAIR_SESSION, "n4"),
     );
     assert_eq!(status, 200, "{}", reply);
+    // The admission carries the session id, because every request from here on is signed with it and there is no
+    // other moment an agent can be told. Without this field a real agent pairs and then cannot say anything.
+    assert!(reply.contains("\"session\":\""), "the admission did not carry the session id: {}", reply);
+    assert!(reply.contains(&session), "the session id in the reply is not the one this session uses: {}", reply);
     let paired = running.expect("paired:");
     assert_eq!(paired, "laptop");
 
