@@ -2737,3 +2737,48 @@ connection, which is exactly what it is, and everything else carries on being an
 No queue of questions: one at a time, oldest first, because two questions on one screen is a person answering the
 second one blind. No "always ask for this folder" shortcut while answering, because that is a mode change disguised as
 a keypress, and there is already a place for modes.
+
+# Part 39 — the freeze, and two notes that became fixes (1.8.1)
+
+### D-141. Drawing must never wait for the wire (the freeze, found by the owner using it)
+
+The owner's words: "weird it freezes the terminal and i cant do anything." With a write held waiting for them, the
+window stopped drawing and stopped reading keys, and the only way out was to wait out the two-minute timeout.
+
+The cause was mine and it was one line of architecture: `Live::view()` read the journal through the server's lock, so
+every frame depended on the same mutex a held request was holding. The person was locked out of the window by the very
+question the window was showing them.
+
+The fix is not a shorter wait. The window now holds the kernel itself — the same `Arc<Mutex<Kernel>>` the server
+uses — and draws from that, keeping the agent's name from the notice that announced it. The wire is not in the drawing
+path at all any more, which is how it should always have been: one of them can be busy, and it should never be the one
+in front of the person.
+
+### D-142. A request is three steps, and the question is in the middle one (D-140, fixed)
+
+`precheck` (parse, version, signature) — then the gate, **with no lock held** — then `answer`. One connection is one
+thread. A question therefore costs a thread and a connection instead of the whole program, and the 502s the tunnel was
+returning while a question was up no longer happen.
+
+The measurement, and it is the one that matters: with a write held and unanswered, `fs.list` came back in 120 ms and
+`hello` in 124 ms. Before, both waited for the person, or for the tunnel to give up.
+
+Two regression tests pin it, because this is the kind of bug that comes back quietly: one holds the server's lock in a
+thread and asserts that drawing finishes in under 200 ms, the other answers a question from a second thread while a
+write is still held.
+
+### D-143. Windows gets an uninstall entry without being asked (D-139, fixed)
+
+`ensure_registered` runs before the first frame: if there is no `HKCU` uninstall entry, or the one there names a
+different version, it writes it. Per-user, no elevation, and its only purpose is the uninstall that removes the
+program and this key with it. A stale entry is worse than none — the list offers to uninstall and nothing happens —
+so the version is checked rather than assumed, and the uninstall string is the program that is running now.
+
+On a platform without such a list nothing is said: a program that complains about a missing Windows feature on Linux
+is a program people stop reading.
+
+### Counting
+
+497 tests, one of them opt-in. New this release: the freeze test (drawing under a held lock), the three-step loop
+(a question does not block another request), one question at a time (oldest first), and one on the app not claiming an
+installer it cannot write.

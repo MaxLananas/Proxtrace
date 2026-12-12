@@ -211,6 +211,19 @@ fn the_policy_command_says_what_a_folder_allows_and_refuses_what_it_cannot_enfor
 }
 
 #[test]
+fn the_window_says_what_it_did_about_the_installed_apps_entry() {
+    // Windows is where the entry exists, and this machine is not Windows, so the honest thing to check here is that
+    // the app neither claims an entry it did not write nor fails to start over it. The Windows path is the same call.
+    let (text, ok) = watch("register-note", &["q"], &[]);
+    assert!(ok, "the window did not close cleanly:\n{}", text);
+    assert!(
+        !text.contains("installed apps entry could not be written"),
+        "the app complained about a per-platform gap on a platform that has no such list:\n{}",
+        text
+    );
+}
+
+#[test]
 fn the_permission_list_can_be_read_and_changed_from_the_command_line() {
     let base = home("perms");
     std::fs::create_dir_all(base.join("ws")).unwrap();

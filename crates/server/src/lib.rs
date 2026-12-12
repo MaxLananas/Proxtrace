@@ -46,6 +46,15 @@ pub const ID_HEADER: &str = "x-px-id";
 /// is a constant rather than an empty string so a missing session header is a refusal, not a coincidence.
 pub const PAIR_SESSION: &str = "pair";
 
+/// A request that has been parsed and authenticated, and is waiting only to be done.
+///
+/// It exists so the two halves of a request can happen with something else in between: the question, which takes as
+/// long as a person takes. Everything the answer needs is in here.
+pub struct Prechecked {
+    parsed: Parsed,
+    id: String,
+}
+
 pub struct Server {
     /// Shared with the screen, because a person at the keyboard may take a write back without an agent asking.
     /// One kernel, one lock, and every entry point goes through it.
@@ -151,31 +160,74 @@ impl Server {
 
     /// One request in, one response out. Pure apart from the kernel call, so every test below can drive it
     /// without a socket.
+    ///
+    /// This is the whole of it in one call, question included: it parses, authenticates, asks a person if the
+    /// permission list says to, and answers. A socket uses the two halves separately — see [`Server::precheck`] and
+    /// [`Server::answer`] — so that the waiting can happen without this lock held.
     pub fn handle(&mut self, raw: &[u8], now_ms: u64) -> Response {
+        let checked = match self.precheck(raw, now_ms) {
+            Ok(checked) => checked,
+            Err(refusal) => return refusal,
+        };
+        if let Some(refusal) = self.gate(&checked, now_ms) {
+            return refusal;
+        }
+        self.answer(checked, now_ms)
+    }
+
+    /// The half that decides whether the request is even a request: parse, version, pairing, signature.
+    ///
+    /// Everything here is cheap and finishes. It returns what the answer needs, so the caller can go away and hold a
+    /// question without this server — or its lock — being held too.
+    pub fn precheck(&mut self, raw: &[u8], now_ms: u64) -> Result<Prechecked, Response> {
         let parsed = match http1::parse(raw) {
             Ok(p) => p,
-            Err(ParseError::Malformed) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
-            Err(ParseError::TooLarge) => return plain(413, "Payload Too Large", codes::TOO_LARGE, now_ms),
+            Err(ParseError::Malformed) => return Err(plain(400, "Bad Request", codes::BAD_REQUEST, now_ms)),
+            Err(ParseError::TooLarge) => return Err(plain(413, "Payload Too Large", codes::TOO_LARGE, now_ms)),
         };
 
         // The version first. A client that speaks something else may format everything else in a way the rest
         // of this file would misread, so no other header is trusted until this one is right.
         if parsed.header(PROTO_HEADER) != Some(PROTOCOL) {
-            return plain(400, "Bad Request", codes::PROTO_VERSION_UNSUPPORTED, now_ms);
+            return Err(plain(400, "Bad Request", codes::PROTO_VERSION_UNSUPPORTED, now_ms));
         }
 
         let id = parsed.header(ID_HEADER).unwrap_or("-").to_string();
 
         // The door, answered before the gate, because someone has to be able to knock before they can be let in.
         if parsed.target.starts_with("/px1/pair/") {
-            return self.pairing_route(&parsed, &id, now_ms);
+            return Err(self.pairing_route(&parsed, &id, now_ms));
         }
 
         if let Err(refusal) = self.authenticate(&parsed, now_ms) {
-            return refusal;
+            return Err(refusal);
         }
 
-        self.route(&parsed, &id, now_ms)
+        Ok(Prechecked { parsed, id })
+    }
+
+    /// The second half: do the thing. It trusts the request, because it was checked in [`Server::precheck`] and the
+    /// gate has already been asked about it.
+    pub fn answer(&mut self, checked: Prechecked, now_ms: u64) -> Response {
+        self.route(&checked.parsed, &checked.id, now_ms)
+    }
+
+    /// The permission gate, for callers that hold this lock anyway.
+    ///
+    /// A socket does not use this: it takes the two shared halves with [`Server::ask_desk`] and [`Server::modes`],
+    /// lets go of the lock, and calls [`gate`] directly, so a question costs a thread rather than the whole server.
+    pub fn gate(&self, checked: &Prechecked, now_ms: u64) -> Option<Response> {
+        gate(checked, &self.perms, &self.desk, now_ms)
+    }
+
+    /// Where questions wait, and what each tool does unasked. Cloned rather than borrowed, which is the point: the
+    /// question outlives the lock.
+    pub fn ask_desk(&self) -> AskDesk {
+        self.desk.clone()
+    }
+
+    pub fn modes(&self) -> Arc<Mutex<ToolPerms>> {
+        self.perms.clone()
     }
 
     /// Every way of being unauthenticated ends in the same response. The reason goes to the caller of this
@@ -324,17 +376,6 @@ impl Server {
         let post = parsed.method == "POST";
         let method_only = || plain(405, "Method Not Allowed", codes::WRONG_METHOD, now_ms);
 
-        // The permission gate comes before every other decision, because it decides whether there is a decision to
-        // make at all. A tool set to deny never reaches the folder, and a tool set to ask reaches it only after a
-        // person has said yes. Only the method is checked first: a GET where a POST belongs is malformed, not
-        // something to hold a person up about.
-        if post {
-            if let Some(tool) = tool_for(path) {
-                if let Some(refusal) = self.permit(tool, parsed, now_ms, id) {
-                    return refusal;
-                }
-            }
-        }
 
         match path {
             "/px1/hello" => {
@@ -632,39 +673,6 @@ impl Server {
         }
     }
 
-    /// Ask the permission list about one tool, and hold the request while a person decides.
-    ///
-    /// `None` means it may go ahead. `Some` is the refusal that goes back to the agent, and it is returned rather than
-    /// an error so the shape of the wire never changes: every refusal is a code, a sentence and sometimes a hint.
-    fn permit(&mut self, tool: &str, parsed: &Parsed, now_ms: u64, id: &str) -> Option<Response> {
-        let mode = {
-            let perms = self.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            perms.mode(tool)
-        };
-        match mode {
-            Mode::Auto => None,
-            Mode::Deny => Some(permission_refusal(
-                tool,
-                &format!("{} is set to deny, so this did not run", tool),
-                "the person at the window can change this on the Policy tab",
-                now_ms,
-                id,
-            )),
-            Mode::Ask => {
-                let summary = what_it_wants(tool, parsed);
-                let answer = self.desk.raise(tool, &summary, now_ms);
-                if answer.is_accept() {
-                    return None;
-                }
-                let hint = match &answer {
-                    Answer::DenyNote(_) => "the person said why; that sentence is the whole answer",
-                    _ => "waiting for a person is the default for a tool that changes something",
-                };
-                Some(permission_refusal(tool, &answer.detail(tool), hint, now_ms, id))
-            }
-        }
-    }
-
     fn tool_list(&self) -> Vec<Value> {
         self.tools
             .list()
@@ -851,6 +859,53 @@ fn tool_refusal(tool: &str, code: &str, message: &str, now_ms: u64, id: &str) ->
     tool_error_response(error, now_ms, id)
 }
 
+/// The permission gate: what a call would do, and what a person said if they were asked.
+///
+/// Free rather than a method, and taking the two shared things by reference, because the whole point is that it can be
+/// called with no lock held: a question takes as long as a person takes, and everything else in the program has to
+/// keep working while it is up.
+///
+/// `None` means the request may go ahead. `Some` is the refusal that goes back to the agent, in the shape every other
+/// refusal has.
+pub fn gate(
+    checked: &Prechecked,
+    perms: &Arc<Mutex<ToolPerms>>,
+    desk: &AskDesk,
+    now_ms: u64,
+) -> Option<Response> {
+    let path = checked.parsed.target.split('?').next().unwrap_or("");
+    if checked.parsed.method != "POST" {
+        return None;
+    }
+    let tool = tool_for(path)?;
+    let mode = {
+        let perms = perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        perms.mode(tool)
+    };
+    match mode {
+        Mode::Auto => None,
+        Mode::Deny => Some(permission_refusal(
+            tool,
+            &format!("{} is set to deny, so this did not run", tool),
+            "the person at the window can change this on the Policy tab",
+            now_ms,
+            &checked.id,
+        )),
+        Mode::Ask => {
+            let summary = what_it_wants(tool, &checked.parsed);
+            let answer = desk.raise(tool, &summary, now_ms);
+            if answer.is_accept() {
+                return None;
+            }
+            let hint = match &answer {
+                Answer::DenyNote(_) => "the person said why; that sentence is the whole answer",
+                _ => "waiting for a person is the default for a tool that changes something",
+            };
+            Some(permission_refusal(tool, &answer.detail(tool), hint, now_ms, &checked.id))
+        }
+    }
+}
+
 /// Which tool a path belongs to, or none when the request is not a tool at all.
 ///
 /// Pairing and `hello` are not tools: they are how an agent becomes somebody the tools can be asked about, so putting
@@ -978,9 +1033,11 @@ pub fn read_request(stream: &mut impl Read) -> Result<Vec<u8>, ParseError> {
     }
 }
 
-/// The same loop, for an app that keeps its own handle on the server. One request per connection, and the lock is
-/// taken for exactly as long as a request takes, so the screen never waits behind a scan and a scan never waits
-/// behind a redraw.
+/// The same loop, for an app that keeps its own handle on the server.
+///
+/// **One connection is one thread.** That is not for speed: it is because a request whose permission is `ask` waits
+/// for a person, and a person takes as long as a person takes. On a single accept loop that wait stops every other
+/// request behind it, and a tunnel in front of it starts answering 502 for an app that is working perfectly well.
 pub fn serve_shared(listener: TcpListener, server: Arc<Mutex<Server>>) -> std::io::Result<()> {
     for accepted in listener.incoming() {
         let mut stream = match accepted {
@@ -988,18 +1045,48 @@ pub fn serve_shared(listener: TcpListener, server: Arc<Mutex<Server>>) -> std::i
             Err(_) => continue,
         };
         let at = now_ms();
-        let response = match read_request(&mut stream) {
-            Ok(raw) => {
-                let mut guard = server.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.handle(&raw, at)
+        let raw = match read_request(&mut stream) {
+            Ok(raw) => raw,
+            Err(ParseError::Malformed) => {
+                let _ = stream.write_all(&plain(400, "Bad Request", codes::BAD_REQUEST, at).encode());
+                continue;
             }
-            Err(ParseError::Malformed) => plain(400, "Bad Request", codes::BAD_REQUEST, at),
-            Err(ParseError::TooLarge) => plain(413, "Payload Too Large", codes::TOO_LARGE, at),
+            Err(ParseError::TooLarge) => {
+                let _ = stream.write_all(&plain(413, "Payload Too Large", codes::TOO_LARGE, at).encode());
+                continue;
+            }
         };
-        let _ = stream.write_all(&response.encode());
-        let _ = stream.flush();
+        let holder = server.clone();
+        std::thread::spawn(move || {
+            let response = one_request(&holder, &raw, at);
+            let _ = stream.write_all(&response.encode());
+            let _ = stream.flush();
+        });
     }
     Ok(())
+}
+
+/// One request in three steps, and the lock is held in the first and the last of them only.
+///
+/// 1. Check it: parse, version, signature. Cheap, and it finishes.
+/// 2. Ask, when the permission list says to. **No lock is held here**, which is the whole point: the question can take
+///    two minutes, and the rest of the program carries on being a program while it is up.
+/// 3. Do it.
+fn one_request(server: &Arc<Mutex<Server>>, raw: &[u8], at: u64) -> Response {
+    fn lock(server: &Arc<Mutex<Server>>) -> MutexGuard<'_, Server> {
+        server.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    let (checked, desk, modes) = {
+        let mut guard = lock(server);
+        match guard.precheck(raw, at) {
+            Ok(checked) => (checked, guard.ask_desk(), guard.modes()),
+            Err(refusal) => return refusal,
+        }
+    };
+    if let Some(refusal) = gate(&checked, &modes, &desk, at) {
+        return refusal;
+    }
+    lock(server).answer(checked, at)
 }
 
 /// Accept until the listener closes. One request per connection, one response, then close.

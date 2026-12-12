@@ -13,6 +13,7 @@ use crate::settings::{self, Settings, WorkspacePolicy, ENFORCED};
 use crate::fetch::{self, Helper, Progress};
 use crate::toolbox_folder;
 use std::path::Path;
+use proxtrace_core::kernel::Kernel;
 use proxtrace_core::perm::{Mode, ToolPerms};
 use proxtrace_server::ask::{Answer, AskDesk};
 use proxtrace_screen::hint::HintBox;
@@ -137,6 +138,13 @@ pub struct Live {
     pub typing: Option<Typing>,
     /// The lent folders as read, so the kernel can be given exactly what the line above describes.
     pub lent: crate::lend::Parsed,
+    /// The same kernel the server uses, held directly. The window draws from this rather than through the server,
+    /// because a request that is waiting for a person holds the server for as long as it waits — and a window that
+    /// cannot draw is a window that cannot answer the question it is showing.
+    pub kernel: Arc<Mutex<Kernel>>,
+    /// The name of the agent that is in, kept here for the same reason: asking the server would be a second thing
+    /// that stops when a question does.
+    pub agent_name: Option<String>,
     /// Where a request is waiting for a person. Shared with the server thread that is holding the request.
     pub desk: AskDesk,
     /// What each tool does unasked. Shared with the server for the same reason the desk is.
@@ -168,6 +176,8 @@ impl Live {
         started_ms: u64,
         desk: AskDesk,
         perms: Arc<Mutex<ToolPerms>>,
+        kernel: Arc<Mutex<Kernel>>,
+        agent_name: Option<String>,
     ) -> Live {
         // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
         // nobody waits for an agent that cannot arrive.
@@ -199,6 +209,8 @@ impl Live {
             handoff_note: String::new(),
             typing: None,
             lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
+            kernel,
+            agent_name,
             desk,
             perms,
             announced_ask: 0,
@@ -334,6 +346,7 @@ impl Live {
                     self.output.push(format!("pairing: {} was refused ({})", name, code));
                 }
                 Notice::Paired { name, public } => {
+                    self.agent_name = Some(name.clone());
                     self.code = None;
                     self.hint.set(format!("{} is in", name));
                     self.output.push(format!("paired: {}", name));
@@ -466,8 +479,7 @@ impl Live {
     pub fn undo(&mut self) {
         let now = proxtrace_server::now_ms();
         let outcome = {
-            let server = self.lock();
-            let mut kernel = server.kernel();
+            let mut kernel = self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             kernel.undo_last(now)
         };
         match outcome {
@@ -993,14 +1005,14 @@ impl Live {
 
     pub fn forget_agent(&mut self) {
         self.lock().forget_agent();
+        self.agent_name = None;
         self.code = None;
         self.hint.set("forgotten. the next agent has to pair from the beginning.");
     }
 
     /// Start the app with a policy read from disk. Called once, before anything is served.
     pub fn apply_policy(&self) {
-        let server = self.lock();
-        let mut kernel = server.kernel();
+        let mut kernel = self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         kernel.set_policy(self.policy.to_kernel());
         kernel.set_ignores(self.ignoring.clone());
         kernel.set_lent(self.lent.lent.clone());
@@ -1033,9 +1045,8 @@ impl Live {
 impl Screen for Live {
     fn view(&self) -> View {
         let (state, agent, ops, remaining, journal, limit) = {
-            let server = self.lock();
-            let kernel = server.kernel();
-            let agent = server.room().paired().map(|paired| paired.name.clone());
+            let kernel = self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let agent = self.agent_name.clone();
             let journal = kernel.journal();
             (
                 kernel.state().as_str().to_string(),
@@ -1425,7 +1436,7 @@ mod tests {
         let desk = AskDesk::attended();
         let perms = Arc::new(Mutex::new(ToolPerms::new()));
         let kernel = Arc::new(Mutex::new(kernel));
-        let server = Server::new_shared(kernel, PairingRoom::new(), "ses_test", notices, Box::new(NoTools))
+        let server = Server::new_shared(kernel.clone(), PairingRoom::new(), "ses_test", notices, Box::new(NoTools))
             .answering_to(desk.clone(), perms.clone());
         let live = Live::new(
             Arc::new(Mutex::new(server)),
@@ -1442,6 +1453,8 @@ mod tests {
             0,
             desk.clone(),
             perms,
+            kernel,
+            None,
         );
         (live, desk)
     }
@@ -1531,6 +1544,49 @@ mod tests {
         assert!(live.typing.is_none(), "escape should abandon the note");
         live.key(Key::Character('n'));
         assert_eq!(holding.join().unwrap(), Answer::Deny);
+    }
+
+    #[test]
+    fn the_window_still_draws_while_a_request_is_holding_the_server() {
+        // Found by being the agent on the far end: a held write took the server's lock, a frame needed the same lock
+        // to read the journal, and the window stopped drawing *and* stopped reading keys — so the question it was
+        // showing could not be answered and the person was locked out until the timeout ran out. The window draws
+        // from its own handle on the kernel now; this test holds the server and checks that drawing does not care.
+        let (mut live, desk) = a_window("drawing");
+        let held = {
+            let desk = desk.clone();
+            std::thread::spawn(move || desk.raise("fs.write", "write notes.md", 1_000))
+        };
+        for _ in 0..300 {
+            if desk.head().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let holding = {
+            let server = live.server.clone();
+            std::thread::spawn(move || {
+                let guard = server.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::thread::sleep(Duration::from_millis(700));
+                drop(guard);
+            })
+        };
+        // Let the guard be taken before the frame is drawn.
+        std::thread::sleep(Duration::from_millis(150));
+        let started = std::time::Instant::now();
+        let view = live.view();
+        let drawn = started.elapsed();
+        assert!(
+            drawn < Duration::from_millis(200),
+            "drawing waited {:?} for a lock a held request is holding",
+            drawn
+        );
+        assert_eq!(view.ask.map(|ask| ask.line()), Some("fs.write wants to write notes.md".to_string()));
+        // The keys work too, while the server is still held: answering a question is the desk's business, and the
+        // desk is not the server.
+        live.key(Key::Character('n'));
+        assert_eq!(held.join().unwrap(), Answer::Deny);
+        holding.join().unwrap();
     }
 
     #[test]

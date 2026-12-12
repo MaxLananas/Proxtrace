@@ -940,6 +940,29 @@ running for an hour.
 line says the sound is off rather than pretending to have made one. The finer notification tiers of D-52 remain
 unbuilt; this is one switch, and it is named as one switch.
 
+### 8.2k A question must not stop the program (added in 1.8.1)
+
+Found the same day, from the other side of the tunnel. A write was held waiting for a person, and the person found
+that **the window had frozen**: the frame read the journal through the server's lock, the held request was holding
+that lock, and so the drawing stopped — and with it the key that would have answered the question. The app was locked
+out for the full two minutes with its own question on screen.
+
+A second request from the agent got a 502 from the tunnel for the same reason: the accept loop served one connection
+at a time, and the held one had the loop.
+
+Two rules come out of it, and both are now structural rather than remembered:
+
+**The window draws from its own handle on the kernel.** It never asks the server what is happening, because the server
+is the part that can be busy. The agent's name, which used to come from the pairing room, is kept by the window from
+the notice that announced it.
+
+**A request is three steps, and the lock is held in the first and the last only.** `precheck` parses, checks the
+version and verifies the signature; then the permission question is asked with no lock held; then `answer` does the
+work. One connection is one thread, so a question costs a thread and a connection rather than the whole program.
+
+A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
+a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
+
 ### 8.2j What a tool does unasked (added in 1.8.0)
 
 The policy answered *what may be done to this folder*. It did not answer the question a person asks before that one:

@@ -385,6 +385,13 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     let dir = paths::app_dir()?;
     paths::ensure(&dir)?;
     let first_run = !settings::exists(&dir);
+    // Before anything else, make sure windows can get rid of this program. A portable zip registers nothing, so
+    // without this the answer to "how do I uninstall it" is "find the folder yourself" — and an entry left by an older
+    // version points at a file that may not be there any more.
+    let registration_note = match std::env::current_exe() {
+        Ok(exe) => removal::ensure_registered(&exe, VERSION),
+        Err(_) => None,
+    };
     let settings = settings::load_settings(&dir)?;
     let policy = match settings::load_policy(&dir, &root_text)? {
         Some(policy) => policy,
@@ -495,7 +502,8 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     let perms = Arc::new(Mutex::new(ToolPerms::from_map(&policy.tools)));
     let desk = AskDesk::attended();
     let server = Arc::new(Mutex::new(
-        Server::new_shared(kernel, room, &session_id, notices, Box::new(toolbox)).answering_to(desk.clone(), perms.clone()),
+        Server::new_shared(kernel.clone(), room, &session_id, notices, Box::new(toolbox))
+            .answering_to(desk.clone(), perms.clone()),
     ));
 
     let port = options.port.or(Some(settings.port)).unwrap_or(0);
@@ -575,6 +583,12 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         }
     };
 
+    let agent_name = server
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .room()
+        .paired()
+        .map(|paired| paired.name.clone());
     let mut live = Live::new(
         server.clone(),
         inbox,
@@ -590,8 +604,13 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         now_ms(),
         desk,
         perms,
+        kernel.clone(),
+        agent_name,
     );
     live.apply_policy();
+    if let Some(note) = registration_note {
+        live.say(&note);
+    }
     for line in &lent.refused {
         live.say(&format!("not lent: {}", line));
     }

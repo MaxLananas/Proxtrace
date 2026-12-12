@@ -1229,3 +1229,68 @@ fn the_question_names_the_file_so_the_person_can_answer_it() {
     // code: the person answered, and the answer was not the reason it did not happen.
     assert_eq!(response.status, 403);
 }
+
+#[test]
+fn a_question_does_not_stop_the_rest_of_the_window_from_working() {
+    // The bug this pins, found by being the agent on the far end: while a write was waiting for a person, the whole
+    // app stopped answering — the window could not even draw, because drawing read through the server's lock, and
+    // the accept loop was holding it. A person who cannot see the question cannot answer it, so the app was stuck
+    // until the two-minute timeout expired.
+    let (mut server, key, desk, _base) = permitted("perm-not-blocking");
+    let write = envelope(&key, "POST", "/px1/fs/write", &write_body("blocked.txt", "x"), NOW, "q1");
+    let held = std::thread::spawn(move || server.handle(&write, NOW));
+    // Wait until it is genuinely holding.
+    for _ in 0..600 {
+        if desk.head().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let ask = desk.head().expect("the write should be waiting for a person");
+
+    // The desk is what the window answers with, and answering it needs nothing the held request is holding.
+    let (send, recv) = std::sync::mpsc::channel();
+    let answering = desk.clone();
+    std::thread::spawn(move || {
+        send.send(answering.answer(ask.id, Answer::Deny)).unwrap();
+    });
+    assert!(recv.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "the answer did not land");
+    assert_eq!(held.join().unwrap().status, 403);
+}
+
+#[test]
+fn two_questions_are_asked_one_at_a_time_oldest_first() {
+    // Not a queue of screens: a second question waits its turn rather than appearing beside the first, because two
+    // questions at once is a person answering the second one blind.
+    let (server, key, desk, base) = permitted("perm-two");
+    std::fs::write(base.join("ws").join("one.txt"), "one").unwrap();
+    let first = envelope(&key, "POST", "/px1/fs/write", &write_body("one.txt", "changed"), NOW, "t1");
+    let second = envelope(&key, "POST", "/px1/fs/write", &write_body("two.txt", "new"), NOW, "t2");
+    let server = std::sync::Arc::new(std::sync::Mutex::new(server));
+    let a = server.clone();
+    let b = server.clone();
+    let one = std::thread::spawn(move || a.lock().unwrap().handle(&first, NOW));
+    for _ in 0..600 {
+        if desk.head().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let two = std::thread::spawn(move || b.lock().unwrap().handle(&second, NOW));
+    // The first question is still the one on the screen: the second cannot appear until it is answered.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let head = desk.head().expect("one question should be up");
+    assert_eq!(head.summary, "write one.txt");
+    assert!(desk.answer(head.id, Answer::Accept));
+    assert_eq!(one.join().unwrap().status, 200);
+    for _ in 0..600 {
+        match desk.head() {
+            Some(ask) if ask.summary == "write two.txt" => break,
+            _ => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    }
+    let next = desk.head().expect("the second question should follow the first");
+    assert_eq!(next.summary, "write two.txt");
+    assert!(desk.answer(next.id, Answer::Accept));
+    assert_eq!(two.join().unwrap().status, 200);
+}

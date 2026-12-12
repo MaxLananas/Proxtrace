@@ -86,6 +86,52 @@ pub fn register(exe: &Path, version: &str) -> Result<(), String> {
     }
 }
 
+/// The version windows has written down for this program, if it has one.
+///
+/// The point is not to know the version; it is to know whether the entry points at the program that is running now. A
+/// program that has been upgraded or moved leaves an entry with an uninstall string that leads nowhere, which is worse
+/// than no entry at all: the list says "uninstall this" and then nothing happens.
+pub fn registered_version() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("reg")
+            .args(["query", KEY, "/v", "DisplayVersion"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        // `reg query` prints a table: name, type, value, separated by runs of spaces.
+        let line = text.lines().find(|line| line.contains("DisplayVersion"))?;
+        let value = line.split("REG_SZ").nth(1)?.trim().to_string();
+        Some(value)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Write the installed-apps entry if it is missing or describes an older program. Returns the line worth saying, or
+/// nothing when there was nothing to do.
+///
+/// This is not the "register" command with a different name. That one is a person asking; this one is the program
+/// making sure the answer to "how do I get rid of this" exists before anybody needs it. It writes one per-user key
+/// with no elevation, and its only purpose is the uninstall that removes the program and this key with it.
+pub fn ensure_registered(exe: &Path, version: &str) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if registered_version().as_deref() == Some(version) {
+        return None;
+    }
+    match register(exe, version) {
+        Ok(()) => Some("it is in installed apps, so windows can uninstall it".to_string()),
+        Err(reason) => Some(format!("the installed apps entry could not be written: {}", reason)),
+    }
+}
+
 /// Take the entry back off, if it is there. A failure here is not fatal: the entry may never have been made.
 pub fn unregister() -> bool {
     #[cfg(windows)]
