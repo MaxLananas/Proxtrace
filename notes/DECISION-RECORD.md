@@ -1531,3 +1531,90 @@ only thing that has ever compiled those branches.
 ### Where the phases stand
 0 done, 1 done, 2 done, 3 done in behaviour with no screen for the journal, 4 done with narrow layouts moved to 6,
 5 next, 6 last. Phase 5 is living with it: the reconnect window, settings against policy, privacy, first run.
+
+---
+
+## Part 23. Shipped: the repository, the workflows, and the first release
+
+12 December 2026. The workspace became a public repository at `github.com/goldggs/Proxtrace`, with two workflows and
+a first pre-release. Three things in this part are decisions rather than plumbing, and one of them is a bug that
+nothing in this machine could have found.
+
+### D-80 The raw conversation dumps stay out of the public repository
+`notes/pasted-log.md` and `notes/raw-dump.md` are excluded by `.gitignore` and are not in the repository. Everything
+else is: the decision record, the spec, the schemas, the red team programme, the mockup, the source, the tests.
+
+**Why:** those two files are somebody's unedited messages, pasted in their own words, including the parts about
+being overwhelmed. They are the right thing to keep in the working copy, because the record of how a thing was
+decided is worth having, and they are the wrong thing to publish on somebody else's behalf without being asked.
+
+**Reversible in one line.** Delete the two lines from `.gitignore`, commit, push. Nothing else has to change.
+
+### D-81 A warning is a build failure in CI
+`RUSTFLAGS=-D warnings` on every job. The project has been developed against a zero warning count, and a count that
+is allowed to drift is a count nobody reads.
+
+**Cost, accepted:** a new compiler release can fail the build on a lint nobody changed. The toolchain is pinned by
+`rust-toolchain.toml` at 1.85.1, so that only happens when the pin moves, and when the pin moves the whole point is
+to look at what changed.
+
+### D-82 There is a Windows job that cannot run the tests
+`ci.yml` has two jobs. Linux builds everything with warnings refused and runs all 230 tests. Windows builds
+everything with warnings refused and runs nothing.
+
+**Why:** until today the Windows half of the platform crate, the job object, the verbatim paths and the separator
+translation had never been compiled for a Windows target by anything. The tests cannot run there because they drive
+shell scripts, so a job that ran them and failed for that reason would be a job everybody learns to ignore. The job
+that only builds is the job that stays green when it is right.
+
+**What it does not do:** it does not run the binary. A successful Windows build means the code compiles for the
+target. It does not mean the job object works, and the record has said so since phase 0.
+
+### D-83 A version below 1.0 is published as a pre-release
+The release workflow adds `--prerelease` when the declared version starts with `0.`. v0.0.1 is a pre-release.
+
+**Why:** the README says which phases are built and which are not. A release page that did not say the same thing
+would be the one place where this project overstated itself, and it would be the first place a stranger looked.
+
+**The rule that ends it:** when the declared version reaches 1.0.0, the flag stops being added without anybody
+having to remember to stop adding it.
+
+### D-84 A release carries a hash, and says what a hash is not
+Every release attaches the zip and a `.sha256` beside it, and the notes quote the hash and say plainly that it is
+proof the file did not change in transit and not a signature, because there is no release key.
+
+**Why:** the alternative was to publish nothing verifiable until the key exists, which teaches people to download
+whatever the page hands them. A hash that is honestly labelled is worth more than a ceremony that is not there yet.
+
+**What it prepares:** the pin format that `proxtrace helper add` already checks takes exactly a version, a hash and
+a signature. When there is a key, the same workflow produces a pin instead of a hash line, and the install path
+that is already built and tested starts working against real releases with nothing else changed.
+
+### The bug the Windows job found on its first run
+`crates/tunnel/src/spawn.rs` had two tests gated to Unix, because they start `/bin/sh`, and an import above them that
+was not gated. The result: the tunnel crate did not compile for a Windows target at all, and nothing on this machine
+could have said so, because this machine has one target.
+
+**Fixed** by gating the import the same way the tests are gated. The Windows job then passed.
+
+**Why it is worth writing down:** it is the first defect in this project that the machine could not have found and
+the repository could, and it was found in the first four minutes of the first run. That is the argument for the job
+existing, made better than the job's own comment made it.
+
+### What else went in
+- `LICENSE-MIT` and `LICENSE-APACHE`, because `Cargo.toml` has said `MIT OR Apache-2.0` since the first crate and a
+  public repository claiming a licence it does not ship is a defect, not a detail.
+- `rust-toolchain.toml`, pinning 1.85.1, so the runner and the machine build with the same compiler.
+- `.gitignore` covering build output and every file the app writes at runtime, because none of them belong in a
+  working copy and one of them turning up there would be a bug worth noticing.
+- `README.md` gained a building section and lost the claim that nothing was implemented.
+
+### Counting
+230 tests, no warnings, seven crates. CI green on Linux and Windows. `v0.0.1` published as a pre-release with
+`proxtrace.exe`, `px-find.exe`, both licences, the README, and a hash beside the zip.
+
+### What this proves, and what it does not
+- It proves the toolchain end to end: a tag becomes a release with a Windows binary in it, and the tag cannot
+  disagree with the declared version without the workflow refusing.
+- It does not prove the binary runs. Nothing on this machine can run a Windows executable, and the first execution
+  of `proxtrace.exe` will be the owner's.
