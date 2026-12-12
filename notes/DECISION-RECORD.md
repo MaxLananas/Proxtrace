@@ -1818,3 +1818,56 @@ in the release is still a Windows binary nobody here has run, and the tunnel in 
 
 ### Counting
 312 tests, 8 crates, no warnings: 311 that run everywhere and one that needs the internet and says so.
+
+---
+
+## Part 27. 1.0.3: it looks for one you already have, and asks before fetching one
+
+12 December 2026. The owner's question was whether the executable carries `cloudflared` inside it, and how it behaves
+when the machine has none. The first half was already true — the release zip is two executables, two licences and a
+README, 2.3 MB in all — and the second half was where the gap was.
+
+### D-96. Four places, in the order a person would look
+The helper is now found in this order, and the line that names it says which of the four it was:
+
+1. the path on the command line, unchecked, and the line says so
+2. the path in `settings.json`, if one was ever saved
+3. the file this app installed, under its own folder
+4. **a `cloudflared` already on your `PATH`** — found on 1.0.3 for the first time
+
+The fourth is the one the owner was asking about, and it is not a convenience. A person who already runs `cloudflared`
+should not be made to keep a second copy of forty megabytes, and should not have to wonder which of the two is the one
+the app is using. Now the app says: `helper: C:\tools\cloudflared.exe (found on your path, so this app did not install it)`.
+
+A file with the right name in a folder is not a program: on unix the execute bit is checked, and a note called
+`cloudflared` is skipped and the search carries on.
+
+### D-97. When there is none at all, the app asks once
+If all four come up empty and the app is in the printed mode with a terminal attached, it asks:
+
+```
+tunnel: no helper is installed and there is no cloudflared on your path. fetch Cloudflare's release for this
+platform now? it is about 55 MB. y or n:
+```
+
+A yes fetches it, prints the hash, installs it, records it and starts the tunnel. A no says how to do it later.
+
+Two refusals are built into that sentence. **Nothing is downloaded without a yes**, because a program that fetches
+fifty megabytes when it is started has done something nobody agreed to. And **the question is only asked when there is
+somebody to answer**: with no terminal, which is what a scheduler or a CI job looks like, the app prints the
+instruction and fetches nothing. Both are tested.
+
+The window never asks. A prompt that appears before the first frame, on a terminal the screen has not taken over yet,
+is a program that looks hung, so the screen shows the fact on its hint line instead and leaves the decision to the
+person who can type `helper add`.
+
+### D-98. The prompt lives behind the same function as `helper add`
+`download_and_install` is the one road both take: read the source, hash it, write the attempt to the record, refuse if
+a hash was named and did not match, place the file, and hand back what was installed. The offered fetch and
+`helper add` differ in who asked, not in what happens, which is the only way two entry points into an installer stay
+honest as one.
+
+### Counting
+315 tests, one of them opt-in. No warnings. The three new tests are a search that finds a program on the path, a
+search that refuses a file of the right name that cannot be executed, and a start with nobody to answer that downloads
+nothing.

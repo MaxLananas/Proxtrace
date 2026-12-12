@@ -80,7 +80,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.0.2. All six phases are built, 311 tests pass with no warnings and one more is opt-in, and the app runs.
+1.0.3. All six phases are built, 314 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -119,7 +119,12 @@ The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built o
 `.github/workflows/release.yml` and attached to the release with a hash beside them. That hash is proof the file
 did not change in transit and it is not a signature, because there is no release key:
 
-> **A tunnel takes one command:** `proxtrace helper add` fetches Cloudflare's own release for your platform over https,
+> **The app carries no cloudflared.** The release is `proxtrace.exe`, `px-find.exe`, two licences and this README. The
+> helper is found in the order a person would look: `--helper`, then the one remembered in settings, then the one this
+> app installed, then a `cloudflared` already on your `PATH`. With none of those and a terminal attached, `serve` asks
+> once before downloading anything, and with no terminal it prints the instruction instead.
+>
+> **Or ask for one directly:** `proxtrace helper add` fetches Cloudflare's own release for your platform over https,
 > prints the hash of what arrived, and installs it. It says what that proves: where the file came from, not who built
 > it. `--expect HASH` makes the hash a condition, `--pin FILE` makes it a signature.
 >

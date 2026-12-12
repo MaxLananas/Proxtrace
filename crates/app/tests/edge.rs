@@ -515,3 +515,103 @@ fn an_install_with_no_pin_fetches_puts_the_file_in_place_and_says_what_the_hash_
     assert_eq!(lines.len(), 2, "{}", ledger);
     assert!(proxtrace_core::audit::verify(&lines).is_ok(), "{}", ledger);
 }
+
+/// Start `serve`, read the lines up to the point a person would have to do something, and stop it. The printed mode
+/// is a server, so it never ends on its own.
+fn serve_until(app_dir: &Path, workspace: &Path, extra: &[&str], path_env: Option<&Path>) -> String {
+    use std::io::{BufRead, BufReader};
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_proxtrace"));
+    command
+        .env("PROXTRACE_APP_DIR", app_dir)
+        .arg("serve")
+        .arg("--workspace")
+        .arg(workspace)
+        .arg("--port")
+        .arg("0")
+        .args(extra)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(path) = path_env {
+        command.env("PATH", path);
+    }
+    let mut child = command.spawn().expect("the app should start");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut text = String::new();
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        text.push_str(&line);
+        text.push('\n');
+        if line.starts_with("handoff:") || line.starts_with("tunnel: none") {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    text
+}
+
+#[test]
+fn a_cloudflared_already_on_the_path_is_used_rather_than_downloaded_again() {
+    let app = scratch("onpath");
+    let bin = app.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let helper = bin.join(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" });
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\necho 'INF |  https://found-on-path.trycloudflare.com  |' >&2\nsleep 5\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ws = app.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // The path is set to that one folder, so this cannot find a real cloudflared by accident.
+    let text = serve_until(&app, &ws, &[], Some(&bin));
+    assert!(text.contains("found on your path"), "{}", text);
+    assert!(text.contains("found-on-path.trycloudflare.com"), "{}", text);
+}
+
+#[test]
+fn a_file_of_the_right_name_that_cannot_be_run_is_not_a_helper() {
+    let app = scratch("notexec");
+    let bin = app.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let helper = bin.join(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" });
+    std::fs::write(&helper, "this is data with the right name").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Present, not executable. On unix that is the difference between a program and a note.
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let ws = app.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let text = serve_until(&app, &ws, &[], Some(&bin));
+    if cfg!(unix) {
+        assert!(!text.contains("found on your path"), "{}", text);
+        assert!(text.contains("tunnel: none"), "{}", text);
+    }
+}
+
+#[test]
+fn with_nobody_to_answer_the_app_says_what_to_run_and_fetches_nothing() {
+    let app = scratch("nohelper");
+    let ws = app.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let empty = app.join("empty-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+
+    // stdin is closed, which is what a scheduler or a CI job looks like. Nothing may be downloaded on a guess, and the
+    // line that comes back is the instruction rather than a question nobody can answer.
+    let text = serve_until(&app, &ws, &[], Some(&empty));
+    assert!(text.contains("tunnel: none"), "{}", text);
+    assert!(text.contains("proxtrace helper add"), "{}", text);
+    assert!(!text.contains("y or n"), "a question was asked with nobody to answer:\n{}", text);
+    assert!(!app.join("helper").exists(), "something was downloaded without a yes");
+}

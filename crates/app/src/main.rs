@@ -55,8 +55,10 @@ proxtrace --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
 
 proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     The same session, printed as lines instead of drawn. For a machine with no terminal.
-    --workspace DIR   the folder the agent may work inside
-    --helper PATH     the tunnel helper to run in front of this machine
+    --workspace DIR   the folder the agent may work inside. with no helper anywhere, serve asks once
+                      before fetching Cloudflare's release for this platform
+    --helper PATH     the tunnel helper to run in front of this machine, instead of the one this
+                      app would find: the one it installed, or a cloudflared already on your path
     --port N          the loopback port to answer on, 0 to let the system choose
     --tool PATH       a tool to offer the agent, repeatable
 
@@ -227,7 +229,7 @@ struct Built {
     lines: Vec<String>,
 }
 
-fn build(options: &Options) -> Result<Built, String> {
+fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     let root = std::fs::canonicalize(&options.workspace)
         .map_err(|e| format!("{} cannot be opened: {}", options.workspace, e))?;
     if !root.is_dir() {
@@ -357,21 +359,37 @@ fn build(options: &Options) -> Result<Built, String> {
         None => lines.push("pairing: waiting for an agent to ask".to_string()),
     }
 
-    // The helper: named on the command line, then remembered in settings, then the one that was installed.
-    let chosen_helper = options.helper.clone().or_else(|| settings.helper.clone());
-    let installed_helper = install::dest(&dir);
-    let chosen_helper = match chosen_helper {
-        Some(named) => Some(named),
-        None if installed_helper.exists() => Some(installed_helper.to_string_lossy().to_string()),
-        None => None,
+    // Where the helper comes from, in the order a person would look: the path they typed, the one they saved, the one
+    // this app installed, and finally whatever is already on their path. Only when all four come up empty does the app
+    // offer to fetch one, and only in the printed mode where a question can be asked.
+    let mut chosen: Option<(String, &'static str)> = match options.helper.clone() {
+        Some(named) => Some((named, "named by hand, so it was not checked against a pin")),
+        None => match settings.helper.clone() {
+            Some(saved) => Some((saved, "remembered from settings")),
+            None if install::dest(&dir).exists() => {
+                Some((install::dest(&dir).to_string_lossy().to_string(), "installed by this app"))
+            }
+            None => {
+                find_on_path("cloudflared").map(|found| {
+                    (found.to_string_lossy().to_string(), "found on your path, so this app did not install it")
+                })
+            }
+        },
     };
 
-    let mut supervisor = match chosen_helper {
-        Some(helper) => {
+    if chosen.is_none() && may_ask {
+        if let Some(fetched) = offer_to_fetch(&dir) {
+            chosen = Some((install::dest(&dir).to_string_lossy().to_string(), "installed just now"));
+            lines.push(format!("tunnel: fetched and installed {} ({} bytes)", fetched.version, fetched.bytes));
+        }
+    }
+
+    let mut supervisor = match chosen {
+        Some((helper, provenance)) => {
             if options.helper.is_some() {
-                lines.push(format!("helper: {} named by hand, so it was not checked against a pin", helper));
+                lines.push(format!("helper: {} {}", helper, provenance));
             } else {
-                lines.push(format!("helper: {}", helper));
+                lines.push(format!("helper: {} ({})", helper, provenance));
             }
             let launcher = ProcessLauncher::new(helper)
                 .with_args(["tunnel", "--url", &local])
@@ -383,7 +401,10 @@ fn build(options: &Options) -> Result<Built, String> {
             Some(supervisor)
         }
         None => {
-            lines.push("tunnel: none, this machine is only reachable from itself".to_string());
+            lines.push(
+                "tunnel: none, this machine is only reachable from itself. proxtrace helper add fetches one."
+                    .to_string(),
+            );
             None
         }
     };
@@ -431,7 +452,7 @@ fn build(options: &Options) -> Result<Built, String> {
 /// The printed mode: the same session, one line per fact.
 fn serve_command(args: &[String]) -> Result<(), String> {
     let options = parse(args)?;
-    let mut built = build(&options)?;
+    let mut built = build(&options, true)?;
     for line in built.lines.drain(..) {
         println!("{}", line);
     }
@@ -459,7 +480,9 @@ fn serve_command(args: &[String]) -> Result<(), String> {
 /// The one window.
 fn open_command(args: &[String]) -> Result<(), String> {
     let options = parse(args)?;
-    let mut built = build(&options)?;
+    // The screen owns the terminal, so it never asks a question before the first frame: an unanswered prompt on a
+    // window that has not been drawn is a program that looks hung.
+    let mut built = build(&options, false)?;
     // The screen owns the terminal, so anything worth saying before the first frame is said through it.
     if let Some(first) = built.lines.first() {
         let _ = first;
@@ -475,6 +498,110 @@ fn open_command(args: &[String]) -> Result<(), String> {
         }
         Err(error) => Err(format!("{}: {}", error.code, error.message)),
     }
+}
+
+/// Where a program is, if it is anywhere on this machine's path. Used for one thing: a person who already has
+/// `cloudflared` should not be made to download a second copy of it.
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{}.exe", name), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    for folder in std::env::split_paths(&path) {
+        for candidate in &names {
+            let full = folder.join(candidate);
+            // Executable rather than merely present: a folder with a file of that name in it is not a program.
+            if full.is_file() && is_executable(&full) {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_path: &Path) -> bool {
+    true
+}
+
+/// Ask once, before anything is downloaded, whether to fetch a tunnel helper. Nothing is fetched without a yes, and
+/// nothing is asked when there is nobody to answer: a program that downloads fifty megabytes when started by a
+/// scheduler has done something nobody agreed to.
+fn offer_to_fetch(dir: &Path) -> Option<install::Installed> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    print!(
+        "tunnel: no helper is installed and there is no cloudflared on your path. fetch Cloudflare's release for this platform now? it is about 55 MB. y or n: "
+    );
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let yes = match std::io::stdin().read_line(&mut answer) {
+        Ok(0) => false,
+        Ok(_) => matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"),
+        Err(_) => false,
+    };
+    if !yes {
+        println!("tunnel: left alone. proxtrace helper add fetches one whenever you want it.");
+        return None;
+    }
+    match download_and_install(dir, &install::official_source(), None, None) {
+        Ok(installed) => {
+            if let Err(reason) = finish_install(dir, &installed) {
+                println!("record: the install is done and the record of it failed: {}", reason);
+            }
+            Some(installed)
+        }
+        Err(reason) => {
+            println!("tunnel: {}", reason);
+            println!("tunnel: this machine is only reachable from itself until a helper is there.");
+            None
+        }
+    }
+}
+
+/// Fetch a helper from `source`, check it against `expect` when one is named, put it in place and record it.
+///
+/// This is the road both the offered fetch and `helper add` take. It prints what it did as it goes, because a fifty
+/// megabyte download with no output looks like a hang, and it writes the attempt to the record before the file is put
+/// anywhere.
+fn download_and_install(
+    dir: &Path,
+    source: &str,
+    expect: Option<&str>,
+    version: Option<String>,
+) -> Result<install::Installed, String> {
+    println!("source: {}", source);
+    let bytes = source::read(source)?;
+    let digest = proxtrace_tunnel::verify::hash(&bytes);
+    println!("read: {} bytes from {}", bytes.len(), source);
+    println!("blake3: {}", digest);
+    ledger(dir, "helper.install.asked", &format!("{} from {}", digest, source))?;
+
+    match expect {
+        Some(expected) if expected != digest => {
+            return Err(format!(
+                "this is not the file you asked for. the download hashes to {}, and you named {}. nothing was installed.",
+                digest, expected
+            ))
+        }
+        Some(_) => println!("checked: the download hashes to what you named, so it is the file you meant."),
+        None => println!(
+            "note: this proves where the file came from and not who built it. the hash above is recorded beside it and in the app's record, so it can be compared against anything Cloudflare publishes. pass --expect to require a hash, or --pin to require a signature."
+        ),
+    }
+
+    let name = version.unwrap_or_else(|| format!("downloaded {}", digest.chars().take(12).collect::<String>()));
+    install::place(&bytes, &name, dir, now_ms())
 }
 
 /// What a folder allows.
@@ -785,17 +912,6 @@ fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
 
     let named = from.is_some();
     let source = from.unwrap_or_else(install::official_source);
-    if !named {
-        println!("source: {}, which is Cloudflare's own release for this platform", source);
-    }
-
-    let bytes = source::read(&source)?;
-    let digest = proxtrace_tunnel::verify::hash(&bytes);
-    println!("read: {} bytes from {}", bytes.len(), source);
-    println!("blake3: {}", digest);
-    // Recorded before anything is put in place and before any check runs, so an install that is refused leaves the
-    // line that says it was asked for and no line saying it happened.
-    ledger(dir, "helper.install.asked", &format!("{} from {}", digest, source))?;
 
     match pin {
         Some(pin_path) => {
@@ -804,8 +920,14 @@ fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
             let key = trust::release_key().ok_or(
                 "a pin has to be checked against a key, and this build carries none, so it cannot install from one. run proxtrace helper add without --pin to install a download, or with --expect to require a hash.",
             )?;
-            let pin_text = std::fs::read_to_string(&pin_path)
-                .map_err(|e| format!("{} cannot be read: {}", pin_path, e))?;
+            let bytes = source::read(&source)?;
+            let digest = proxtrace_tunnel::verify::hash(&bytes);
+            println!("read: {} bytes from {}", bytes.len(), source);
+            println!("blake3: {}", digest);
+            ledger(dir, "helper.install.asked", &format!("{} from {} (pinned)", digest, source))?;
+
+            let pin_text =
+                std::fs::read_to_string(&pin_path).map_err(|e| format!("{} cannot be read: {}", pin_path, e))?;
             let claim = install::parse_claim(&pin_text)?;
             println!("pin: helper {} read from {}", claim.version, pin_path);
             if trust::is_development() {
@@ -813,26 +935,15 @@ fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
             }
             let installed = install::install(&bytes, &claim, key, dir, now_ms())?;
             finish_install(dir, &installed)?;
-            return Ok(());
+            Ok(())
         }
         None => {
-            if let Some(expected) = expect {
-                if expected != digest {
-                    return Err(format!(
-                        "this is not the file you asked for. the download hashes to {}, and you named {}. nothing was installed.",
-                        digest, expected
-                    ));
-                }
-                println!("checked: the download hashes to what you named, so it is the file you meant.");
-            } else {
-                println!(
-                    "note: this proves where the file came from and not who built it. the hash above is recorded beside it and in the app's record, so it can be compared against anything Cloudflare publishes. pass --expect to require a hash, or --pin to require a signature."
-                );
+            if !named {
+                println!("source: {}, which is Cloudflare's own release for this platform", source);
             }
-            let name = version.unwrap_or_else(|| format!("downloaded {}", digest.chars().take(12).collect::<String>()));
-            let installed = install::place(&bytes, &name, dir, now_ms())?;
+            let installed = download_and_install(dir, &source, expect.as_deref(), version)?;
             finish_install(dir, &installed)?;
-            return Ok(());
+            Ok(())
         }
     }
 }
