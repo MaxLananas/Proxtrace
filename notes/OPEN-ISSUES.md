@@ -134,3 +134,134 @@ what it sends and a capability row that matches, and the person's Tools tab stop
 the test rather than arriving quietly. The catalogue summary reads "the operating system, the architecture, how many
 cores, and this machine's own name". The account name was not given a capability row: the capability was for reading
 the environment the agent's own process runs in, and this endpoint was never about that.
+
+---
+
+## O-3. A session row cannot be opened, and the record does not hold what opening it would show
+
+**Reported by** the owner, 2026-12-13, running 1.8.5: *"i didnt want it to be in tools i wanted it to be in session.
+youd do enter on the audited tool and see the parameters and everything."*
+
+**The request, plainly:** on the **Session** tab, put the cursor on a line — a tool call, a write, an edit — press
+Enter, and see what that act actually was: the arguments, the tool's command, the path, the size, how long it took, the
+record's sequence number and hash, whether a person was asked and what they said. The Tools tab already has Enter to
+open a tool; the Session tab is the one people are looking at when they want to know *what just happened*.
+
+### The half of this that is not a UI problem
+
+The screen cannot show the parameters because **the record does not contain them**, and the record is the only thing
+the screen reads. `feed.rs` follows `audit/<hash16>/session.jsonl` from a byte offset and keeps `(at, kind, detail)`.
+What `detail` holds today, per act:
+
+| act | what the record says | what it leaves out |
+|---|---|---|
+| `read.intent` | the path | — |
+| `write.intent` | `path (18 bytes)` | the bytes |
+| `edit.done` | `path (1 places, 90 bytes)` | the text found, the text put there |
+| `tool.intent` | `tool command` | the `args` object |
+| `env.intent` | the variable name | — |
+
+That is deliberate and correct: `detail` is a **summary**, because the record must not become a second copy of the
+folder, and a `write` body is the folder. So "show the parameters" is a decision about what gets written down, made
+before a single key is bound.
+
+### The decision to make (three options, one recommendation)
+
+1. **Widen `detail`.** Cheapest to build, wrongest: every write body and every edit's two texts go into the chain, the
+   chain becomes as large as the folder, and a secret pasted into a file is now in `%APPDATA%` twice — once where the
+   person put it and once in a file they never open. Also breaks the property that the record is cheap to hand to
+   somebody (`proxtrace report` would print a folder).
+2. **A bounded echo kept in memory by the server, per session.** The last N calls (N small, 64) as they were sent, with
+   text bodies replaced by their size and hash. Not the record, not evidence, gone when the app closes — and that has to
+   be said on the screen, in the same breath as the detail, or people will treat it as the record. Costs nothing on
+   disk and leaks nothing new: the request already crossed the wire.
+3. **A second file, `audit/<hash16>/detail.jsonl`, keyed by `seq`, written after the act.** Survives restart, is not part
+   of the chain, may be lossy or dropped without the chain noticing. More useful for "what happened yesterday", more
+   work, and it puts arguments on disk — which is option 1's problem at a smaller size unless the same body-replacement
+   rule applies.
+
+**Recommendation: 2 now, 3 later if wanted.** The chain keeps saying exactly what it says today — that is the promise
+this program has spent five releases making — and the window says *"this is what the app still remembers, not the
+record"* above the parameters. Then the Enter key has something true to show.
+
+### What it looks like when built
+
+- Session rows gain a selection that Enter can act on. There is a cursor (▸) and the focused row's detail already
+  marquees; Enter is unbound there.
+- The detail pane takes the bottom of the tab, the way a tool's detail does on Tools, and closes on Enter again or on
+  Escape.
+- For a **tool call**: the tool, the command, the arguments as given, the manifest's hash and the version, the deadline,
+  the outcome, and how long it took.
+- For a **write**: the path, the byte count, whether the file already existed, and the hash of what was written — never
+  the text.
+- For an **edit**: the path, how many places, the delta in bytes, and the two texts **truncated to one line each**, with
+  a character count beside them.
+- For a **refusal or an ask**: the code, the reason in words, who was asked if anybody was, and what they said.
+- For every row: the `seq` and the `rec` from the chain, so a person can find the same event in the file.
+
+### Not established, and needed before code
+
+1. Is the detail a pane that takes the bottom third, or a full-tab view with Esc to return? (The pane keeps context; the
+   full tab fits a tool's arguments.)
+2. Does Enter **on the Session tab** need to work when the app is showing a session that has ended (reading back an old
+   `session.jsonl`)? Today the feed only follows the current file.
+3. When N is exceeded and old calls fall out of the echo, does the pane say "no longer remembered" or simply not offer
+   Enter on those rows? (Recommendation: say it, in the hint, and leave Enter bound.)
+
+---
+
+## O-4. Two workspaces in Documents, and the app does not list them
+
+**Reported by** the owner, 2026-12-13: *"i have 2 workspaces in Proxtrace in documents and the app doesnt show them."*
+No code until the cause is known, at the owner's instruction.
+
+**Two very different bugs share that sentence, and they need different answers:**
+
+1. **The list is right and it is not a list of folders.** A workspace appears on the open screen only after it has been
+   *opened* — being created in Documents is not being known to Proxtrace. If the two folders were made by hand (or by
+   `proxtrace init` from a terminal) and never opened through the window, their absence is the design working, and the
+   fix is the open screen needing a "this folder, by path" entry rather than a list.
+2. **The list is wrong.** They were opened from the window before and are missing now, which means the remembered list is
+   not being written, or is being written per-workspace and read machine-wide, or is keyed by a hash that changed
+   between 1.8.3 and 1.8.5.
+
+**To settle it, two facts from the machine** (either answer decides which of the two bugs it is):
+
+- The two folder names under `Documents\Proxtrace\`.
+- Whether `%APPDATA%\proxtrace\opened.json` (or `workspaces\` under it) names them — and its modification time.
+
+Nothing is changed on the machine to find out, and nothing is changed until the answer names the cause.
+
+---
+
+## O-5. An agent cannot tell "this will wait for a person" from "this will run now"
+
+**Found** while testing 1.8.5 over a tunnel, 2026-12-13.
+
+`/px1/self` reports each tool and whether it is **allowed**. It does not report the *mode*, so an agent has no way to
+know that a `write` in `ask` mode will hold for up to two minutes until somebody presses a key. The handoff note does
+not say it either. A client with a 30-second timeout gives up, retries, and the retry queues behind the first held
+request — which from the agent's side looks like a broken app, and from the person's side looks like an agent hammering
+the door.
+
+**Two candidates, no decision:**
+
+- One sentence in the handoff note: *"a change may wait up to two minutes for a person; that wait is not a failure."*
+- A field per tool in `/px1/self`: `"may wait": true`.
+
+The first tells an agent how the app behaves. The second tells it something about the person's attention, which is a
+thing this program has so far declined to leak — worth weighing before it is added, and the recommendation is the
+sentence.
+
+---
+
+## Decided against: allowing paths outside the workspace
+
+**Asked for** on 2026-12-13 (*"allowed … should reach outside the workspace … allowing it is like its part of the
+workspace"*), **withdrawn by the owner on 2026-12-13**: *"forget about this agent allowed and lending idea lets just keep
+the ignore one."*
+
+Recorded so it does not get built by accident: **`lend` stays read-only and no policy grant reaches outside the
+workspace.** *Kept out* (`--ignore`, the `i` key) stays what it is — things inside the workspace the agent cannot see —
+and *allow* stays scoped to the folder that was opened. The design was written up as D-162 in the decision record; that
+part stands as the reason it was not done in 1.8.5, not as a plan.
