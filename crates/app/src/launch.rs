@@ -87,6 +87,9 @@ pub struct Launcher {
     /// The machine's settings as last read, so the settings screen can show what a key would change without reading
     /// the file on every frame.
     settings: crate::settings::Settings,
+    /// Whether there is a newer release. This is where it belongs: the version is a fact about this machine, not
+    /// about a folder, and a person who wanted the newer one had to open a workspace to be told about it until 1.8.7.
+    upkeep: crate::upkeep::Upkeep,
     /// Where the last new folder was made, or the reason it was not: a moment, not a mode, so the keys come back.
     hint: HintBox,
     done: bool,
@@ -103,8 +106,12 @@ impl Launcher {
             Some(last) => history.opened.iter().position(|entry| &entry.path == last).map(|at| at + 1).unwrap_or(0),
             None => 0,
         };
+        let mut upkeep = crate::upkeep::Upkeep::new();
+        // In the background, so a slow or refused connection cannot hold up a list of folders.
+        upkeep.start();
         Launcher {
             app_dir: app_dir.to_path_buf(),
+            upkeep,
             helper: fetch::status(app_dir),
             fetching: None,
             progress: None,
@@ -184,6 +191,22 @@ impl Launcher {
     pub fn key(&mut self, key: Key) {
         match self.mode.clone() {
             Mode::Choose => match key {
+                // The question about replacing the program is answered first and alone: `y` does nothing unless
+                // something was asked, and any other key drops the question rather than leaving it armed.
+                Key::Character('y') if self.upkeep.asked() => {
+                    let (said, _what_happened) = self.upkeep.install(&self.app_dir);
+                    // The panel's own line says the rest — installed, or why not — for as long as it is true, which
+                    // is longer than a hint lives.
+                    self.hint.set(said);
+                }
+                Key::Character('u') => {
+                    let said = self.upkeep.ask();
+                    self.hint.set(said);
+                }
+                _ if self.upkeep.asked() => {
+                    self.upkeep.forget_the_question();
+                    self.hint.set("nothing was installed.");
+                }
                 Key::Character('q') | Key::Interrupt | Key::Escape => self.choose(Choice::Quit),
                 Key::Up => self.selected = self.selected.saturating_sub(1),
                 Key::Down => {
@@ -651,7 +674,13 @@ impl Panel for Launcher {
             Mode::ConfirmDelete { path, typed } => self.draw_delete(&mut frame, size, path, typed),
         }
 
-        // The helper line sits directly above the rule, where a person's eye falls after the list.
+        // Two lines above the rule, where a person's eye falls after the list. The update first: it is the only one
+        // of the two that has a key attached, and it is drawn only when there is something to do — being up to date
+        // and being offline both say nothing here.
+        let update = self.upkeep.line();
+        if let Some(line) = &update {
+            frame.set(rows - 4, &format!("{}{}{}", ACCENT, fit_text(line, columns), RESET));
+        }
         if let Some((line, warning)) = self.helper_line() {
             let depth = if warning { WARN } else { DIM };
             frame.set(rows - 3, &format!("{}{}{}", depth, fit_text(&line, columns), RESET));
@@ -662,6 +691,10 @@ impl Panel for Launcher {
             self.hint.text().to_string()
         } else {
             match self.mode {
+                Mode::Choose if update.is_some() => {
+                    "Up Down choose   Enter open   O pick a folder   N new folder   S settings   U update   Q quit"
+                        .to_string()
+                }
                 Mode::Choose if !self.helper.is_there() => {
                     "Up Down choose   Enter open   O pick a folder   N new folder   S settings   H helper   Q quit"
                         .to_string()
@@ -690,6 +723,9 @@ impl Panel for Launcher {
 
     fn tick(&mut self) {
         self.poll_helper();
+        // The answer lands in the line the list draws, not in a hint: a hint is a moment, and "there is a newer
+        // version" is true until somebody acts on it.
+        self.upkeep.poll();
         // The hint says what just happened and then gets out of the way, so the keys are back where a person looks.
         self.hint.age();
     }
@@ -855,6 +891,42 @@ mod tests {
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
         assert!(all.contains("These are the folders this machine has opened"), "{}", all);
         assert!(all.contains("o opens any other by path"), "{}", all);
+    }
+
+    fn a_release(tag: &str) -> crate::release::Latest {
+        crate::release::parse(&format!(
+            "{{\"tag_name\":\"{}\",\"name\":\"Proxtrace\",\"assets\":[{{\"name\":\"proxtrace.exe\",\"browser_download_url\":\"https://example.invalid/proxtrace.exe\"}}]}}",
+            tag
+        ))
+        .expect("a release")
+    }
+
+    /// 1.8.7 moved this out of a session: the version of the program is a fact about this machine, not about a
+    /// folder, and a person who wanted the newer one had to open a workspace to be told about it.
+    #[test]
+    fn the_newer_version_is_offered_on_the_list_of_folders() {
+        let app = a_dir("update");
+        let mut launcher = launcher_with(&app);
+        // A debug build does not check at all, so the line is empty until there is news.
+        assert!(launcher.upkeep.line().is_none(), "the panel said something before checking: {:?}", launcher.upkeep.line());
+
+        launcher.upkeep.took_news(Ok(a_release("v99.0.0")));
+        let frame = launcher.frame(Size::new(100, 24), 0);
+        let all = (0..24).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("99.0.0 is out"), "the news was not on the list of folders:\n{}", all);
+        assert!(all.contains("nothing is downloaded"), "{}", all);
+        assert!(all.contains("U update"), "the key that acts on it was not named:\n{}", all);
+
+        // `u` asks, and does not act.
+        launcher.key(Key::Character('u'));
+        assert!(launcher.upkeep.asked(), "u did not ask");
+        assert!(launcher.hint.text().contains("y replaces this program"), "{}", launcher.hint.text());
+
+        // Any other key is a no: nothing was fetched, nothing was replaced, and the offer is still there afterwards.
+        launcher.key(Key::Character('n'));
+        assert!(!launcher.upkeep.asked(), "the question stayed armed after another key");
+        assert!(launcher.upkeep.available.is_some(), "the offer was thrown away with the question");
+        assert!(launcher.hint.text().contains("nothing was installed"), "{}", launcher.hint.text());
     }
 
     #[test]

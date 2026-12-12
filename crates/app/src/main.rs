@@ -38,6 +38,7 @@ mod toolbox;
 mod toolbox_folder;
 mod trust;
 mod update;
+mod upkeep;
 
 use live::Live;
 use proxtrace_core::audit::Chain;
@@ -700,7 +701,6 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     );
     live.apply_policy();
     // Once, in the background, and only in a build a person runs: the answer is a line and a key, never a download.
-    live.start_update_check();
     if let Some(note) = registration_note {
         live.say(&note);
     }

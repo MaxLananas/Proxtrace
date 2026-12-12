@@ -957,6 +957,30 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2v The check for a newer version happens where the folders are (changed in 1.8.7)
+
+1.8.6 put the update check inside a session: it ran when a folder was opened, and the answer appeared on that folder's
+Settings tab. That was the wrong place. The version of the program is a fact about this machine, not about a folder, and
+a person who wanted the newer one had to open a workspace — and commit to working in it — to be told there was one.
+
+The check now runs when the list of folders appears, and the answer is one line above the rule on that panel:
+
+```
+Which folder should the agent work in?
+…
+1.8.7 is out. u installs it, and nothing is downloaded until you do.
+…
+Up Down choose   Enter open   O pick a folder   N new folder   S settings   U update   Q quit
+```
+
+`u` asks — *"install 85.0.0? y replaces this program, and any other key leaves it alone"* — and any key that is not `y`
+drops the question and leaves the offer standing. Nothing is downloaded, and nothing on disk changes, until that `y`.
+
+What did not change: a debug build never checks (a test suite starts this program dozens of times); being up to date and
+being offline are both silence rather than a line, because a prompt that appears when the network is down is a prompt
+people learn to dismiss; and the install itself is the same fetch, hash check and swap, with the record written before
+the program is replaced.
+
 ### 8.2r A line in the session can be opened (added in 1.8.6)
 
 The Session tab is one line per act — `14:22:07 fs.write notes.md 18 bytes` — and that summary was all there was to see.
@@ -1045,12 +1069,14 @@ second pattern silently dropped the first. `--ignore` now adds (and replaces onl
 
 ### 8.2q The app says when there is a new version (added in 1.8.5)
 
+*Changed in 1.8.7: this happens on the list of folders rather than inside a session — see 8.2v.*
+
 `proxtrace update` existed and nothing else mentioned it. Now, once at startup and in the background, the app asks the
 repository for the newest release and compares it with the version it is running. Three outcomes, and only one of them
 is visible without looking:
 
-- **newer** — one line in the hint and one in the record, the *Update* row on the Settings tab reads `1.8.6 is out`,
-  and `u` asks `install 1.8.6? y replaces this program`. Nothing is downloaded until that `y`.
+- **newer** — one line on the panel naming the key (`u`), which asks `install 1.8.6? y replaces this program`.
+  Nothing is downloaded until that `y`.
 - **the same or older** — a line on the Settings tab, and nothing on the screen. Being up to date is not news.
 - **a failure** — a line on the Settings tab saying what failed. A machine that is offline is not an emergency, and an
   update prompt that appears when the network is down is a prompt people learn to dismiss.

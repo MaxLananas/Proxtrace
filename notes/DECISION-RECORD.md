@@ -3175,3 +3175,42 @@ is: things inside the workspace the agent cannot see.
 499 tests, one opt-in. New this release: the policy page's headings and verdict, the facts of a write and a delete and
 the silence of a refusal, the door's three lines, a session line opening and closing on the same key, the facts finding
 their own line and no other, the launcher's sentence, and the pane saying *"as the window remembers it, not the record"*.
+
+# Part 45 — the version of the program is not a fact about a folder (1.8.7)
+
+### D-169. The update check moved out of the session and onto the list of folders
+
+1.8.6 put it inside a session, which was the wrong place for a reason that only became obvious the first time it was
+used: **to be told there was a newer release, a person had to open a workspace first.** The notice lived on that
+folder's Settings tab, so the sequence was "open something you did not want to open, read the notice, close it, update,
+open it again". A version number belongs to this machine, not to a folder, and there is exactly one screen that exists
+before any folder is chosen.
+
+So the machinery moved whole — the background check, the three outcomes, the ask-before-installing, the fetch and swap —
+into `upkeep.rs`, which the launcher owns. Nothing about the behaviour changed; the panel draws one line, above the
+rule, only when there is something to do:
+
+```
+1.8.7 is out. u installs it, and nothing is downloaded until you do.
+Up Down choose   Enter open   O pick a folder   N new folder   S settings   U update   Q quit
+```
+
+Three details that are decisions and not accidents:
+
+- **`u` asks and does not act**, and any key that is not `y` drops the question while leaving the offer standing. A
+  feature whose whole job is replacing the program gets one confirmation between the person and the swap.
+- **Being up to date and being offline draw nothing.** The note keeps the reason for a person who wants it; the panel
+  does not, because an offline machine is not an event and a prompt that appears when the network is down is a prompt
+  that teaches people to press the key that makes it go away.
+- **The offer survives the question.** Saying no is not saying never, and a person who pressed `n` by accident should
+  not have to restart the app to get the offer back.
+
+The session lost the Settings row, the `u` and `y` keys, and five fields. Two of the three tests that covered it moved
+to `upkeep.rs` as unit tests of the answers, and the third became a launcher test that presses the keys and reads the
+frame — which is also the test that would have caught the original mistake, because it starts from the panel and never
+opens a folder.
+
+### Counting
+
+500 tests, one opt-in. The suite went from 499 to 500: three session tests removed, three `Upkeep` tests and one
+launcher test added.

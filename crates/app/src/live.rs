@@ -167,17 +167,6 @@ pub struct Live {
     /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
     pub output: Vec<String>,
     pub done: bool,
-    /// A newer release, if there is one: found once at startup by a thread, so a slow or refused connection
-    /// cannot hold up the window or the session.
-    pub update_available: Option<crate::release::Latest>,
-    /// One sentence about the last check, shown on the Settings tab whether or not there is anything to do.
-    pub update_note: String,
-    /// The version a person has been asked about and not yet answered.
-    update_asking: Option<String>,
-    /// Started, so the check happens once rather than on every frame.
-    update_check_started: bool,
-    /// Where the background check answers. `None` until it starts, and taken the first time there is news.
-    update_news: Option<Receiver<Result<crate::release::Latest, String>>>,
     local: String,
     handoff_printed: bool,
 }
@@ -244,11 +233,6 @@ impl Live {
             fetching: None,
             output: Vec::new(),
             done: false,
-            update_available: None,
-            update_note: "not checked yet".to_string(),
-            update_asking: None,
-            update_check_started: false,
-            update_news: None,
             local,
             handoff_printed: false,
         };
@@ -284,7 +268,6 @@ impl Live {
             self.hint.age();
         }
         self.poll_helper();
-        self.pump_update();
         self.pump_notices();
         self.pump_tunnel();
         // With no helper there is no address to wait for, and waiting for one would mean a person who is already
@@ -498,22 +481,6 @@ impl Live {
         self.output.push(format!("permission: {} is {}", tool, mode.as_str()));
     }
 
-    /// Take the answer from the background check the first time it is there.
-    fn pump_update(&mut self) {
-        let Some(receiver) = &self.update_news else { return };
-        match receiver.try_recv() {
-            Ok(found) => {
-                self.update_news = None;
-                self.took_news(found);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.update_news = None;
-                self.update_note = "not checked: the check stopped before it answered".to_string();
-            }
-        }
-    }
-
     fn pump_record(&mut self) {
         for RecordLine { at_ms, kind, detail } in self.tail.read() {
             let facts = match self.said.iter().position(|(wanted, _)| *wanted == kind) {
@@ -541,106 +508,6 @@ impl Live {
         self.output.push("handoff: everything below is for the agent. paste it as it is.".to_string());
         for line in handoff::text(&address, &self.tools, true).lines() {
             self.output.push(line.to_string());
-        }
-    }
-
-    /// Ask the repository, once and in the background, whether there is a newer release.
-    ///
-    /// Not in a debug build: a test that starts the program a hundred times must not ask GitHub a hundred times an
-    /// hour, and the release a person runs is the one built without `debug_assertions`. Everything the answer does to
-    /// the window is in [`Live::took_news`], which is where the tests point instead.
-    pub fn start_update_check(&mut self) {
-        if self.update_check_started {
-            return;
-        }
-        self.update_check_started = true;
-        if cfg!(debug_assertions) {
-            self.update_note = "not checked in a debug build".to_string();
-            return;
-        }
-        self.update_note = "checking".to_string();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(crate::release::latest());
-        });
-        self.update_news = Some(receiver);
-    }
-
-    /// What the window does with the answer. A newer release is said once, quietly, in the hint and in the record;
-    /// nothing is downloaded and nothing is replaced until a person presses a key. A failure is a line on the
-    /// Settings tab and nothing else, because a machine that is offline is not an emergency.
-    pub fn took_news(&mut self, found: Result<crate::release::Latest, String>) {
-        match found {
-            Ok(latest) if crate::update::newer(latest.version(), crate::VERSION) => {
-                self.update_note = format!("{} is out, and this is {}", latest.version(), crate::VERSION);
-                self.hint.set(format!("{} is out. press u in Settings to install it", latest.version()));
-                self.output.push(format!(
-                    "update: {} is newer than {}. nothing has been downloaded. u in Settings installs it.",
-                    latest.version(),
-                    crate::VERSION
-                ));
-                self.update_available = Some(latest);
-            }
-            Ok(latest) => {
-                self.update_note = format!("{} is the newest release", latest.version());
-                self.output.push(format!("update: {} is the newest release, so there is nothing to do", latest.version()));
-                self.update_available = None;
-            }
-            Err(reason) => {
-                self.update_note = format!("not checked: {}", reason);
-                self.output.push(format!("update: the newest release could not be checked: {}", reason));
-                self.update_available = None;
-            }
-        }
-    }
-
-    /// `u` on Settings, and `y` afterwards. The download and the swap happen on this thread, which stops the window
-    /// for a few seconds — the same thing the helper fetch does, and cheaper than a second thread that could replace
-    /// the program out from under a frame being drawn.
-    pub fn ask_to_update(&mut self) {
-        let Some(latest) = self.update_available.clone() else {
-            self.hint.set("there is nothing to install: no newer release has been found");
-            return;
-        };
-        self.update_asking = Some(latest.version().to_string());
-        self.hint.set(format!("install {}? y replaces this program, any other key leaves it", latest.version()));
-    }
-
-    fn install_update(&mut self) {
-        self.update_asking = None;
-        let Some(latest) = self.update_available.clone() else { return };
-        if !cfg!(windows) {
-            // Every release this project makes is a Windows program; taking one here would replace the build with
-            // something that cannot run.
-            self.hint.set(format!("{} is a windows program and this build is for {}", latest.version(), std::env::consts::OS));
-            return;
-        }
-        self.hint.set(format!("fetching {} …", latest.version()));
-        let outcome = (|| -> Result<String, String> {
-            let fetched = crate::release::fetch_latest(None)?;
-            if !crate::update::newer(&fetched.version, crate::VERSION) {
-                return Err(format!("{} is not newer than {}", fetched.version, crate::VERSION));
-            }
-            let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
-            let previous = crate::update::swap(&exe, &fetched.bytes)?;
-            crate::ledger(
-                &self.app_dir,
-                "update.done",
-                &format!("{} replaced {} from the window, old one at {}", fetched.version, crate::VERSION, previous.display()),
-            )?;
-            Ok(format!("{} is installed. close this window and open it again; the old program is at {}", fetched.version, previous.display()))
-        })();
-        match outcome {
-            Ok(line) => {
-                self.update_note = format!("{} is installed, waiting to be opened", latest.version());
-                self.update_available = None;
-                self.hint.set("installed. close and open the window to run it");
-                self.output.push(format!("update: {}", line));
-            }
-            Err(reason) => {
-                self.hint.set(format!("nothing was replaced: {}", reason));
-                self.output.push(format!("update: nothing was replaced: {}", reason));
-            }
         }
     }
 
@@ -1443,19 +1310,6 @@ impl Screen for Live {
             },
             SettingRow {
                 group: 2,
-                name: "Update".to_string(),
-                value: match &self.update_available {
-                    Some(latest) => format!("{} is out", latest.version()),
-                    None => self.update_note.clone(),
-                },
-                note: if self.update_available.is_some() {
-                    "u installs it, and nothing is downloaded until you do".to_string()
-                } else {
-                    String::new()
-                },
-            },
-            SettingRow {
-                group: 2,
                 name: "Problem".to_string(),
                 value: if self.reported.is_some() { "written, not sent".to_string() } else { "e writes a report".to_string() },
                 note: "it holds nothing about you, and you send it".to_string(),
@@ -1658,8 +1512,6 @@ impl Screen for Live {
             Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
             // The update check's answer, and the one key that acts on it. `y` first, because an update that is
             // waiting for a confirmation must not swallow the `y` that answers an agent's question.
-            Key::Character('y') if self.update_asking.is_some() && self.desk.head().is_none() => self.install_update(),
-            Key::Character('u') if self.tab == Tab::Settings => self.ask_to_update(),
             Key::Character('e') if self.tab == Tab::Settings => self.write_report(),
             Key::Character('h') if self.tab == Tab::Settings => self.fetch_helper(),
             // Everything the command line can do to this machine, without leaving the window: the keys, a file in or
@@ -2034,15 +1886,6 @@ mod tests {
     }
 
 
-    fn a_release(tag: &str) -> crate::release::Latest {
-        crate::release::Latest {
-            tag: tag.to_string(),
-            exe_url: None,
-            hash_url: None,
-            page: format!("https://github.com/goldggs/Proxtrace/releases/tag/{}", tag),
-        }
-    }
-
     /// Until 1.8.5 only `read` and `write` had keys on the Policy tab, so `delete`, `lend` and `env` were drawn and
     /// could not be changed without dropping to a terminal. The row under the cursor is the thing Enter acts on, which
     /// is what the cursor is for.
@@ -2065,51 +1908,6 @@ mod tests {
         live.selected = live.view().row_count() - 1;
         live.key(Key::Enter);
         assert!(live.hint.text().contains("A, S and D"), "{}", live.hint.text());
-    }
-
-    #[test]
-    fn a_newer_release_is_one_line_and_a_key_and_never_a_download() {
-        let (mut live, _desk) = a_window("news");
-        live.took_news(Ok(a_release("v99.0.0")));
-        assert_eq!(live.update_available.as_ref().map(|latest| latest.version().to_string()), Some("99.0.0".to_string()));
-        // Said once, in two places a person might be looking, and nowhere else: no download happens on the news.
-        assert!(live.hint.text().contains("press u in Settings"), "{}", live.hint.text());
-        assert!(live.output.iter().any(|line| line.contains("nothing has been downloaded")), "{:?}", live.output);
-
-        // The row on the Settings tab is the standing answer, for somebody who missed the moment.
-        let row = live.view().settings.iter().find(|row| row.name == "Update").cloned().expect("no update row");
-        assert_eq!(row.value, "99.0.0 is out");
-        assert!(row.note.contains("u installs it"), "{}", row.note);
-    }
-
-    #[test]
-    fn being_up_to_date_or_offline_is_a_line_on_one_tab_and_not_a_nag() {
-        let (mut live, _desk) = a_window("news_flat");
-        live.took_news(Ok(a_release(&format!("v{}", crate::VERSION))));
-        assert!(live.update_available.is_none());
-        assert!(!live.hint.text().contains("is out"), "{}", live.hint.text());
-        let row = live.view().settings.iter().find(|row| row.name == "Update").cloned().unwrap();
-        assert!(row.value.contains("newest release"), "{}", row.value);
-
-        let (mut live, _desk) = a_window("news_offline");
-        live.took_news(Err("the machine is offline".to_string()));
-        assert!(live.update_available.is_none());
-        assert!(!live.hint.text().contains("offline"), "an offline machine was made to look like an event: {}", live.hint.text());
-        let row = live.view().settings.iter().find(|row| row.name == "Update").cloned().unwrap();
-        assert!(row.value.contains("offline"), "{}", row.value);
-    }
-
-    #[test]
-    fn the_key_that_installs_asks_first_and_a_different_key_leaves_it_alone() {
-        let (mut live, _desk) = a_window("news_ask");
-        live.took_news(Ok(a_release("v99.0.0")));
-        live.tab = Tab::Settings;
-        live.key(Key::Character('u'));
-        assert!(live.update_asking.is_some(), "u did not ask");
-        assert!(live.hint.text().contains("y replaces this program"), "{}", live.hint.text());
-        // Anything but y leaves it: nothing was fetched, nothing was replaced, and the offer is still there.
-        live.key(Key::Character('n'));
-        assert!(live.update_available.is_some());
     }
 
     #[test]

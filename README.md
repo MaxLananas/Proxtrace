@@ -200,11 +200,12 @@ built from the rows, so it cannot drift away from them.
 somebody in is one paste rather than retyping a tunnel address. And the folder list says what it is a list of, because
 it is the folders this machine has *opened*, not the folders that exist: `o` opens any other by path.
 
-**The app tells you when there is a new version.** Once at startup, in the background, it asks the repository what the
-newest release is. If it is newer, one line appears and the *Update* row on the Settings tab says so; `u` offers to
-install it and nothing is downloaded until you say `y`. If you are up to date, or the machine is offline, that is a
-line on the Settings tab and nothing on the screen — a prompt that appears when the network is down is a prompt people
-learn to dismiss. In a debug build the check does not run at all.
+**The app tells you when there is a new version.** Once, in the background, when the list of folders appears — the
+version is a fact about this machine, not about a folder, so asking about it from inside a workspace always meant
+opening one first. If there is something newer, one line appears above the keys — *"1.8.7 is out. u installs it, and
+nothing is downloaded until you do."* — and the key list gains `U update`. `u` asks `install 1.8.7? y replaces this
+program`; any other key leaves it alone, and the offer stays. Being up to date and being offline are both silence: a
+prompt that appears when the network is down is a prompt people learn to dismiss. A debug build never checks.
 
 **The tunnel helper is fetched from the window**, not only from a command: `h` on the folder list, and `h` on the
 settings tab, download Cloudflare's release for the platform, hash it, show the hash and install it. Without a helper
