@@ -84,7 +84,7 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     --port N          the loopback port to answer on, 0 to let the system choose
     --tool PATH       a tool to offer the agent, repeatable
 
-proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...]
+proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...] [--no-ignore PATTERN ...]
                  [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
                  [--tool TOOL:auto|ask|deny ...] [--no-tool TOOL ...]
                  [--lend DIR ...] [--export FILE] [--import FILE]
@@ -699,6 +699,8 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         admission,
     );
     live.apply_policy();
+    // Once, in the background, and only in a build a person runs: the answer is a line and a key, never a download.
+    live.start_update_check();
     if let Some(note) = registration_note {
         live.say(&note);
     }
@@ -1253,6 +1255,7 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     let mut allow: Vec<String> = Vec::new();
     let mut deny: Vec<String> = Vec::new();
     let mut ignore: Vec<String> = Vec::new();
+    let mut unignore: Vec<String> = Vec::new();
     let mut lend: Vec<String> = Vec::new();
     let mut grants: Vec<String> = Vec::new();
     let mut taken_back: Vec<String> = Vec::new();
@@ -1269,6 +1272,9 @@ fn policy_command(args: &[String]) -> Result<(), String> {
             ("--allow", Some(v)) => allow.extend(split_list(&v)),
             ("--deny", Some(v)) => deny.extend(split_list(&v)),
             ("--ignore", Some(v)) => ignore.push(v),
+            // `--ignore` sets the whole list, because that is what a policy file holds. Taking one pattern away used
+            // to mean retyping every other one, so this removes from the list that is already there instead.
+            ("--no-ignore", Some(v)) => unignore.push(v),
             ("--lend", Some(v)) => lend.push(v),
             // `--grant docs:read` or `--grant docs:readwrite`, and `--no-grant docs` to take it away again.
             ("--grant", Some(v)) => grants.push(v),
@@ -1318,8 +1324,16 @@ fn policy_command(args: &[String]) -> Result<(), String> {
         }
         policy.set(capability, true);
     }
+    for pattern in &unignore {
+        policy.ignore.retain(|held| held != pattern);
+    }
     if !ignore.is_empty() {
-        policy.ignore = ignore.clone();
+        // Named patterns are added to what is there rather than replacing it: a person taking one thing away with
+        // `--no-ignore`, or adding one beside what a file already holds, should not have to recite the whole list.
+        for pattern in &ignore {
+            policy.ignore.retain(|held| held != pattern);
+            policy.ignore.push(pattern.clone());
+        }
     }
     for spec in &grants {
         let (path, what) = match spec.split_once(':') {

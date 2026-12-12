@@ -264,28 +264,35 @@ fn sectioned(
 fn rail_column(frame: &mut Frame, view: &View, height: usize) {
     let width = frame.width();
     let active = view.active_section();
-    for (index, section) in view.sections().iter().enumerate() {
-        if index >= height {
-            break;
-        }
-        let here = active == Some(index);
-        let marker = if here { "\u{25b8} " } else { "  " };
-        // A section with nothing in it says so on the rail, because the keys step over it: a person should be able to
-        // see that there is nothing kept out without walking to the place where nothing is.
-        let text = match section.count {
-            0 => format!("{}{} (empty)", marker, capitalised(&section.name)),
-            _ => format!("{}{}", marker, capitalised(&section.name)),
+    let sections = view.sections();
+    let room = width.saturating_sub(2);
+    // Every row of the rail is drawn, not just the ones with a name on them, and the name is padded rather than cut
+    // short. That is what makes the rule a line down the side of the tab instead of a mark after each name: three
+    // sections of different lengths used to leave three hairlines at three different columns, which reads as a
+    // rendering fault and was one.
+    for row in 0..height {
+        let line = match sections.get(row) {
+            Some(section) => {
+                let here = active == Some(row);
+                let marker = if here { "\u{25b8} " } else { "  " };
+                // A section with nothing in it says so on the rail, because the keys step over it: a person should be
+                // able to see that there is nothing kept out without walking to the place where nothing is.
+                let text = match section.count {
+                    0 => format!("{}{} (empty)", marker, capitalised(&section.name)),
+                    _ => format!("{}{}", marker, capitalised(&section.name)),
+                };
+                format!(
+                    "{}{}{}{}\u{2502}{}",
+                    if here { BOLD } else { DIM },
+                    cells::pad(&text, room),
+                    RESET,
+                    DIM,
+                    RESET
+                )
+            }
+            None => format!("{}{}\u{2502}{}", " ".repeat(room), DIM, RESET),
         };
-        let room = width.saturating_sub(2);
-        let line = format!(
-            "{}{}{}{}\u{2502}{}",
-            if here { BOLD } else { DIM },
-            cells::fit(&text, room),
-            RESET,
-            DIM,
-            RESET
-        );
-        frame.set(index, &line);
+        frame.set(row, &line);
     }
 }
 
@@ -354,7 +361,13 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
             }
             // What the last one is being read against, since "deny" is only meaningful next to its opposite.
             if row < end {
-                frame.set(row, &format!("{}r and w switch read and write; the rest are per tool under Unasked{}", DIM, RESET));
+                frame.set(
+                    row,
+                    &format!(
+                        "{}Enter flips the row under the cursor. r and w are shortcuts for read and write.{}",
+                        DIM, RESET
+                    ),
+                );
             }
         }
         // One path inside the folder, with its own read and write.
@@ -432,9 +445,17 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
                 frame.compose(row, &pieces);
                 row += 1;
             }
-            // The two facts under this list belong to it rather than to the tab.
+            // The facts under this list belong to it rather than to the tab.
             if !view.lent_note.is_empty() && row < end {
                 frame.set(row, &format!("{}{}{}", DIM, view.lent_note, RESET));
+                row += 1;
+            }
+            // Two tools are not on this list and their absence used to be unexplained, which reads as a bug rather
+            // than a decision. `env.get` is decided by the `env` row above, and the other two change nothing, so a
+            // mode for them would be a switch with nothing behind it.
+            if row < end && !view.modes.iter().any(|item| item.name == "env.get") {
+                let note = "env.get is not here: the env row above decides it. sys.info and self never ask.";
+                frame.set(row, &format!("{}{}{}", DIM, cells::fit(note, columns.saturating_sub(1)), RESET));
             }
         }
     }
@@ -679,6 +700,22 @@ mod tests {
         let rail = rows.iter().find(|row| row.contains("The window")).expect("no rail").clone();
         assert!(rail.contains("\u{25b8}"), "the rail did not mark where the cursor is: {:?}", rail);
         assert!(rail.contains('\u{2502}'), "the rail did not draw its own edge: {:?}", rail);
+
+        // The rail is one line down the side, not a mark after each name: the edge is at the same column on every body
+        // row, including the ones below the last section, which had no edge at all until 1.8.5.
+        let frame = render(&view, Size::new(100, 30), 0);
+        // The body only: the last two rows are the rule and the key guide, which are not the rail's business.
+        let body: Vec<String> = (4..28).map(|row| cells::plain(frame.line(row))).collect();
+        // Counted in cells, not bytes: the marker is three bytes wide and one cell wide, so a byte offset would put
+        // the same rule at two different columns depending on whether the section happened to be the active one.
+        let columns: Vec<Option<usize>> = body
+            .iter()
+            .map(|row| row.chars().position(|c| c == '\u{2502}'))
+            .collect();
+        let first = columns[0].expect("the first body row has no rail");
+        for (row, column) in body.iter().zip(columns.iter()) {
+            assert_eq!(*column, Some(first), "the rail moved on {:?}", row);
+        }
         for name in view.sections().iter().map(|section| section.name.clone()) {
             let mut letters = name.chars();
             let first = letters.next().unwrap();
@@ -700,6 +737,37 @@ mod tests {
         assert!(all.contains("fs.write"), "{}", all);
         assert!(!all.contains("Fs.write"), "a tool name was capitalised: {}", all);
         assert!(all.contains("Write"), "the capability column is a label and was not capitalised: {}", all);
+    }
+
+    /// Two tools are deliberately absent from the list, and the screen has to say so: an unexplained absence reads as
+    /// a tool that was forgotten, which is how a person ends up asking why `env.get` is missing from a build that has it.
+    #[test]
+    fn the_unasked_list_says_which_tools_it_does_not_cover() {
+        let mut view = sample();
+        view.tab = Tab::Policy;
+        view.modes = vec![crate::view::ModeRow {
+            name: "fs.write".into(),
+            mode: "ask".into(),
+            what: "write a file".into(),
+            changed: false,
+        }];
+        // The last section, so its body is the one drawn.
+        view.selected = view.row_count() - 1;
+        let frame = render(&view, Size::new(110, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("env.get is not here"), "the absence was not explained:\n{}", all);
+        assert!(all.contains("sys.info and self never ask"), "{}", all);
+
+        // And when a build does put env.get on the list, the line goes away rather than contradicting it.
+        view.modes.push(crate::view::ModeRow {
+            name: "env.get".into(),
+            mode: "ask".into(),
+            what: "one of the machine's own settings".into(),
+            changed: false,
+        });
+        let frame = render(&view, Size::new(110, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("env.get is not here"), "{}", all);
     }
 
     #[test]

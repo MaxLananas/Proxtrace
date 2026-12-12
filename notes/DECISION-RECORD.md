@@ -3006,3 +3006,89 @@ names every endpoint.
 **How it was found.** The owner, from use, in one sentence: "when i have one workspace on and i open another workspace
 the first workspace bleeds into the other one." Nothing in the test suite could have found it, because every test
 opened one folder.
+
+# Part 43 — four things the window could not do, and an app that knows about its own releases (1.8.5)
+
+Ten minutes of the owner using 1.8.4, with a screenshot and four sentences: the rail's `│` was in the wrong place,
+`delete` could not be turned on from the window, `env.get` was missing from a list without explanation, and "currently
+you can only update through commands".
+
+### D-157. The rail is a column, not a mark after each name
+
+`rail_column` drew a `│` after each section name using `cells::fit`, which truncates and does not pad — so the rule
+landed at a different column for each name, and the rows below the last name had no rule at all. It is `cells::pad`
+now, and every body row is drawn rather than only the ones with a name on them.
+
+The test is the interesting part: it walks every body row and compares the position of the rule, and the position has
+to be counted in **cells**, not bytes. The first version used `char_indices` and failed on exactly one row — the active
+one — because `▸` is three bytes and one cell. A rendering bug that only appears on the row a person is looking at is
+the kind that survives a release.
+
+### D-158. Enter flips the row under the cursor
+
+`read` and `write` had `r` and `w`; `delete`, `lend` and `env` had nothing, so the three most consequential rows on that
+tab were read-only decoration. Options were three more letters, or one key for the cursor the tab already has. Enter
+wins: five rows, one key, and no new thing to memorise — and on a row that is not a capability it says which key does
+apply instead of doing nothing.
+
+`read` and `write` keep `r` and `w` as shortcuts. That is a small inconsistency, kept because those two are flipped
+often enough to be worth a letter and removing a working key to be tidy is a worse trade for the person using it.
+
+### D-159. The absence of `env.get` from *Unasked* is stated, not implied
+
+The catalogue has twelve tools; the mode list has ten. The two missing ones are each missing for a different reason —
+`env.get` is decided by the `env` capability, `sys.info`/`self` change nothing and never ask — and neither reason was
+written anywhere a person would look. The list now ends with a line that names them.
+
+Considered and rejected: giving `env.get` a mode as well as a capability. Two gates for one tool is how a person ends up
+with `env: allow` and `env.get: deny` and no way to tell which one won. One gate, said out loud, is the smaller thing
+to reason about.
+
+### D-160. `--ignore` adds, `--no-ignore` removes
+
+`--ignore` set the whole list while `--grant` added one. Both were defensible alone; together they were a trap, and the
+trap is silent — you name a second pattern and the first one stops being kept out. `--ignore` adds now (replacing only
+an identical pattern), and `--no-ignore` removes one without reciting the others.
+
+### D-161. The app knows what the newest release is
+
+`proxtrace update` has existed since 1.3.0 and nothing in the window mentioned it, so in practice nobody updated. The
+check now runs once at startup in a background thread and has three outcomes: newer (one hint line, one record line, an
+`Update` row on Settings, and `u` to install after a `y`), the same or older (a line on Settings and nothing else), and
+a failure (a line on Settings). Nothing is downloaded until the person presses the key, and the download and swap run on
+the window's own thread — a few seconds of a stopped screen, which is what the helper fetch already does and is cheaper
+than a thread that could replace the program out from under a frame being drawn.
+
+The check does not run when `debug_assertions` is on. A test suite starts this program dozens of times; GitHub allows a
+limited number of those questions an hour from one address. The decision logic is `Live::took_news`, which takes the
+answer as an argument, so the three outcomes are tested without a network and without a release to find.
+
+### D-162. Allowing paths outside the workspace: designed, not built
+
+The owner asked for something larger in the same message: that the *allow* side work for a folder or file **outside**
+the workspace — "allowing it is like its part of the workspace" — with *kept out* being, as it is now, things inside
+the workspace the agent cannot see.
+
+That decision is not in this release, and the reason is not time. It changes the second boundary: the check that takes a
+real, resolved path and asks whether it is still inside something the person opened. Today a path outside the root is
+reachable in exactly one way — `lend`, which is read-only by construction and named `@something` — and that read-only
+guarantee is load-bearing in the jail, in tool argument checking, and in the sentence on the Policy tab. Giving an
+outside path write means the jail needs per-root rights rather than a list of roots, and everything that currently says
+"lent folders are read only" has to say something narrower and still true.
+
+It is also two questions that have to be answered before a line of it is written:
+
+1. **How is it addressed?** An absolute path the agent types (`C:\Users\me\Pictures\cat.png`) or a name it is given
+   (`@pictures/cat.png`, which is what `lend` already does)? Absolute paths would make the agent's call sites carry the
+   person's directory layout, and would be the first place in the protocol where a path is not relative to the root.
+2. **What are the default rights,** and does a write-capable outside grant need its own policy row rather than riding
+   on `write`?
+
+Shipping that in the same release as an updater and a rail fix would give the boundary change the least attention in the
+release that needs it most. It is 1.8.6, with those two answers first.
+
+### Counting
+
+492 tests, one opt-in. New this release: the rail's rule at one column on every row, the `Enter` flip (and what it says
+on the rows it does not flip), the `env.get` line and its disappearance, `--ignore` adding and `--no-ignore` removing,
+and three outcomes of the update check plus the key that installs and the key that does not.

@@ -189,6 +189,16 @@ fn the_policy_command_says_what_a_folder_allows_and_refuses_what_it_cannot_enfor
     assert!(ok, "{}", text);
     assert!(text.contains("kept out: .git, target"), "{}", text);
 
+    // A second call adds to that list rather than replacing it, which is what a person means by naming one more
+    // thing to keep out, and `--no-ignore` takes one away without reciting the rest.
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy(), "--ignore", "secrets"]);
+    assert!(ok, "{}", text);
+    assert!(text.contains("kept out: .git, target, secrets"), "a pattern replaced the list instead of joining it: {}", text);
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy(), "--no-ignore", "target"]);
+    assert!(ok, "{}", text);
+    assert!(text.contains("kept out: .git, secrets"), "{}", text);
+    assert!(!text.contains("target"), "the pattern that was taken away is still there: {}", text);
+
     // An export goes somewhere the agent cannot write, or it is refused.
     let inside = ws.join("policy.json");
     let (text, ok) = read(&[

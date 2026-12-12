@@ -957,6 +957,50 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2p Four things the window could not do (added in 1.8.5)
+
+Found by watching the owner use 1.8.4 for ten minutes. None of them is a design flaw; all of them are the screen
+telling the truth about the state and not the whole truth about the controls.
+
+**The rail was not a line.** Section names of different lengths were drawn with a hairline after each name rather than
+a rule at a fixed column, so `The window│`, `Who gets in│` and `This machine│` ended at three different columns and
+the rows below the last name had no edge at all. Every row of the rail is now drawn, the name is padded rather than
+merely cut, and a test walks the body of the tab and asserts that every row has the rule at the same cell — counted in
+cells, not bytes, because the active-section marker is three bytes wide and one cell wide.
+
+**Half the capability rows had no key.** `read` and `write` had `r` and `w`; `delete`, `lend` and `env` were drawn on
+the *What may be done* section and could only be changed from a terminal. `Enter` (or space) now flips the row under the
+cursor, whatever it is, and on a row that is not a capability it says which key does apply. That is one key for five
+rows instead of two more letters to learn, and it uses the cursor the tab already has.
+
+**Two tools were missing from *Unasked* and nobody had said why.** `env.get` is decided by the `env` capability row;
+`sys.info` and `self` change nothing and never ask. The list now ends with a line that says so, and the line is drawn
+only while `env.get` really is absent, so a build that adds it does not contradict itself.
+
+**`--ignore` replaced the list it was adding to.** `--grant` adds one grant; `--ignore` set the whole list, so naming a
+second pattern silently dropped the first. `--ignore` now adds (and replaces only the identical pattern) and
+`--no-ignore PATTERN` takes one away.
+
+### 8.2q The app says when there is a new version (added in 1.8.5)
+
+`proxtrace update` existed and nothing else mentioned it. Now, once at startup and in the background, the app asks the
+repository for the newest release and compares it with the version it is running. Three outcomes, and only one of them
+is visible without looking:
+
+- **newer** — one line in the hint and one in the record, the *Update* row on the Settings tab reads `1.8.6 is out`,
+  and `u` asks `install 1.8.6? y replaces this program`. Nothing is downloaded until that `y`.
+- **the same or older** — a line on the Settings tab, and nothing on the screen. Being up to date is not news.
+- **a failure** — a line on the Settings tab saying what failed. A machine that is offline is not an emergency, and an
+  update prompt that appears when the network is down is a prompt people learn to dismiss.
+
+The swap itself is the one `proxtrace update` already used: fetch the release asset, compare the hash GitHub publishes
+beside it, rename the running program aside and write the new bytes. The window then says to close and open it again,
+because a replaced file does not replace the process that is already running.
+
+Not in a debug build: `start_update_check` does nothing when `debug_assertions` is on, so a test suite that starts the
+program two hundred times does not ask GitHub two hundred times an hour. What the answer *does* — the three outcomes
+above — is `Live::took_news`, which takes the answer as an argument and is where the tests point.
+
 ### 8.2n One folder cannot reach into another (added in 1.8.4)
 
 The owner opened a second folder while the first was still running and saw the first one bleed into it: the agent's

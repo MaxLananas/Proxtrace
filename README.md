@@ -101,7 +101,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.8.4. All six phases are built, 487 tests pass with no warnings and one more is opt-in, and the app runs.
+1.8.5. All six phases are built, 492 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -185,6 +185,12 @@ replace appears exactly as often as it was told, because an agent that meant one
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
 to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
 programs start with every session, with no flags, which is what makes the double-clicked program have tools.
+
+**The app tells you when there is a new version.** Once at startup, in the background, it asks the repository what the
+newest release is. If it is newer, one line appears and the *Update* row on the Settings tab says so; `u` offers to
+install it and nothing is downloaded until you say `y`. If you are up to date, or the machine is offline, that is a
+line on the Settings tab and nothing on the screen — a prompt that appears when the network is down is a prompt people
+learn to dismiss. In a debug build the check does not run at all.
 
 **The tunnel helper is fetched from the window**, not only from a command: `h` on the folder list, and `h` on the
 settings tab, download Cloudflare's release for the platform, hash it, show the hash and install it. Without a helper
