@@ -482,7 +482,10 @@ pub fn last_input_ms() -> Option<u64> {
 
 /// The warning sound, which is the one Windows keeps separate from an error dialog's bell.
 pub fn warning_beep() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBeep, MB_ICONWARNING};
+    // `MessageBeep` lives under Debug in this binding rather than under WindowsAndMessaging, which reads oddly and is
+    // exactly where the win32 metadata puts it.
+    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING;
     unsafe { MessageBeep(MB_ICONWARNING) != 0 }
 }
 
