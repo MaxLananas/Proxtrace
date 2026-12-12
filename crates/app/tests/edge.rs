@@ -50,11 +50,20 @@ fn run(app_dir: &Path, args: &[&str]) -> Outcome {
 /// The same, with the program given rather than assumed. Uninstalling deletes the program it is running from, so the
 /// test that deletes one has to run a copy: running the built binary would delete the build.
 fn run_program(program: &Path, app_dir: &Path, args: &[&str]) -> Outcome {
-    let output = Command::new(program)
-        .env("PROXTRACE_APP_DIR", app_dir)
-        .args(args)
-        .output()
-        .expect("the app did not start");
+    // Linux refuses to execute a file another thread of this process still holds open for writing, which happens when
+    // a test copies a program and starts it while a fork from a concurrently running test inherits the write handle.
+    // The error is `ExecutableFileBusy` and it goes away on the next attempt, so it is retried rather than explained.
+    let mut attempt = 0;
+    let output = loop {
+        match Command::new(program).env("PROXTRACE_APP_DIR", app_dir).args(args).output() {
+            Ok(output) => break output,
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 40 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => panic!("the app did not start: {}", e),
+        }
+    };
     Outcome {
         code: output.status.code().unwrap_or(-1),
         out: String::from_utf8_lossy(&output.stdout).to_string(),
@@ -698,7 +707,7 @@ fn uninstalling_without_an_answer_leaves_everything_alone() {
 fn uninstalling_deletes_the_apps_own_folder_and_never_a_workspace() {
     let app = scratch("uninstallyes");
     let exe = app.join(if cfg!(windows) { "proxtrace.exe" } else { "proxtrace" });
-    std::fs::copy(env!("CARGO_BIN_EXE_proxtrace"), &exe).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_proxtrace"), &exe);
     std::fs::create_dir_all(app.join("audit")).unwrap();
     std::fs::create_dir_all(app.join("journal")).unwrap();
     std::fs::write(app.join("settings.json"), br#"{"privacy":"open"}"#).unwrap();
@@ -847,6 +856,16 @@ fn a_tool_whose_bytes_changed_is_no_longer_approved() {
     std::fs::write(&program, b"version two").unwrap();
     let outcome = run(&app, &["tools"]);
     assert!(outcome.said("changed since approval"), "{}", outcome.everything());
+}
+
+/// Copy a program to a path and make sure the write is closed and visible before anything runs it. Uninstalling deletes
+/// the program it is running from, so this is the only test that runs a copy rather than the built binary.
+fn copy_program(from: &str, to: &Path) {
+    let staging = to.with_extension("staging");
+    std::fs::copy(from, &staging).unwrap();
+    // Renaming a file that was only just written is also how the write handle stops being a reason for Linux to refuse
+    // to execute the name.
+    std::fs::rename(&staging, to).unwrap();
 }
 
 /// A policy is kept per folder, under a folder named by the hash of the workspace path, so the test reads whichever
