@@ -225,6 +225,9 @@ pub struct WorkspacePolicy {
     /// Paths inside the workspace with their own read and write. The most specific one wins; where none covers a path,
     /// the rows above decide.
     pub grants: Vec<PathGrant>,
+    /// What each tool does without being asked: `auto`, `ask` or `deny`. Only the tools somebody has a different
+    /// opinion about are stored, so a folder nobody edited carries no rows and gets the built-in defaults.
+    pub tools: std::collections::BTreeMap<String, proxtrace_core::perm::Mode>,
 }
 
 impl WorkspacePolicy {
@@ -236,6 +239,7 @@ impl WorkspacePolicy {
             ignore: Vec::new(),
             lend: Vec::new(),
             grants: Vec::new(),
+            tools: std::collections::BTreeMap::new(),
         }
     }
 
@@ -366,7 +370,7 @@ pub fn load_policy(app_dir: &Path, workspace: &str) -> Result<Option<WorkspacePo
     };
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
-    check_keys(&value, &["schema", "workspace", "allow", "ignore", "lend", "grants"], "policy")?;
+    check_keys(&value, &["schema", "workspace", "allow", "ignore", "lend", "grants", "tools"], "policy")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!("{} is a version this build does not read", path.display()));
     }
@@ -387,6 +391,7 @@ pub fn save_policy(app_dir: &Path, workspace: &str, policy: &WorkspacePolicy) ->
             "read": grant.read,
             "write": grant.write,
         })).collect::<Vec<_>>(),
+        "tools": policy.tools,
     });
     write_json(&policy_path(app_dir, workspace), &value)
 }
@@ -425,7 +430,23 @@ fn policy_from_value(value: &serde_json::Value) -> Result<WorkspacePolicy, Strin
         }
         Some(_) => return Err("grants should be a list of paths".to_string()),
     };
-    Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, lend: list("lend")?, grants })
+    let tools = match value.get("tools") {
+        None => std::collections::BTreeMap::new(),
+        Some(serde_json::Value::Object(map)) => {
+            let mut out = std::collections::BTreeMap::new();
+            for (tool, word) in map {
+                let text = word
+                    .as_str()
+                    .ok_or_else(|| format!("tools: {} should be auto, ask or deny", tool))?;
+                let mode = proxtrace_core::perm::Mode::from_str(text)
+                    .ok_or_else(|| format!("tools: {} is set to {}, which is not a mode", tool, text))?;
+                out.insert(tool.trim().to_string(), mode);
+            }
+            out
+        }
+        Some(_) => return Err("tools should be a list of tool names and modes".to_string()),
+    };
+    Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, lend: list("lend")?, grants, tools })
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
@@ -473,6 +494,7 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
                 "read": grant.read,
                 "write": grant.write,
             })).collect::<Vec<_>>(),
+            "tools": policy.tools,
         });
     }
     serde_json::to_string_pretty(&value).unwrap_or_default()
@@ -558,7 +580,7 @@ pub fn import(
     }
 
     if let Some(policy) = value.get("policy") {
-        check_keys(policy, &["allow", "ignore", "lend", "grants"], "policy")?;
+        check_keys(policy, &["allow", "ignore", "lend", "grants", "tools"], "policy")?;
         let imported = policy_from_value(policy)?;
         let before = current_policy.cloned().unwrap_or_default();
 
@@ -594,12 +616,20 @@ pub fn import(
                 ));
             }
         }
+        // A tool that stops asking is the widest thing a policy file can do, so it is said separately from a path
+        // grant that widened: it is not about one folder, it is about everything the tool can reach.
+        for (tool, mode) in &imported.tools {
+            if *mode == proxtrace_core::perm::Mode::Auto && before.tools.get(tool) != Some(&proxtrace_core::perm::Mode::Auto) {
+                report.less_safe.push(format!("tools: {} would run without asking where it used to ask", tool));
+            }
+        }
         report.policy = Some(WorkspacePolicy {
             allow: imported.allow,
             ignore: imported.ignore,
             // Lent folders are paths on a machine. A path from another machine is not a folder on this one.
             lend: before.lend,
             grants: imported.grants,
+            tools: imported.tools,
         });
     }
 

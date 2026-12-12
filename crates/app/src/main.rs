@@ -45,6 +45,8 @@ use proxtrace_core::audit::Chain;
 use proxtrace_core::jail::Jail;
 use proxtrace_core::kernel::Kernel;
 use proxtrace_platform::ThisMachine;
+use proxtrace_core::perm::ToolPerms;
+use proxtrace_server::ask::{Answer, AskDesk};
 use proxtrace_server::pairing::PairingRoom;
 use proxtrace_server::{now_ms, Server};
 use proxtrace_tunnel::{ProcessLauncher, Supervisor};
@@ -80,10 +82,14 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
 
 proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...]
                  [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
+                 [--tool TOOL:auto|ask|deny ...] [--no-tool TOOL ...]
                  [--lend DIR ...] [--export FILE] [--import FILE]
     What that folder allows. read, write, delete, lend and env are the capabilities this build enforces.
     --grant PATH[:read]  one path with its own read and write; a folder covers everything inside it. the most
                          specific grant wins, and where none covers a path the --allow rows decide.
+    --tool TOOL:ask      what a tool does without being asked: auto runs it, ask waits for a person, deny refuses it
+                         before anybody is bothered. reading runs and everything that changes a file asks.
+    --no-tool TOOL       put one tool back to what this build does by default.
 
 proxtrace settings [--privacy full|redacted] [--motion on|off] [--sound on|off] [--port N]
                    [--helper PATH] [--memory-mb N] [--total-mb N] [--cpu PERCENT]
@@ -482,13 +488,15 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
 
     let (notices, inbox) = std::sync::mpsc::channel();
     let kernel = Arc::new(Mutex::new(kernel));
-    let server = Arc::new(Mutex::new(Server::new_shared(
-        kernel,
-        room,
-        &session_id,
-        notices,
-        Box::new(toolbox),
-    )));
+
+    // The permission list and the place asks wait. Both are shared with the window, because the person answering
+    // questions is the same person looking at the screen, and a copy would mean a change made on the Policy tab took
+    // effect only after a restart.
+    let perms = Arc::new(Mutex::new(ToolPerms::from_map(&policy.tools)));
+    let desk = AskDesk::attended();
+    let server = Arc::new(Mutex::new(
+        Server::new_shared(kernel, room, &session_id, notices, Box::new(toolbox)).answering_to(desk.clone(), perms.clone()),
+    ));
 
     let port = options.port.or(Some(settings.port)).unwrap_or(0);
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -580,6 +588,8 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         audit_path,
         local,
         now_ms(),
+        desk,
+        perms,
     );
     live.apply_policy();
     for line in &lent.refused {
@@ -611,6 +621,31 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     Ok(Built { live, lines })
 }
 
+/// What a line typed at the printed mode means. Every key also accepts its word, because somebody reading a prompt at
+/// two in the morning should not have to guess whether it is `y` or `yes`.
+fn answer_from(typed: &str) -> Answer {
+    let typed = typed.trim();
+    let lower = typed.to_ascii_lowercase();
+    match lower.as_str() {
+        "" | "y" | "yes" | "a" | "accept" | "allow" => Answer::Accept,
+        "n" | "no" | "d" | "deny" | "refuse" => Answer::Deny,
+        _ => {
+            let note = typed
+                .strip_prefix("n ")
+                .or_else(|| typed.strip_prefix("no "))
+                .or_else(|| typed.strip_prefix("d "))
+                .or_else(|| typed.strip_prefix("deny "))
+                .or_else(|| typed.strip_prefix("because "))
+                .unwrap_or(typed)
+                .trim()
+                .to_string();
+            // A sentence typed at the prompt is a refusal with that sentence: the prompt only exists because there is
+            // a question, so there is nothing else a sentence could mean.
+            Answer::DenyNote(note)
+        }
+    }
+}
+
 /// The printed mode: the same session, one line per fact.
 fn serve_command(args: &[String]) -> Result<(), String> {
     let options = parse(args)?;
@@ -629,6 +664,24 @@ fn serve_command(args: &[String]) -> Result<(), String> {
     loop {
         std::thread::sleep(live::tick_period());
         built.live.pump();
+        for line in built.live.take_output() {
+            println!("{}", line);
+        }
+        // A request that is waiting for a person, in the printed mode. One line, then a line of input: `y` lets it
+        // run, `n` refuses it, and `n <why>` refuses it with a sentence the agent will read. Reading nothing is a
+        // refusal rather than a yes, because a script with no terminal is exactly the case this must not get wrong.
+        if let Some(ask) = built.live.desk.head() {
+            println!("ask: {}   [y] let it run  [n] refuse  [n <why>] refuse with a note", ask.line());
+            let _ = std::io::stdout().flush();
+            let mut typed = String::new();
+            let read = std::io::stdin().read_line(&mut typed).unwrap_or(0);
+            let answer = if read == 0 {
+                Answer::DenyNote("nobody was reading the terminal, so this was refused".to_string())
+            } else {
+                answer_from(&typed)
+            };
+            built.live.answer_ask(answer);
+        }
         for line in built.live.take_output() {
             println!("{}", line);
         }
@@ -1094,6 +1147,9 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     let mut lend: Vec<String> = Vec::new();
     let mut grants: Vec<String> = Vec::new();
     let mut taken_back: Vec<String> = Vec::new();
+    // `--tool fs.write:ask`, and `--no-tool fs.write` to put a tool back to its default.
+    let mut tool_modes: Vec<String> = Vec::new();
+    let mut tool_defaults: Vec<String> = Vec::new();
     let mut export = None;
     let mut import = None;
     let mut index = 0;
@@ -1108,6 +1164,8 @@ fn policy_command(args: &[String]) -> Result<(), String> {
             // `--grant docs:read` or `--grant docs:readwrite`, and `--no-grant docs` to take it away again.
             ("--grant", Some(v)) => grants.push(v),
             ("--no-grant", Some(v)) => taken_back.push(v),
+            ("--tool", Some(v)) => tool_modes.push(v),
+            ("--no-tool", Some(v)) => tool_defaults.push(v),
             ("--export", Some(v)) => export = Some(v),
             ("--import", Some(v)) => import = Some(v),
             (other, _) => return Err(format!("{} is not a flag this command takes", other)),
@@ -1179,6 +1237,23 @@ fn policy_command(args: &[String]) -> Result<(), String> {
         let path = path.trim().trim_matches(['/', '\\']).to_string();
         policy.grants.retain(|held| held.path != path);
     }
+    // What each tool does unasked. The three words are the whole command line for the permission system: what a tool
+    // does by default belongs in the file, and what it does for one request belongs to a person answering a question.
+    if !tool_modes.is_empty() || !tool_defaults.is_empty() {
+        let mut perms = ToolPerms::from_map(&policy.tools);
+        for spec in &tool_modes {
+            let (tool, word) = spec
+                .split_once(':')
+                .ok_or_else(|| format!("{} should be TOOL:MODE, like fs.write:ask", spec))?;
+            let mode = proxtrace_core::perm::Mode::from_str(word)
+                .ok_or_else(|| format!("{} is not auto, ask or deny", word.trim()))?;
+            perms.set(tool.trim(), mode);
+        }
+        for tool in &tool_defaults {
+            perms.set(tool.trim(), ToolPerms::default_for(tool.trim()));
+        }
+        policy.tools = perms.to_map();
+    }
     if !lend.is_empty() {
         for folder in &lend {
             if !Path::new(folder).is_dir() {
@@ -1219,6 +1294,18 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     println!(
         "lent: {}",
         if policy.lend.is_empty() { "nothing".to_string() } else { policy.lend.join(", ") }
+    );
+    // Every tool, not only the ones somebody changed: a list that shows the defaults is the only way to notice that a
+    // tool which should be asking is not.
+    let perms = ToolPerms::from_map(&policy.tools);
+    println!(
+        "tools: {}",
+        perms
+            .rows()
+            .iter()
+            .map(|row| format!("{} {}", row.name, row.mode.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     println!("the running app picks this up the next time it opens.");
     Ok(())

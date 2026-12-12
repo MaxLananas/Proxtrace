@@ -3,7 +3,7 @@
 //! Nine boundaries live here, in dependency order:
 //! 1. `jail`     the folder line: an agent given name becomes a real path, or a refusal
 //! 2. `kernel`   the operation set: open, read, write, list, walk, spawn, kill, clock
-//! 3. `policy`   one pure function returning allow, deny or ask
+//! 3. `policy`   one pure function returning allow, deny or ask, and `perm` what a tool does unasked
 //! 4. `audit`    a record written and flushed before the act
 //! 5. `session`  states and the inputs that move between them
 //! 6. `wire`     envelopes, error codes, jobs, cursors
@@ -26,6 +26,7 @@ pub mod iface;
 pub mod jail;
 pub mod kernel;
 pub mod pairing;
+pub mod perm;
 pub mod policy;
 pub mod rng;
 pub mod session;

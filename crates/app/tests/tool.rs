@@ -193,10 +193,26 @@ mod loop_through_the_app {
                 .arg("0")
                 .arg("--tool")
                 .arg(tool)
+                .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("the app did not start");
+            // Calling a program waits for a person, so this test is the person: ten yeses typed at the prompt, which
+            // is exactly what somebody at a terminal would type. A server whose input ends instead gets refusals, and
+            // that path has its own test.
+            {
+                let mut stdin = child.stdin.take().expect("stdin");
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        if stdin.write_all(b"y\n").is_err() {
+                            break;
+                        }
+                        let _ = stdin.flush();
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            }
             let stdout = child.stdout.take().unwrap();
             let (sender, lines) = channel();
             std::thread::spawn(move || {

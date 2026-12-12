@@ -211,6 +211,60 @@ fn the_policy_command_says_what_a_folder_allows_and_refuses_what_it_cannot_enfor
 }
 
 #[test]
+fn the_permission_list_can_be_read_and_changed_from_the_command_line() {
+    let base = home("perms");
+    std::fs::create_dir_all(base.join("ws")).unwrap();
+    let ws = base.join("ws");
+    let app = base.to_string_lossy().to_string();
+    let read = |args: &[&str]| -> (String, bool) {
+        let out = Command::new(proxtrace())
+            .args(args)
+            .env("PROXTRACE_APP_DIR", &app)
+            .output()
+            .expect("the program should run");
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (text, out.status.success())
+    };
+
+    // Every tool is listed, not only the ones somebody changed: a list of changes cannot tell you that a tool which
+    // should be asking is not.
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy()]);
+    assert!(ok, "reading the policy failed:\n{}", text);
+    assert!(text.contains("fs.read auto"), "reading should run unasked:\n{}", text);
+    assert!(text.contains("fs.write ask"), "writing should wait for a person:\n{}", text);
+
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy(), "--tool", "fs.write:deny"]);
+    assert!(ok, "denying a tool failed:\n{}", text);
+    assert!(text.contains("fs.write deny"), "the change is not in force:\n{}", text);
+
+    // The file keeps only the change, so the next read shows the tool as denied rather than the default.
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy()]);
+    assert!(ok, "{}", text);
+    assert!(text.contains("fs.write deny"), "the change did not survive the file:\n{}", text);
+
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy(), "--no-tool", "fs.write"]);
+    assert!(ok, "{}", text);
+    assert!(text.contains("fs.write ask"), "going back to the default did not:\n{}", text);
+
+    // A word that is not a mode is refused rather than guessed at.
+    let (text, ok) = read(&["policy", "--workspace", &ws.to_string_lossy(), "--tool", "fs.write:maybe"]);
+    assert!(!ok, "a mode nobody can act on was accepted:\n{}", text);
+    assert!(text.contains("is not auto, ask or deny"), "{}", text);
+}
+
+#[test]
+fn the_policy_tab_lists_what_each_tool_does_unasked() {
+    let (text, ok) = watch("modes", &["3", "q"], &[]);
+    assert!(ok, "the window did not close cleanly:\n{}", text);
+    for wanted in ["what each tool does unasked", "fs.write", "fs.read", "run", "ask"] {
+        assert!(text.contains(wanted), "the policy tab does not show {:?}:\n{}", wanted, text);
+    }
+    // The footer is covered where it can be seen: a hint owns the bottom line for a few seconds after the session
+    // starts, so the key guide is tested in the screen crate where the hint is empty.
+}
+
+#[test]
 fn settings_are_written_once_and_read_back_by_the_next_run() {
     let base = home("settings");
     let app = base.to_string_lossy().to_string();

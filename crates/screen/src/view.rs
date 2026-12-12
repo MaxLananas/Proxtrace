@@ -109,6 +109,43 @@ impl GrantRow {
     }
 }
 
+/// One tool and what it does unasked, as the Policy tab draws it: the name, the mode in one word, and what that word
+/// means in plain English so the list can be read without a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeRow {
+    pub name: String,
+    pub mode: String,
+    pub what: String,
+    /// False when this is the built-in default, so the window can draw somebody's decision differently from the
+    /// starting point nobody chose.
+    pub changed: bool,
+}
+
+impl ModeRow {
+    pub fn from_row(row: &proxtrace_core::perm::Row) -> ModeRow {
+        ModeRow {
+            name: row.name.clone(),
+            mode: row.mark().trim().to_string(),
+            what: row.what.clone(),
+            changed: row.changed,
+        }
+    }
+}
+
+/// A request that is waiting for a person. Drawn on every tab, because an agent that is stopped is stopped whatever
+/// the person happens to be looking at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskRow {
+    pub tool: String,
+    pub summary: String,
+}
+
+impl AskRow {
+    pub fn line(&self) -> String {
+        format!("{} wants to {}", self.tool, self.summary)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyRow {
     pub cap: String,
@@ -190,6 +227,12 @@ pub struct View {
     /// Paths inside the folder with their own read and write. Drawn under the capability rows, and editable there.
     pub grants: Vec<GrantRow>,
     pub ignores: Vec<String>,
+    /// Every tool and what it does unasked, drawn under the patterns kept out and edited from the same cursor.
+    pub modes: Vec<ModeRow>,
+    /// The request waiting for this person, if there is one.
+    pub ask: Option<AskRow>,
+    /// The note a refusal is being typed into, shown while it is being typed.
+    pub ask_typing: bool,
     /// One line about the folder's own ignore file, so a person can see it was read and what it contributed.
     pub folder_ignore_note: String,
     /// One line about the folders lent to this session.
@@ -226,6 +269,9 @@ impl Default for View {
             policy: Vec::new(),
             grants: Vec::new(),
             ignores: Vec::new(),
+            modes: Vec::new(),
+            ask: None,
+            ask_typing: false,
             folder_ignore_note: String::new(),
             lent_note: String::new(),
             settings: Vec::new(),
@@ -248,7 +294,7 @@ impl View {
             Tab::Journal => self.journal.len(),
             // The cursor walks the capability rows, then the path grants, then the patterns kept out, because all
             // three are edited from the same list with the same keys.
-            Tab::Policy => self.policy.len() + self.grants.len() + self.ignores.len(),
+            Tab::Policy => self.policy.len() + self.grants.len() + self.ignores.len() + self.modes.len(),
             Tab::Tools => self.tool_rows.len(),
             Tab::Settings => self.settings.len(),
         }

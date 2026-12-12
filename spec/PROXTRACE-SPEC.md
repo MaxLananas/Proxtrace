@@ -940,6 +940,47 @@ running for an hour.
 line says the sound is off rather than pretending to have made one. The finer notification tiers of D-52 remain
 unbuilt; this is one switch, and it is named as one switch.
 
+### 8.2j What a tool does unasked (added in 1.8.0)
+
+The policy answered *what may be done to this folder*. It did not answer the question a person asks before that one:
+**what is it allowed to do without me looking?** Every tool now has a mode, and there are three:
+
+| mode | what happens | who is bothered |
+| --- | --- | --- |
+| `auto` | it runs, and the journal shows what it did | nobody, until afterwards |
+| `ask` | the request is held; a person answers | the person, in the window or at the prompt |
+| `deny` | it does not run and never reaches the folder | nobody |
+
+and a person answering an ask has three answers: **accept**, **deny**, and **deny with a note**. The note is the reason
+this layer exists at all. A refusal with no words teaches an agent nothing — it retries with a different spelling and
+the person refuses again — while `no, that file is generated; change the source instead` ends the conversation in one
+exchange. The note travels as the `detail` of `px1.policy.denied`, with the tool named beside it:
+
+```json
+{"error": {"code": "px1.policy.denied", "tool": "fs.write",
+           "detail": "fs.write: the person at the window said no: that file is generated",
+           "hint": "the person said why; that sentence is the whole answer"}}
+```
+
+**The defaults.** A tool that only reads runs (`fs.read`, `fs.list`, `fs.stat`, `fs.search`); a tool that changes
+anything waits (`fs.write`, `fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `undo`, `tools.call`); anything not on that
+list waits too, because a tool that appears at runtime came from a program somebody approved for one purpose. Asking
+about every read would train a person to press yes without looking, which is worse than not asking.
+
+**Nothing unanswered becomes a yes.** An ask is held for 120 seconds and then refused, in words that say so. A server
+started with no window refuses every ask with the reason rather than quietly allowing it: a person who runs this from a
+script must not find writes in the journal that look as though a person agreed.
+
+**Where it is decided.** In the server, before the folder is touched and after the signature is checked, so a refusal
+by a person cannot be distinguished from a refusal by the policy by anything except the sentence. The request is held
+on the wire thread; the window reads the queue from its own loop and answers through a mutex that is never held across
+the wait, which is what keeps the two ends from deadlocking against each other.
+
+**Where a person changes it.** `A`, `S` and `D` on the Policy tab set the row under the cursor to run, ask or deny, and
+the change is in force for the next request rather than the next launch. `proxtrace policy --tool fs.write:auto` does
+the same from the command line. The workspace file keeps only the rows somebody changed, so a folder that was edited
+back to sensible is identical to one nobody touched.
+
 ### 8.2i A note before the tunnel, and one that says where it goes (added in 1.7.1)
 
 The note used to be made when a tunnel announced an address, which meant that a machine with no helper — or one whose

@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.7.1. All six phases are built, 464 tests pass with no warnings and one more is opt-in, and the app runs.
+1.8.0. All six phases are built, 493 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -135,6 +135,16 @@ exactly as they were, because those are not for reading. The line at the bottom 
 seconds and then the keys return to it, which is what it is for: it used to be replaced by the last thing that happened
 and never came back. And a workspace path on the screen no longer starts with `\\?\`: the prefix is what
 `canonicalize` answers on Windows, it is correct, and it is not worth reading.
+
+**Every tool runs unasked, waits for you, or is refused — and you decide which.** The policy already said what may be
+done to the folder; this says what happens *before* that, at the moment an agent asks. Each tool has one of three
+modes: `auto` runs it, `ask` stops it until a person answers, `deny` refuses it before anybody is bothered. The
+defaults are chosen so the safe thing is also the quiet thing — the four tools that only read run, and every tool that
+changes a file asks. When something asks, the question appears on the line above the keys on whatever tab you are
+looking at: `y` lets it run, `n` refuses, and **`t` refuses with a sentence the agent reads**. That sentence is the
+point of the whole thing: "no" alone teaches an agent nothing and it will try again with a different spelling, while
+"no, that file is generated" ends the conversation. A question nobody answers becomes a refusal after two minutes,
+never a yes. Set a mode with `A`/`S`/`D` on the Policy tab, or `proxtrace policy --workspace DIR --tool fs.write:auto`.
 
 **The window no longer defers to the command line.** The session id is on the Session tab — with the address and the
 code beside it while an agent is asking — because it is the one fact an agent cannot work out for itself and, until

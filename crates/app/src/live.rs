@@ -13,6 +13,8 @@ use crate::settings::{self, Settings, WorkspacePolicy, ENFORCED};
 use crate::fetch::{self, Helper, Progress};
 use crate::toolbox_folder;
 use std::path::Path;
+use proxtrace_core::perm::{Mode, ToolPerms};
+use proxtrace_server::ask::{Answer, AskDesk};
 use proxtrace_screen::hint::HintBox;
 use proxtrace_screen::{FeedLine, JournalRow, Key, PolicyRow, RowState, Screen, SettingRow, Tab, View};
 use proxtrace_server::pairing::Notice;
@@ -40,6 +42,9 @@ pub enum Typing {
     ImportPath(String),
     /// The word that has to be typed before everything this program keeps is deleted.
     Uninstall(String),
+    /// Why a request was refused, typed for the agent to read. The one field in this program that writes a sentence a
+    /// program will act on, which is why it is typed rather than picked from a list.
+    DenyNote(String),
 }
 
 impl Typing {
@@ -63,16 +68,22 @@ impl Typing {
                 "type uninstall and press enter to delete everything this program keeps: {}_   (escape keeps it)",
                 text
             ),
+            Typing::DenyNote(text) => format!(
+                "why not, for the agent: {}_   (enter refuses with this sentence, escape refuses with none)",
+                text
+            ),
         }
     }
 }
 
-/// Which row of the Policy tab the cursor is on, since the tab is one list of three kinds of thing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which row of the Policy tab the cursor is on, since the tab is one list of four kinds of thing.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolicyRowRef {
     Capability(&'static str),
     Grant(usize),
     KeptOut(usize),
+    /// A tool and what it does unasked, e.g. `fs.write` and `ask`.
+    Tool(String),
 }
 
 /// `read and write`, `read`, `write`, or the awkward truth.
@@ -126,6 +137,12 @@ pub struct Live {
     pub typing: Option<Typing>,
     /// The lent folders as read, so the kernel can be given exactly what the line above describes.
     pub lent: crate::lend::Parsed,
+    /// Where a request is waiting for a person. Shared with the server thread that is holding the request.
+    pub desk: AskDesk,
+    /// What each tool does unasked. Shared with the server for the same reason the desk is.
+    pub perms: Arc<Mutex<ToolPerms>>,
+    /// The id of the last ask that was announced, so a question is printed once rather than once per frame.
+    announced_ask: u64,
     fetching: Option<std::sync::mpsc::Receiver<Progress>>,
     /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
     pub output: Vec<String>,
@@ -149,6 +166,8 @@ impl Live {
         audit_path: PathBuf,
         local: String,
         started_ms: u64,
+        desk: AskDesk,
+        perms: Arc<Mutex<ToolPerms>>,
     ) -> Live {
         // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
         // nobody waits for an agent that cannot arrive.
@@ -180,6 +199,9 @@ impl Live {
             handoff_note: String::new(),
             typing: None,
             lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
+            desk,
+            perms,
+            announced_ask: 0,
             fetching: None,
             output: Vec::new(),
             done: false,
@@ -230,6 +252,7 @@ impl Live {
             self.address = Some(self.local.clone());
             self.hand_over();
         }
+        self.pump_asks();
         self.pump_record();
     }
 
@@ -359,6 +382,59 @@ impl Live {
                 }
             }
         }
+    }
+
+    /// A request that is waiting for this person, announced once and then drawn every frame until it is answered.
+    ///
+    /// The question is not a notification: it is a request that is genuinely held on the other side, so a person who
+    /// ignores it gets a refusal after two minutes rather than a write that happened while they were reading.
+    fn pump_asks(&mut self) {
+        let Some(ask) = self.desk.head() else { return };
+        if ask.id == self.announced_ask {
+            return;
+        }
+        self.announced_ask = ask.id;
+        self.output.push(format!("ask: {}", ask.line()));
+        self.hint.set(format!("{} — y lets it run, n refuses, t refuses with a note", ask.line()));
+        // The tab is not changed. The question is drawn above the keys on every tab, and moving somebody away from the
+        // policy row they were editing would be a bigger interruption than the question itself.
+    }
+
+    /// Answer the question that is on the screen. A question that has already gone is said out loud rather than
+    /// silently dropped, because the two ways it can go — timed out, or answered twice — matter to the person.
+    pub fn answer_ask(&mut self, answer: Answer) {
+        let Some(ask) = self.desk.head() else {
+            self.hint.set("there is no question waiting");
+            return;
+        };
+        if self.desk.answer(ask.id, answer.clone()) {
+            let said = answer.said(&ask.tool);
+            self.output.push(format!("ask: {}", said));
+            self.hint.set(said);
+        } else {
+            self.hint.set(format!("{} was already answered or has gone", ask.tool));
+        }
+        self.announced_ask = 0;
+    }
+
+    /// The tool list as the window shows it, with the mode that is in force now.
+    pub fn tool_modes(&self) -> Vec<proxtrace_core::perm::Row> {
+        let perms = self.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        perms.rows()
+    }
+
+    /// Set one tool's mode, in force for the next request rather than the next launch.
+    pub fn set_tool_mode(&mut self, tool: &str, mode: Mode) {
+        {
+            let mut perms = self.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            perms.set(tool, mode);
+            // The policy file keeps only what somebody changed, so the file says what a person decided rather than
+            // repeating the eleven defaults back at them.
+            self.policy.tools = perms.to_map();
+        }
+        self.save_and_apply_policy();
+        self.hint.set(format!("{}: {}. {}", tool, mode.as_str(), mode.means()));
+        self.output.push(format!("permission: {} is {}", tool, mode.as_str()));
     }
 
     fn pump_record(&mut self) {
@@ -624,6 +700,14 @@ impl Live {
         self.grant(&path, read, write);
     }
 
+    /// `A`, `S` or `D` on the row under the cursor: the tool, or the whole row it names.
+    fn mode_on_row(&mut self, mode: Mode) {
+        match self.policy_row() {
+            Some(PolicyRowRef::Tool(name)) => self.set_tool_mode(&name, mode),
+            _ => self.hint.set("that row is not a tool; A, S and D set what a tool does unasked"),
+        }
+    }
+
     /// A key while a line is being typed. Enter commits it, escape abandons it, and everything else is text.
     fn type_key(&mut self, key: Key) {
         let Some(typing) = self.typing.clone() else { return };
@@ -640,6 +724,16 @@ impl Live {
                     Typing::Fingerprint(text) => self.accept_key(&text),
                     Typing::ImportPath(text) => self.import(&text),
                     Typing::Uninstall(text) => self.uninstall(&text),
+                    Typing::DenyNote(text) => {
+                        if text.trim().is_empty() {
+                            // An empty note is a plain refusal, which is a different thing and has its own key. Saying
+                            // so beats storing a note that says nothing.
+                            self.hint.set("nothing was typed, so it was refused without a note");
+                            self.answer_ask(Answer::Deny);
+                        } else {
+                            self.answer_ask(Answer::DenyNote(text));
+                        }
+                    }
                 }
             }
             Key::Backspace => {
@@ -667,6 +761,9 @@ impl Live {
                     Typing::Uninstall(text) => {
                         Typing::Uninstall(text.chars().rev().skip(1).collect::<String>().chars().rev().collect())
                     }
+                    Typing::DenyNote(text) => {
+                        Typing::DenyNote(text.chars().rev().skip(1).collect::<String>().chars().rev().collect())
+                    }
                 };
                 self.typing = Some(shorter);
             }
@@ -692,6 +789,10 @@ impl Live {
                         text.push(c);
                         Typing::Uninstall(text)
                     }
+                    Typing::DenyNote(mut text) => {
+                        text.push(c);
+                        Typing::DenyNote(text)
+                    }
                 };
                 self.typing = Some(longer);
             }
@@ -712,6 +813,11 @@ impl Live {
         let ignores = grants - self.policy.grants.len();
         if ignores < self.ignoring.len() {
             return Some(PolicyRowRef::KeptOut(ignores));
+        }
+        let tools = ignores - self.ignoring.len();
+        let rows = self.tool_modes();
+        if tools < rows.len() {
+            return Some(PolicyRowRef::Tool(rows[tools].name.clone()));
         }
         None
     }
@@ -1043,6 +1149,9 @@ impl Screen for Live {
             state,
             agent,
             address: self.address.clone(),
+            modes: self.tool_modes().iter().map(proxtrace_screen::ModeRow::from_row).collect(),
+            ask: self.desk.head().map(|ask| proxtrace_screen::AskRow { tool: ask.tool.clone(), summary: ask.summary.clone() }),
+            ask_typing: matches!(self.typing, Some(Typing::DenyNote(_))),
             tunnel: self.tunnel.clone(),
             code: self.code.clone(),
             ops,
@@ -1086,6 +1195,26 @@ impl Screen for Live {
         if self.typing.is_some() {
             self.type_key(key);
             return;
+        }
+        // A held request outranks the tab keys: the agent is stopped and a person is the only way it moves again.
+        // `y` and `n` and `t` are only these things while a question is on the screen, which is why the footer names
+        // them only then.
+        if self.desk.head().is_some() {
+            match key {
+                Key::Character('y') => {
+                    self.answer_ask(Answer::Accept);
+                    return;
+                }
+                Key::Character('n') => {
+                    self.answer_ask(Answer::Deny);
+                    return;
+                }
+                Key::Character('t') => {
+                    self.typing = Some(Typing::DenyNote(String::new()));
+                    return;
+                }
+                _ => {}
+            }
         }
         match key {
             Key::Character('q') | Key::Interrupt => self.done = true,
@@ -1161,6 +1290,9 @@ impl Screen for Live {
             Key::Character('i') if self.tab == Tab::Policy => {
                 self.typing = Some(Typing::KeptOut(String::new()));
             }
+            Key::Character('A') if self.tab == Tab::Policy => self.mode_on_row(Mode::Auto),
+            Key::Character('S') if self.tab == Tab::Policy => self.mode_on_row(Mode::Ask),
+            Key::Character('D') if self.tab == Tab::Policy => self.mode_on_row(Mode::Deny),
             Key::Character('R') if self.tab == Tab::Policy => self.toggle_grant_flag(true),
             Key::Character('W') if self.tab == Tab::Policy => self.toggle_grant_flag(false),
             Key::Character('x') if self.tab == Tab::Policy => match self.policy_row() {
@@ -1249,5 +1381,179 @@ mod tests {
     #[test]
     fn the_tick_period_is_the_one_the_record_describes() {
         assert_eq!(tick_period(), Duration::from_millis(100));
+    }
+
+    /// A window with nothing behind it but a real kernel, a real desk and a folder to point at. Enough to press keys
+    /// against, which is the only way to test what a key does without a terminal.
+    fn a_window(tag: &str) -> (Live, AskDesk) {
+        use proxtrace_core::audit::Chain;
+        use proxtrace_core::jail::Jail;
+        use proxtrace_core::kernel::Kernel;
+        use proxtrace_core::policy::{Cap, Policy};
+        use proxtrace_server::pairing::PairingRoom;
+        use proxtrace_core::tool::Manifest;
+        use proxtrace_server::tools::ToolHost;
+
+        struct NoTools;
+        impl ToolHost for NoTools {
+            fn list(&self) -> Vec<Manifest> {
+                Vec::new()
+            }
+            fn call(
+                &mut self,
+                _tool: &str,
+                _command: &str,
+                _args: &serde_json::Map<String, serde_json::Value>,
+            ) -> Result<serde_json::Value, proxtrace_core::errors::ToolError> {
+                Ok(serde_json::json!({}))
+            }
+        }
+
+        let base = std::env::temp_dir().join(format!("proxtrace-live-{}", tag));
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::create_dir_all(base.join("ws")).unwrap();
+        let root = base.join("ws").to_string_lossy().to_string();
+        let kernel = Kernel::new(
+            Jail::new(&root, false),
+            Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write),
+            Chain::new(Box::new(proxtrace_core::audit::VecSink::default())),
+            Box::new(proxtrace_platform::ThisMachine),
+            10,
+            proxtrace_journal::Journal::memory(),
+        );
+        let (notices, inbox) = std::sync::mpsc::channel();
+        let desk = AskDesk::attended();
+        let perms = Arc::new(Mutex::new(ToolPerms::new()));
+        let kernel = Arc::new(Mutex::new(kernel));
+        let server = Server::new_shared(kernel, PairingRoom::new(), "ses_test", notices, Box::new(NoTools))
+            .answering_to(desk.clone(), perms.clone());
+        let live = Live::new(
+            Arc::new(Mutex::new(server)),
+            inbox,
+            None,
+            base.join("app"),
+            root,
+            "ses_test".to_string(),
+            Settings::default(),
+            WorkspacePolicy::first_session(),
+            Vec::new(),
+            base.join("audit.log"),
+            "http://127.0.0.1:9".to_string(),
+            0,
+            desk.clone(),
+            perms,
+        );
+        (live, desk)
+    }
+
+    #[test]
+    fn a_question_is_answered_from_the_window_with_y_and_n_and_t() {
+        let (mut live, desk) = a_window("keys");
+
+        // An agent is stopped, waiting. The person presses y.
+        let yes = Answer::Accept;
+        let holding = {
+            let desk = desk.clone();
+            std::thread::spawn(move || desk.raise("fs.write", "write notes.md", 1_000))
+        };
+        for _ in 0..300 {
+            if desk.head().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        live.pump();
+        assert_eq!(live.view().ask.map(|ask| ask.line()), Some("fs.write wants to write notes.md".to_string()));
+        live.key(Key::Character('y'));
+        assert_eq!(holding.join().unwrap(), yes);
+        assert!(desk.head().is_none(), "an answered question must not stay on the screen");
+        assert_eq!(live.view().ask, None);
+    }
+
+    #[test]
+    fn t_types_a_sentence_the_agent_reads_and_escape_refuses_without_one() {
+        let (mut live, desk) = a_window("note");
+        let holding = {
+            let desk = desk.clone();
+            std::thread::spawn(move || desk.raise("fs.write", "write generated.json", 1_000))
+        };
+        for _ in 0..300 {
+            if desk.head().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        live.key(Key::Character('t'));
+        for letter in "keep it".chars() {
+            live.key(Key::Character(letter));
+        }
+        assert_eq!(
+            live.typing.as_ref().map(|typing| typing.line()),
+            Some("why not, for the agent: keep it_   (enter refuses with this sentence, escape refuses with none)".to_string())
+        );
+        live.key(Key::Enter);
+        assert_eq!(holding.join().unwrap(), Answer::DenyNote("keep it".to_string()));
+
+        // The same key with nothing typed is a plain refusal, which is a different thing and says so.
+        let holding = {
+            let desk = desk.clone();
+            std::thread::spawn(move || desk.raise("fs.delete", "delete notes.md", 1_200))
+        };
+        for _ in 0..300 {
+            if desk.head().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        live.key(Key::Character('t'));
+        live.key(Key::Enter);
+        assert_eq!(holding.join().unwrap(), Answer::Deny);
+    }
+
+    #[test]
+    fn the_keys_that_are_letters_elsewhere_are_the_answers_while_a_question_is_up() {
+        let (mut live, desk) = a_window("letters");
+        let holding = {
+            let desk = desk.clone();
+            std::thread::spawn(move || desk.raise("fs.write", "write a file", 1_000))
+        };
+        for _ in 0..300 {
+            if desk.head().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(live.tab, Tab::Session);
+        // `t` opens the note rather than switching tabs, and `y` answers rather than doing nothing.
+        live.key(Key::Character('t'));
+        assert!(live.typing.is_some());
+        live.key(Key::Interrupt);
+        assert!(live.typing.is_none(), "escape should abandon the note");
+        live.key(Key::Character('n'));
+        assert_eq!(holding.join().unwrap(), Answer::Deny);
+    }
+
+    #[test]
+    fn a_tool_can_be_set_to_run_ask_or_deny_from_the_policy_tab_and_it_is_saved() {
+        let (mut live, _desk) = a_window("modes");
+        live.tab = Tab::Policy;
+        // The tool rows come after the capabilities, the paths and the patterns, so the cursor is moved to the first
+        // tool by counting what comes before it, which is what a person does visually.
+        let caps = crate::settings::ENFORCED.len();
+        live.selected = caps + live.policy.grants.len() + live.ignoring.len();
+        assert_eq!(live.policy_row(), Some(PolicyRowRef::Tool("fs.read".to_string())));
+        live.key(Key::Character('S'));
+        assert_eq!(live.tool_modes()[0].mode, Mode::Ask);
+        // The file the next run reads says the same thing, and it says only what changed.
+        let saved = crate::settings::load_policy(&live.app_dir, &live.workspace).unwrap().unwrap();
+        assert_eq!(saved.tools.get("fs.read"), Some(&Mode::Ask));
+        assert_eq!(saved.tools.len(), 1, "a folder should keep the changes, not eleven agreements");
+        live.key(Key::Character('D'));
+        assert_eq!(live.tool_modes()[0].mode, Mode::Deny);
+        // Back to the default and the row is forgotten rather than stored as a decision.
+        live.key(Key::Character('A'));
+        assert_eq!(live.tool_modes()[0].mode, Mode::Auto);
+        let saved = crate::settings::load_policy(&live.app_dir, &live.workspace).unwrap().unwrap();
+        assert!(saved.tools.is_empty(), "{:?}", saved.tools);
     }
 }

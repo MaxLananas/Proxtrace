@@ -2620,3 +2620,76 @@ helper had been configured, which is a question about intent being used as an an
 looking at the address: if what the note names is the loopback one, the note says so. That sentence is the difference
 between an agent that connects and one that waits forever, so it is taken from the address rather than from the
 configuration that was supposed to have produced it.
+
+# Part 37 — a question, three answers, and a sentence (1.8.0)
+
+The owner asked for a permission system: "accept. deny. deny with note. you can either make a tool ask or run auto so
+no ask", and left the rules to me: "you make the rules on the tool perms."
+
+### D-134. Three modes, and the defaults are the opinion
+
+A tool is `auto`, `ask` or `deny`. The mode belongs to the tool and the answer belongs to the request: `ask` is not a
+fourth mode in hiding, it is a tool whose mode is "a person decides this time".
+
+The defaults are mine, so they are written down where they can be argued with. **A tool that only reads runs; a tool
+that changes anything asks.** Reading is what an agent is for, and a prompt before every read is a prompt somebody
+learns to dismiss without reading, which quietly gives away the writes as well. Writing, deleting, moving, making
+folders, undoing and running a program all wait, because each of them is a moment where a person's attention is worth
+something.
+
+A tool that is not on the built-in list waits too. A program can appear at runtime because somebody approved it, and
+approving a program for one purpose is not the same as letting it act unasked.
+
+### D-135. Deny with a note is the whole feature
+
+The three answers are not three quarters of the same thing. Accept and deny are the same conversation the policy could
+already have had. **A denial with a note is the one thing a policy file cannot do**, because it is the only refusal
+that tells the agent what to do next. "No" makes an agent try again with a different spelling; "no, that file is
+generated, change the source" ends it. So the note is typed, not chosen from a list of reasons — a fixed list would be
+a menu of my guesses about somebody else's folder — and it is carried in the `detail` of `px1.policy.denied` so an
+agent that logs one line per refusal already has it.
+
+An empty note at the note prompt is not a note: it becomes a plain refusal and the window says so. Two ways to say no
+should not both store a sentence, one of which is blank.
+
+### D-136. Nobody answering is never a yes
+
+An ask is held for 120 seconds and then refused with words that say it timed out. A server with no window behind it
+(`AskDesk::nobody`) refuses immediately, with the reason in the detail.
+
+This is the one place where a nicer default was available and refused: the server could have treated "ask" as "auto"
+when nothing was attending, and every test written before this release would have kept passing unchanged. That would
+have meant a journal where a person's agreement and nobody's absence look identical, which is the single most
+expensive lie this program could tell. Instead the server defaults to refusing, the six test constructors say who is
+answering (`AskDesk::always(Answer::Accept)`), and the printed mode reads a line from the terminal.
+
+### D-137. The wait is on the wire thread, and the lock is not held across it
+
+The held request blocks the thread that is holding it, which is the thread `serve_shared` uses for the connection. The
+lock that must *not* be held is the desk's own; the window answers through it while the wire thread is waiting on it,
+so holding it across the sleep would deadlock against the only thing that can end the wait. It is taken, checked, and
+released, once every twenty milliseconds.
+
+The consequence that was accepted: while a question is up, the window's keys that go through the server (undo, forget)
+wait for the answer. The keys that answer the question do not, because the desk is a separate mutex, so the person can
+always end the wait they are being asked about.
+
+### D-138. What is not here
+
+No per-command permissions inside a program: a call is `tools.call`, one row. Splitting it per command would be a
+list that grows every time somebody approves a program, and the manifest is a better place for that argument when it
+is made. No "ask once, remember for this session": an answer is about one request, and a remembered yes is a mode the
+person did not set. No automatic approval by heuristic — a rule engine that guesses is a rule engine whose mistakes
+are silent.
+
+### Counting
+
+493 tests, one of them opt-in. New this release: six on the rule set (defaults, one row per change, a name nobody
+ships, the row list, the words, a map that round-trips), five on the desk (an attended ask waits and returns its
+answer, an answer to nothing is refused, nobody attending refuses, always-answer never waits, closing refuses what is
+held, and the wording of a note), eight on the gate through the wire (yes lands, no does not, the note reaches the
+agent, auto runs unasked, deny is not a question, reading is never a question, nobody attending refuses, and the
+question names the file), four on the window (y/n/t answer the question, t types a sentence, the letters mean answers
+while a question is up, a mode set on the Policy tab is saved and forgotten when it goes back), three on the screen
+(the mode list, the ask line on all five tabs, the footer), one on the command line, and one on the policy tab
+drawing the whole list.

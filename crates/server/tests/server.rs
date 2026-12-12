@@ -8,10 +8,12 @@ use proxtrace_core::audit::{Chain, VecSink};
 use proxtrace_core::auth::{b64_encode, AgentKey, SignedRequest};
 use proxtrace_core::jail::Jail;
 use proxtrace_core::kernel::{Kernel, Platform};
+use proxtrace_core::perm::ToolPerms;
 use proxtrace_core::policy::{Cap, Policy};
 use proxtrace_core::session::State;
 use proxtrace_core::wire::codes;
 use proxtrace_platform::ThisMachine;
+use proxtrace_server::ask::{Answer, AskDesk};
 use proxtrace_server::http1::Response;
 use proxtrace_server::pairing::{Notice, PairingRoom};
 use proxtrace_server::tools::ToolHost;
@@ -96,8 +98,31 @@ fn server_for(tag: &str, policy: Policy) -> (Server, AgentKey, std::path::PathBu
     let key = AgentKey::from_seed(&[tag.len() as u8; 32]);
     let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
     let (notices, _inbox) = std::sync::mpsc::channel();
-    let server = Server::new(kernel_over(&root, policy), room, SESSION, notices, Box::new(FakeHost::default()));
+    let server = saying_yes(Server::new(
+        kernel_over(&root, policy),
+        room,
+        SESSION,
+        notices,
+        Box::new(FakeHost::default()),
+    ));
     (server, key, base, root)
+}
+
+
+/// The permission list these tests run with, and a desk that answers every ask at once.
+///
+/// The default for a tool that changes something is to ask, so a test that drives the wire without a person needs to
+/// say who is answering. Saying "always yes" here rather than in the server keeps the default honest: nothing in this
+/// program treats an unanswered question as agreement.
+fn saying_yes(server: Server) -> Server {
+    server.answering_to(AskDesk::always(Answer::Accept), std::sync::Arc::new(std::sync::Mutex::new(ToolPerms::new())))
+}
+
+/// The same, with the permission list under the test's control, for the tests that are about permissions.
+fn permitting(server: Server, perms: ToolPerms) -> (Server, AskDesk) {
+    let desk = AskDesk::attended();
+    let server = server.answering_to(desk.clone(), std::sync::Arc::new(std::sync::Mutex::new(perms)));
+    (server, desk)
 }
 
 /// Exactly the bytes an agent sends: signed headers over the target as it appears in the request line.
@@ -340,13 +365,13 @@ fn unpaired(tag: &str) -> (Server, AgentKey, std::sync::mpsc::Receiver<Notice>, 
     let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
     let key = AgentKey::from_seed(&[tag.len() as u8; 32]);
     let (notices, inbox) = std::sync::mpsc::channel();
-    let server = Server::new(
+    let server = saying_yes(Server::new(
         kernel_over(&root, read_write_policy()),
         PairingRoom::new(),
         SESSION,
         notices,
         Box::new(FakeHost::default()),
-    );
+    ));
     (server, key, inbox, base, root)
 }
 
@@ -530,7 +555,7 @@ fn server_with(
     kernel.set_state(State::Admitted);
     let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
     let (notices, _inbox) = std::sync::mpsc::channel();
-    let server = Server::new(kernel, room, SESSION, notices, Box::new(host));
+    let server = saying_yes(Server::new(kernel, room, SESSION, notices, Box::new(host)));
     (server, key, lines, base, root)
 }
 
@@ -663,7 +688,7 @@ fn server_with_journal(
     kernel.set_state(State::Admitted);
     let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
     let (notices, _inbox) = std::sync::mpsc::channel();
-    let server = Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default()));
+    let server = saying_yes(Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default())));
     (server, key, lines, base, root)
 }
 
@@ -858,7 +883,7 @@ fn a_deleted_file_is_gone_from_the_disk_and_back_after_an_undo() {
         journal,
     );
     kernel.set_state(State::Admitted);
-    let mut server = Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default()));
+    let mut server = saying_yes(Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default())));
     let file = std::path::Path::new(&root).join("hello.txt");
     assert!(file.exists());
 
@@ -1048,4 +1073,159 @@ fn a_move_renames_over_the_wire_and_a_second_call_onto_the_same_name_is_a_confli
 /// The default session plus the two rows the environment tools need, and nothing else.
 fn read_write_policy_env() -> Policy {
     Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Env)
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// The permission list: which tools run unasked, which wait for a person, and what a person can say.
+// -------------------------------------------------------------------------------------------------------------
+
+/// A server whose writes are under the test's control, with a desk the test answers itself.
+fn permitted(tag: &str) -> (Server, AgentKey, AskDesk, std::path::PathBuf) {
+    let base = temp_root(tag);
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[tag.len() as u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let server = Server::new(kernel_over(&root, read_write_policy()), room, SESSION, notices, Box::new(FakeHost::default()));
+    let (server, desk) = permitting(server, ToolPerms::new());
+    (server, key, desk, base)
+}
+
+/// Answer the next ask, whichever thread is waiting on it, and give back the line the person was shown.
+fn answer_next(desk: &AskDesk, answer: Answer) -> String {
+    for _ in 0..600 {
+        if let Some(ask) = desk.head() {
+            let line = ask.line();
+            assert!(desk.answer(ask.id, answer), "the ask was gone before it could be answered");
+            return line;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("nothing was ever asked");
+}
+
+#[test]
+fn a_write_waits_for_a_person_and_lands_when_they_say_yes() {
+    let (mut server, key, desk, base) = permitted("perm-yes");
+    let file = base.join("ws").join("made-by-a-person.txt");
+    let wire = envelope(&key, "POST", "/px1/fs/write", &write_body("made-by-a-person.txt", "hello"), NOW, "p1");
+
+    // The request is held, so it has to be made from another thread — exactly as a socket would.
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    let line = answer_next(&desk, Answer::Accept);
+    assert_eq!(line, "fs.write wants to write made-by-a-person.txt");
+    let response = waiting.join().unwrap();
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+}
+
+#[test]
+fn a_write_a_person_refused_does_not_happen_and_the_agent_is_told_that_a_person_said_no() {
+    let (mut server, key, desk, base) = permitted("perm-no");
+    let file = base.join("ws").join("refused.txt");
+    let wire = envelope(&key, "POST", "/px1/fs/write", &write_body("refused.txt", "hello"), NOW, "p2");
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    let line = answer_next(&desk, Answer::Deny);
+    assert_eq!(line, "fs.write wants to write refused.txt");
+    let response = waiting.join().unwrap();
+    assert_eq!(response.status, 403);
+    let body = body_of(&response);
+    assert_eq!(body["error"]["code"], codes::POLICY_DENIED);
+    assert_eq!(body["error"]["detail"], "fs.write: the person at the window refused this");
+    assert!(!file.exists(), "a refused write must not have happened");
+}
+
+#[test]
+fn a_refusal_with_a_note_carries_the_persons_sentence_to_the_agent() {
+    let (mut server, key, desk, base) = permitted("perm-note");
+    let wire = envelope(&key, "POST", "/px1/fs/write", &write_body("generated.json", "{}"), NOW, "p3");
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    answer_next(&desk, Answer::DenyNote("that file is generated; change the source instead".to_string()));
+    let response = waiting.join().unwrap();
+    let body = body_of(&response);
+    assert_eq!(body["error"]["code"], codes::POLICY_DENIED);
+    assert_eq!(
+        body["error"]["detail"],
+        "fs.write: the person at the window said no: that file is generated; change the source instead"
+    );
+    // The request itself was fine, so the hint says so: an agent that reads only the code would try a different path.
+    assert!(body["error"]["hint"].as_str().unwrap_or("").contains("said why"), "{:?}", body["error"]);
+    assert!(!base.join("ws").join("generated.json").exists());
+}
+
+#[test]
+fn a_tool_somebody_set_to_auto_runs_without_asking_anybody() {
+    let (mut server, key, desk, base) = permitted("perm-auto");
+    {
+        let perms = server.perms();
+        let mut perms = perms.lock().unwrap();
+        perms.set("fs.write", proxtrace_core::perm::Mode::Auto);
+    }
+    let wire = envelope(&key, "POST", "/px1/fs/write", &write_body("unasked.txt", "quiet"), NOW, "p4");
+    let response = server.handle(&wire, NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert!(desk.head().is_none(), "an auto tool must not leave a question behind");
+    assert_eq!(std::fs::read_to_string(base.join("ws").join("unasked.txt")).unwrap(), "quiet");
+}
+
+#[test]
+fn a_tool_set_to_deny_does_not_run_and_nobody_is_asked() {
+    let (mut server, key, desk, base) = permitted("perm-deny");
+    {
+        let perms = server.perms();
+        let mut perms = perms.lock().unwrap();
+        perms.set("fs.delete", proxtrace_core::perm::Mode::Deny);
+    }
+    let file = base.join("ws").join("keep.txt");
+    std::fs::write(&file, "keep").unwrap();
+    let wire = envelope(&key, "POST", "/px1/fs/delete", &read_body("keep.txt"), NOW, "p5");
+    let response = server.handle(&wire, NOW);
+    assert_eq!(response.status, 403);
+    let body = body_of(&response);
+    assert_eq!(body["error"]["code"], codes::POLICY_DENIED);
+    assert!(body["error"]["detail"].as_str().unwrap_or("").contains("set to deny"));
+    assert!(file.exists(), "a denied delete must not have happened");
+    assert!(desk.head().is_none(), "deny is not a question");
+}
+
+#[test]
+fn reading_is_never_a_question() {
+    let (mut server, key, desk, _base) = permitted("perm-read");
+    std::fs::write(_base.join("ws").join("readme.md"), "the text").unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/read", &read_body("readme.md"), NOW, "p6"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert!(desk.head().is_none(), "reading is what an agent is for; asking about it trains people to say yes");
+}
+
+#[test]
+fn a_question_nobody_answers_becomes_a_refusal_that_says_so() {
+    // A desk with nobody behind it is the case of a server started by a script. The write must not happen, and the
+    // sentence must say why, so the journal never shows a silent yes where a person is claimed to be.
+    let base = temp_root("perm-nobody");
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[3u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let mut server = Server::new(kernel_over(&root, read_write_policy()), room, SESSION, notices, Box::new(FakeHost::default()));
+    let wire = envelope(&key, "POST", "/px1/fs/write", &write_body("nobody.txt", "x"), NOW, "p7");
+    let response = server.handle(&wire, NOW);
+    assert_eq!(response.status, 403);
+    assert!(body_of(&response)["error"]["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("nobody is at the window"));
+    assert!(!base.join("ws").join("nobody.txt").exists());
+}
+
+#[test]
+fn the_question_names_the_file_so_the_person_can_answer_it() {
+    let (mut server, key, desk, _base) = permitted("perm-names");
+    let wire = envelope(&key, "POST", "/px1/fs/delete", &read_body("notes/todo.md"), NOW, "p8");
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    let line = answer_next(&desk, Answer::Deny);
+    assert_eq!(line, "fs.delete wants to delete notes/todo.md");
+    let response = waiting.join().unwrap();
+    // The path is refused by the folder before it is ever deleted, and that is a different refusal with a different
+    // code: the person answered, and the answer was not the reason it did not happen.
+    assert_eq!(response.status, 403);
 }

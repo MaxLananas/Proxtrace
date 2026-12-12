@@ -14,6 +14,8 @@ const RESET: &str = "\u{1b}[0m";
 const ACCENT: &str = "\u{1b}[36m";
 const DIM: &str = "\u{1b}[2m";
 const ACTIVE: &str = "\u{1b}[7m";
+/// Bold, for the one line in the window that is a question rather than a fact.
+const BOLD: &str = "\u{1b}[1m";
 
 /// Draw.
 pub fn render(view: &View, size: Size, tick: u64) -> Frame {
@@ -42,8 +44,26 @@ pub fn render(view: &View, size: Size, tick: u64) -> Frame {
     }
 
     frame.rule(rows - 2);
+    if let Some(ask) = &view.ask {
+        // A held request gets the line above the keys, on whatever tab is open, because an agent that is stopped is
+        // stopped no matter what the person happens to be reading.
+        let line = format!(
+            "{}{}{}   {}\u{25b8} y let it run   n refuse   t refuse with a note{}",
+            BOLD,
+            fit(&ask.line(), columns.saturating_sub(28)),
+            RESET,
+            ACCENT,
+            RESET
+        );
+        footer_line(&mut frame, rows - 2, &line);
+    }
     footer(&mut frame, view, shape, rows - 1);
     frame
+}
+
+/// One line of chrome where a rule would be, for the ask, which outranks the rule it replaces.
+fn footer_line(frame: &mut Frame, row: usize, text: &str) {
+    frame.set(row, text);
 }
 
 fn too_small(size: Size) -> Frame {
@@ -314,6 +334,38 @@ fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height:
         frame.set(row, &format!("{}nothing is kept out{}", DIM, RESET));
         row += 1;
     }
+
+    // What each tool does without being asked. The whole point of this list is that a person can see, in one place,
+    // everything that could happen while they are not looking.
+    let mode_start = ignore_start + view.ignores.len();
+    if !view.modes.is_empty() && row < top + height {
+        frame.set(row, &format!("{}what each tool does unasked{}", DIM, RESET));
+        row += 1;
+    }
+    let mode_width = if shape == Breakpoint::Narrow { 5 } else { 6 };
+    let name_width = if shape == Breakpoint::Narrow { 14 } else { 18 };
+    for (index, item) in view.modes.iter().enumerate() {
+        if row >= top + height {
+            return;
+        }
+        let focused = view.selected == mode_start + index;
+        let marker = if focused { "\u{25b8} " } else { "  " };
+        // Not capitalised: this is a name an agent types, not a label. `Fs.write` would be a different tool.
+        let name = item.name.clone();
+        let coloured = match item.mode.as_str() {
+            "deny" => format!("{}{}{}", ACCENT, item.mode, RESET),
+            "ask" => format!("{}{}{}", BOLD, item.mode, RESET),
+            _ => format!("{}{}{}", DIM, item.mode, RESET),
+        };
+        let name_cell = format!("{}{}{}", if focused { ACCENT } else { "" }, fit(&name, name_width), RESET);
+        let rest_width = columns.saturating_sub(2 + name_width + mode_width);
+        let rest = format!("{}{}{}", DIM, fit(&item.what, rest_width), RESET);
+        let pieces: Vec<(&str, usize)> =
+            vec![(marker, 2), (&name_cell, name_width), (&coloured, mode_width), (&rest, rest_width)];
+        frame.compose(row, &pieces);
+        row += 1;
+    }
+
     if !view.folder_ignore_note.is_empty() && row < top + height {
         frame.set(row, &format!("{}{}{}", DIM, view.folder_ignore_note, RESET));
         row += 1;
@@ -415,7 +467,7 @@ fn footer(frame: &mut Frame, view: &View, shape: Breakpoint, row: usize) {
         match view.tab {
             Tab::Session => "C copy the note   1-5 Tabs   Up Down move   U take back the last write   Q quit",
             Tab::Journal => "Up Down move   U take back the last write   Q quit",
-            Tab::Policy => "R W read and write of a path   G add a path   I keep one out   X remove   Q quit",
+            Tab::Policy => "A S D run, ask or deny a tool   R W read and write of a path   G add path   I keep out   X remove   Q quit",
             Tab::Tools => "A approve   X take off the list   R read the folder again   Q quit",
             Tab::Settings => "P privacy   M motion   S sound   E report   H fetch a helper   K keys   Q quit",
         }
@@ -550,6 +602,52 @@ mod tests {
                 assert_sound(&frame, size);
             }
         }
+    }
+
+    #[test]
+    fn the_policy_tab_shows_what_each_tool_does_unasked() {
+        let mut view = sample();
+        view.tab = Tab::Policy;
+        view.modes = vec![
+            crate::view::ModeRow { name: "fs.read".into(), mode: "run".into(), what: "read a file".into(), changed: false },
+            crate::view::ModeRow { name: "fs.write".into(), mode: "ask".into(), what: "write a file".into(), changed: false },
+            crate::view::ModeRow { name: "fs.delete".into(), mode: "deny".into(), what: "delete a file".into(), changed: true },
+        ];
+        let frame = render(&view, Size::new(100, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("what each tool does unasked"), "{}", all);
+        // The names are the names an agent types, so they are not capitalised.
+        assert!(all.contains("fs.write"), "{}", all);
+        assert!(!all.contains("Fs.write"), "{}", all);
+        assert!(all.contains("write a file"), "{}", all);
+        // The cursor is one list, so the mode rows are reachable from the same keys as everything else on this tab.
+        assert_eq!(view.row_count(), view.policy.len() + view.grants.len() + view.ignores.len() + 3);
+    }
+
+    #[test]
+    fn a_held_request_is_on_the_line_above_the_keys_on_every_tab() {
+        let mut view = sample();
+        view.ask = Some(crate::view::AskRow { tool: "fs.write".into(), summary: "write docs/readme.md".into() });
+        for tab in [Tab::Session, Tab::Journal, Tab::Policy, Tab::Tools, Tab::Settings] {
+            view.tab = tab;
+            let frame = render(&view, Size::new(100, 30), 0);
+            let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+            assert!(all.contains("fs.write wants to write docs/readme.md"), "tab {:?}:\n{}", tab, all);
+            assert!(all.contains("y let it run"), "tab {:?}:\n{}", tab, all);
+            assert!(all.contains("t refuse with a note"), "tab {:?}:\n{}", tab, all);
+            assert_sound(&frame, Size::new(100, 30));
+        }
+    }
+
+    #[test]
+    fn the_keys_under_the_policy_tab_name_the_ones_that_change_a_tool() {
+        let mut view = sample();
+        view.tab = Tab::Policy;
+        view.hint = String::new();
+        let frame = render(&view, Size::new(120, 30), 0);
+        let footer = cells::plain(frame.line(29));
+        assert!(footer.contains("A S D"), "{}", footer);
+        assert!(footer.contains("Q quit"), "{}", footer);
     }
 
     #[test]

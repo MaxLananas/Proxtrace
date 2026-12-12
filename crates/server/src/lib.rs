@@ -12,13 +12,16 @@
 //! What this layer must never do is decide anything about files. It parses, it authenticates, it translates.
 //! Every judgement belongs to the kernel, so there is one place where a refusal can be reasoned about.
 
+pub mod ask;
 pub mod http1;
 pub mod pairing;
 pub mod tools;
 
+use ask::{Answer, AskDesk};
 use http1::{ParseError, Parsed, Response};
 use proxtrace_core::auth::{self, NonceCache, SignedRequest};
 use proxtrace_core::kernel::{Kernel, KernelError};
+use proxtrace_core::perm::{Mode, ToolPerms};
 use pairing::{Notice, PairingRoom};
 use tools::{capability, ToolHost};
 use proxtrace_core::errors::ToolError;
@@ -55,6 +58,11 @@ pub struct Server {
     notices: Sender<Notice>,
     /// The tools this session may call. The server asks, it never starts anything itself.
     tools: Box<dyn ToolHost>,
+    /// Which tools run unasked, wait for a person, or do not run at all. Shared with the window, so a change made on
+    /// the Policy tab is in force for the next request rather than the next launch.
+    perms: Arc<Mutex<ToolPerms>>,
+    /// Where an ask waits for its answer. Shared with the window for the same reason.
+    desk: AskDesk,
 }
 
 /// Turning thirty two bytes into a key that can check a signature, and back into bytes that can be compared.
@@ -95,6 +103,10 @@ impl Server {
             nonces: NonceCache::new(),
             notices,
             tools,
+            perms: Arc::new(Mutex::new(ToolPerms::new())),
+            desk: AskDesk::nobody(
+                "nobody is at the window to answer this, so it was refused rather than allowed",
+            ),
         };
         if admitted {
             // A machine paired yesterday is paired today: the kernel comes up in the state the room is in.
@@ -105,6 +117,24 @@ impl Server {
 
     pub fn room(&self) -> &PairingRoom {
         &self.room
+    }
+
+    /// Where asks wait, so the window (or a terminal) can answer them. Cloning it is how the other end of the question
+    /// gets hold of it.
+    pub fn desk(&self) -> AskDesk {
+        self.desk.clone()
+    }
+
+    /// Which tools run unasked. The value is shared, not copied: the window keeps the same `Arc`.
+    pub fn perms(&self) -> Arc<Mutex<ToolPerms>> {
+        self.perms.clone()
+    }
+
+    /// Point this server at a desk and a permission list. Both are shared with whoever built them.
+    pub fn answering_to(mut self, desk: AskDesk, perms: Arc<Mutex<ToolPerms>>) -> Server {
+        self.desk = desk;
+        self.perms = perms;
+        self
     }
 
     /// The human's own exit: forget the agent, and drop the kernel back to unpaired.
@@ -293,6 +323,18 @@ impl Server {
         let path = parsed.target.split('?').next().unwrap_or("");
         let post = parsed.method == "POST";
         let method_only = || plain(405, "Method Not Allowed", codes::WRONG_METHOD, now_ms);
+
+        // The permission gate comes before every other decision, because it decides whether there is a decision to
+        // make at all. A tool set to deny never reaches the folder, and a tool set to ask reaches it only after a
+        // person has said yes. Only the method is checked first: a GET where a POST belongs is malformed, not
+        // something to hold a person up about.
+        if post {
+            if let Some(tool) = tool_for(path) {
+                if let Some(refusal) = self.permit(tool, parsed, now_ms, id) {
+                    return refusal;
+                }
+            }
+        }
 
         match path {
             "/px1/hello" => {
@@ -590,6 +632,39 @@ impl Server {
         }
     }
 
+    /// Ask the permission list about one tool, and hold the request while a person decides.
+    ///
+    /// `None` means it may go ahead. `Some` is the refusal that goes back to the agent, and it is returned rather than
+    /// an error so the shape of the wire never changes: every refusal is a code, a sentence and sometimes a hint.
+    fn permit(&mut self, tool: &str, parsed: &Parsed, now_ms: u64, id: &str) -> Option<Response> {
+        let mode = {
+            let perms = self.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            perms.mode(tool)
+        };
+        match mode {
+            Mode::Auto => None,
+            Mode::Deny => Some(permission_refusal(
+                tool,
+                &format!("{} is set to deny, so this did not run", tool),
+                "the person at the window can change this on the Policy tab",
+                now_ms,
+                id,
+            )),
+            Mode::Ask => {
+                let summary = what_it_wants(tool, parsed);
+                let answer = self.desk.raise(tool, &summary, now_ms);
+                if answer.is_accept() {
+                    return None;
+                }
+                let hint = match &answer {
+                    Answer::DenyNote(_) => "the person said why; that sentence is the whole answer",
+                    _ => "waiting for a person is the default for a tool that changes something",
+                };
+                Some(permission_refusal(tool, &answer.detail(tool), hint, now_ms, id))
+            }
+        }
+    }
+
     fn tool_list(&self) -> Vec<Value> {
         self.tools
             .list()
@@ -776,8 +851,77 @@ fn tool_refusal(tool: &str, code: &str, message: &str, now_ms: u64, id: &str) ->
     tool_error_response(error, now_ms, id)
 }
 
+/// Which tool a path belongs to, or none when the request is not a tool at all.
+///
+/// Pairing and `hello` are not tools: they are how an agent becomes somebody the tools can be asked about, so putting
+/// them behind a permission would mean the person answering questions about an agent that has not said who it is.
+fn tool_for(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "/px1/fs/read" => "fs.read",
+        "/px1/fs/list" => "fs.list",
+        "/px1/fs/stat" => "fs.stat",
+        "/px1/fs/search" => "fs.search",
+        "/px1/fs/write" => "fs.write",
+        "/px1/fs/edit" => "fs.edit",
+        "/px1/fs/mkdir" => "fs.mkdir",
+        "/px1/fs/move" => "fs.move",
+        "/px1/fs/delete" => "fs.delete",
+        "/px1/undo" => "undo",
+        "/px1/tools/call" => "tools.call",
+        _ => return None,
+    })
+}
+
+/// What the question says, in the agent's terms: a path where there is one, because "wants to write" tells a person
+/// less than "wants to write docs/readme.md".
+fn what_it_wants(tool: &str, parsed: &Parsed) -> String {
+    let body: Value = serde_json::from_slice(&parsed.body).unwrap_or(Value::Null);
+    let path = string_field(&body, "path");
+    let command = string_field(&body, "command");
+    let name = string_field(&body, "tool");
+    match (tool, path, command) {
+        ("tools.call", _, Some(command)) => match name {
+            Some(name) => format!("run {} {}", name, command),
+            None => format!("run {}", command),
+        },
+        (_, Some(path), _) => format!("{} {}", verb(tool), path),
+        _ => verb(tool).to_string(),
+    }
+}
+
+/// The verb for a tool, so the question reads as a sentence rather than as a route.
+fn verb(tool: &str) -> &'static str {
+    match tool {
+        "fs.read" => "read",
+        "fs.list" => "list",
+        "fs.stat" => "measure",
+        "fs.search" => "search",
+        "fs.write" => "write",
+        "fs.edit" => "change",
+        "fs.mkdir" => "make a folder at",
+        "fs.move" => "move",
+        "fs.delete" => "delete",
+        "undo" => "take back its last write",
+        _ => "use",
+    }
+}
+
 /// A tool refusal keeps the shape every other refusal has: a code the agent can act on, a sentence, and a hint when
 /// there is something useful to say.
+/// A refusal decided by the permission list rather than by the folder. The code is the policy code, because to an
+/// agent "the folder's rules say no" and "the person says no" are the same kind of no; the sentence says which.
+fn permission_refusal(tool: &str, detail: &str, hint: &str, now_ms: u64, id: &str) -> Response {
+    // The same shape a folder refusal has — code, detail, hint — plus the tool, so an agent that logs one line per
+    // refusal has the name of the thing it was not allowed to do without parsing the sentence.
+    let body = json!({
+        "code": codes::POLICY_DENIED,
+        "detail": detail,
+        "hint": hint,
+        "tool": tool,
+    });
+    json_response(403, "Forbidden", err(id, now_ms, body))
+}
+
 fn tool_error_response(error: ToolError, now_ms: u64, id: &str) -> Response {
     let status = match error.code {
         codes::UNKNOWN_TOOL | codes::UNKNOWN_COMMAND => 403,
