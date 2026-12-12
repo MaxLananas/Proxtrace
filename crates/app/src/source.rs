@@ -1,15 +1,20 @@
 //! Getting bytes from where a person says they are.
 //!
-//! Three shapes, and one that is refused on purpose.
+//! Three shapes.
 //!
 //! A plain path or a `file://` address is read from disk. An `http://` address is fetched by a small client that
-//! speaks exactly enough of the protocol to download one file: one request, up to three redirects, a ceiling on
-//! the size.
+//! speaks exactly enough of the protocol to download one file: one request, up to three redirects, a ceiling on the
+//! size.
 //!
-//! `https://` is refused, and the refusal says what to do instead: download the file with the browser and hand the
-//! app the path. This build has no TLS, and a client that quietly accepted an https address without checking the
-//! certificate chain would be worse than one that never offered. Verification of the bytes is unaffected either
-//! way, because the release key check happens after the bytes arrive, whatever road they took to get here.
+//! An `https://` address is handed to `curl`, which is part of Windows 10 since 2018 and is on every machine that can
+//! build this. That is a deliberate split. This app opens no TLS connection of its own, because a TLS stack is a large
+//! dependency and one hand-rolled client with a certificate bug is worse than no client at all. `curl` already
+//! carries the certificate checking, and it is asked to refuse anything but https (`--proto =https`) so a redirect
+//! cannot walk the download down to plain http on the way. Where `curl` is missing the refusal says to save the file
+//! in a browser and give the app the path, which is the same road with one more pair of hands on it.
+//!
+//! What arrives is checked the same way whichever road it took: by `--expect`, by `--pin`, or not at all, and the
+//! caller says which of those it was.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -21,13 +26,10 @@ pub const MAX_BYTES: usize = 256 * 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: u8 = 3;
 
-/// Read the bytes at `from`, which is a path, a file address, or an http address.
+/// Read the bytes at `from`, which is a path, a file address, an http address, or an https address.
 pub fn read(from: &str) -> Result<Vec<u8>, String> {
     if from.starts_with("https://") {
-        return Err(format!(
-            "{} is an https address and this build cannot download one. open it in your browser, save the file, and give proxtrace the path instead. the file is checked the same way either way.",
-            from
-        ));
+        return get_https(from);
     }
     if from.starts_with("http://") {
         return get(from);
@@ -48,7 +50,7 @@ pub fn beside(base: &str, relative: &str) -> String {
     if relative.starts_with("http://") || relative.starts_with("https://") || relative.starts_with("file://") {
         return relative.to_string();
     }
-    if base.starts_with("http://") {
+    if base.starts_with("http://") || base.starts_with("https://") {
         return origin_and_path(base, relative).unwrap_or_else(|| relative.to_string());
     }
     let path = base.strip_prefix("file://").unwrap_or(base);
@@ -74,6 +76,64 @@ fn origin_and_path(base: &str, relative: &str) -> Option<String> {
     // site has to count it. One character of difference, and a file at the root of an address resolves to nothing.
     let last = base.rfind('/').filter(|at| *at >= host_end)?;
     Some(format!("{}/{}", &base[..last], relative))
+}
+
+/// The arguments `curl` is given, in one place so the properties can be tested without a network: https only, follow
+/// redirects, fail on an error status rather than saving the error page, and a ceiling on the size.
+pub fn curl_args(path: &std::path::Path, url: &str) -> Vec<String> {
+    vec![
+        "--silent".to_string(),
+        "--show-error".to_string(),
+        "--fail".to_string(),
+        "--location".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--tlsv1.2".to_string(),
+        "--max-time".to_string(),
+        "600".to_string(),
+        "--output".to_string(),
+        path.to_string_lossy().to_string(),
+        url.to_string(),
+    ]
+}
+
+fn get_https(url: &str) -> Result<Vec<u8>, String> {
+    let path = std::env::temp_dir().join(format!(
+        "proxtrace-download-{}-{}.part",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let outcome = std::process::Command::new("curl").args(curl_args(&path, url)).output();
+    let result = match outcome {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "{} is an https address and there is no curl on this machine to fetch it. open it in your browser, save the file, and give proxtrace the path instead. the file is checked the same way either way.",
+            url
+        )),
+        Err(e) => Err(format!("{} could not be fetched: {}", url, e)),
+        Ok(output) if !output.status.success() => {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
+            if said.is_empty() {
+                Err(format!("{} could not be fetched: curl exited with {}", url, output.status))
+            } else {
+                Err(format!("{} could not be fetched: {}", url, said))
+            }
+        }
+        Ok(_) => match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() > MAX_BYTES => {
+                Err(format!("{} is larger than the {} bytes this app will read", url, MAX_BYTES))
+            }
+            Ok(bytes) => Ok(bytes),
+            Err(e) => Err(format!("{} was fetched and then could not be read back: {}", url, e)),
+        },
+    };
+    // The downloaded copy is deleted whether it was used or not: a file this app fetched is not a file it should
+    // leave lying in a temporary folder for anything else to pick up.
+    let _ = std::fs::remove_file(&path);
+    result
 }
 
 fn get(url: &str) -> Result<Vec<u8>, String> {
@@ -224,10 +284,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_https_address_is_refused_with_something_a_person_can_act_on() {
-        let reason = read("https://example.com/cloudflared.exe").unwrap_err();
-        assert!(reason.contains("browser"), "{}", reason);
-        assert!(reason.contains("https://example.com/cloudflared.exe"), "{}", reason);
+    fn curl_is_told_to_refuse_anything_but_https() {
+        // The property that matters: a redirect cannot walk the download down to plain http on the way. If this
+        // argument ever disappears, an https address becomes a suggestion rather than a guarantee.
+        let args = curl_args(std::path::Path::new("/tmp/x.part"), "https://example.com/a");
+        let joined = args.join(" ");
+        assert!(joined.contains("--proto =https"), "{}", joined);
+        assert!(joined.contains("--fail"), "{}", joined);
+        assert!(joined.contains("--location"), "{}", joined);
+        assert!(args.last().unwrap() == "https://example.com/a");
+    }
+
+    #[test]
+    fn a_name_inside_a_document_at_an_https_address_resolves_beside_it() {
+        assert_eq!(
+            beside("https://example.com/releases/1.0/update.json", "payload.bin"),
+            "https://example.com/releases/1.0/payload.bin"
+        );
+    }
+
+    #[test]
+    fn an_https_address_that_fails_names_the_address_rather_than_the_shell() {
+        // The port is closed, so this never leaves the machine. What it checks is the shape of the refusal: the
+        // address a person typed, and either curl's own reason or the instruction for a machine with no curl.
+        let reason = read("https://127.0.0.1:1/cloudflared.exe").unwrap_err();
+        assert!(reason.contains("https://127.0.0.1:1/cloudflared.exe"), "{}", reason);
+        assert!(reason.contains("could not be fetched") || reason.contains("no curl"), "{}", reason);
     }
 
     #[test]

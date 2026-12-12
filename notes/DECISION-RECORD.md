@@ -1760,3 +1760,61 @@ So `v1.0.0` stands as published, with this part describing what is wrong with it
 ### Counting
 305 tests. One new line of behaviour, one new test, and one defect found by looking at the artefact instead of at the
 source.
+
+---
+
+## Part 26. 1.0.2: the installer fetches, and the tunnel was tested for real
+
+12 December 2026. The question that started this part was the owner's, and it was one sentence: "isn't it just a
+simple auto fetch from the cloudflared repo and install it?" The honest answer was no, and the reason was not a good
+one — the installer existed, the pin verification existed, and both were unreachable in a release build because there
+was no key to check a pin with. So the tunnel was installed by hand or not at all, and the product's main road was a
+side road.
+
+### D-93. An install is a download unless you make it something else
+`proxtrace helper add` with no arguments now fetches Cloudflare's own release for this platform, prints the hash of
+what arrived, puts it in place and records it. The command that took four steps in a README is one command.
+
+What it proves, exactly, and the app says it at the moment it happens:
+
+> this proves where the file came from and not who built it.
+
+That is not a weakness to be papered over, it is the truth about a download over https: GitHub, the certificate
+authorities and Cloudflare's release process are all in the chain, and none of them are this app. So two stricter
+roads are one flag away. `--expect HASH` turns the hash from a note into a condition, and `--pin FILE` turns it into a
+signature, which still needs a build that carries a key — and a build without one says so rather than pretending.
+
+The asymmetry with `update` is deliberate and worth stating: a helper is a file the app runs, but a bad update replaces
+the program that does all the guarding. So `update` still requires a keyed manifest and refuses otherwise.
+
+### D-94. https is handed to curl, and the app still opens no TLS connection of its own
+The app had no https client and refused the scheme with an instruction to use a browser. That refusal was right about
+the danger and wrong about the cost: this app's dependency budget exists so that every line in the tree can be
+defended, and a TLS stack is a large number of lines nobody here wrote.
+
+`curl` answered both halves. It is part of Windows 10 since 2018, it carries certificate checking, and it is invoked
+with `--proto =https` so a redirect cannot walk the download down to plain http on the way. The app hands over a URL
+and gets bytes, and the property it never had — a checked TLS connection — is now the property of a program that has
+had one for fifteen years. Where curl is missing, the refusal says to save the file in a browser, which is the same
+road with one more pair of hands on it.
+
+The one thing worth adding by hand was the argument list, written as a function so a test can assert that
+`--proto =https` is in it. That test is the difference between a property and a comment.
+
+### D-95. The tunnel was tested through Cloudflare, for real, and the test stays
+Every previous claim about the tunnel ended with a caveat: the helpers in the tests are shell scripts with a shebang,
+so what was proven was the supervisor and the protocol, not the tunnel. `crates/app/tests/tunnel_live.rs` closes that.
+It starts the app with a real `cloudflared`, waits for a `*.trycloudflare.com` address, pairs an agent by reading the
+code off the app's output, reads a file inside the folder through the public address, and is refused a path outside
+it — all of it over the public internet, with `curl` sending signed requests because https is the point.
+
+It is `#[ignore]`d, and both reasons are honest: it needs the internet, and it needs a real helper. The command to run
+it is in the file. It was run three times on this machine, against three different addresses, and passed all three
+after one flake was fixed (a fresh app folder per run, because a remembered agent makes the pairing room refuse, and
+the symptom had been a test that passes once and never again).
+
+**What this closes:** "no real cloudflared was ever in the loop". **What it does not close:** the executable shipped
+in the release is still a Windows binary nobody here has run, and the tunnel in this test was Linux.
+
+### Counting
+312 tests, 8 crates, no warnings: 311 that run everywhere and one that needs the internet and says so.

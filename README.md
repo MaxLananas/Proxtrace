@@ -80,7 +80,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.0.1. All six phases are built, 305 tests pass with no warnings, and the app runs.
+1.0.2. All six phases are built, 311 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -91,10 +91,15 @@ file per folder, editable from the screen or from `proxtrace policy`, exportable
 a separate program under a deadline, a job object and an approval list: nothing starts until you approve that
 exact file by its hash. Installs and updates are on their own chain.
 
-**Does not exist yet, on purpose.** A release key, so a release build installs nothing and updates nothing by
-itself and says so (`notes/DECISION-RECORD.md`, D-89). An update address. A sandbox: a tool you approve runs
-with your full rights, which is why approving one asks you to read it first. And Windows execution: the `.exe`
-is compiled by CI and has never been started, because the machine this was built on cannot run one.
+**Does not exist yet, on purpose.** A release key, so `update` refuses to replace the program without a signed
+manifest (`notes/DECISION-RECORD.md`, D-89 and D-93). An update address. A sandbox: a tool you approve runs with
+your full rights, which is why approving one asks you to read it first. And Windows execution: the `.exe` is
+compiled by CI and has never been started, because the machine this was built on cannot run one.
+
+**Tested for real, once:** `crates/app/tests/tunnel_live.rs` starts the app with a real `cloudflared`, waits for a
+public `trycloudflare.com` address, pairs an agent by reading the code off the output, reads a file inside the folder
+through that address and is refused a path outside it. It needs the internet, so it is `#[ignore]`d; the command to
+run it is in the file.
 
 ## Building
 
@@ -114,8 +119,12 @@ The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built o
 `.github/workflows/release.yml` and attached to the release with a hash beside them. That hash is proof the file
 did not change in transit and it is not a signature, because there is no release key:
 
-> **1.0.1 will not install a tunnel helper or apply an update.** A release build carries no key for downloads, so it
-> refuses both with a reason rather than half-trusting a file. If you want a newer version, replace the binary.
+> **A tunnel takes one command:** `proxtrace helper add` fetches Cloudflare's own release for your platform over https,
+> prints the hash of what arrived, and installs it. It says what that proves: where the file came from, not who built
+> it. `--expect HASH` makes the hash a condition, `--pin FILE` makes it a signature.
+>
+> **An update still needs a keyed manifest**, and release builds carry no key, so `update` refuses. That asymmetry is
+> on purpose: a helper is a file the app runs, a bad update replaces the program that does all the guarding.
 
 ## Name
 

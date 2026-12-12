@@ -89,9 +89,11 @@ proxtrace tool PROGRAM --workspace DIR [--describe] [--call COMMAND [NAME=VALUE 
 proxtrace helper
     Say which tunnel helper is installed, if any.
 
-proxtrace helper add --from PATH_OR_HTTP [--pin FILE]
-    Install a tunnel helper, but only if the file matches a pin signed by the key this build carries.
-    The pin defaults to the one stored beside the app.
+proxtrace helper add [--from PATH_OR_HTTP] [--pin FILE] [--expect BLAKE3] [--version NAME]
+    Install a tunnel helper. With no flags it fetches Cloudflare's own release for this platform
+    over https, prints the hash of what arrived, and puts it in place: the tunnel works from then
+    on without a path on the command line. --expect makes the hash a condition instead of a note,
+    and --pin makes it a signature. A pinned install needs a build that carries a key.
 
 proxtrace helper pin --from PATH [--version V]
     Development builds only: make a pin for a file with the development key, so the install path
@@ -766,44 +768,77 @@ fn helper_command(args: &[String]) -> Result<(), String> {
 fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
     let mut from = None;
     let mut pin = None;
+    let mut expect = None;
+    let mut version = None;
     let mut index = 0;
     while index < args.len() {
-        match args[index].as_str() {
-            "--from" => {
-                from = args.get(index + 1).cloned();
-                index += 2;
+        let value = args.get(index + 1).cloned();
+        match (args[index].as_str(), value) {
+            ("--from", Some(v)) => from = Some(v),
+            ("--pin", Some(v)) => pin = Some(v),
+            ("--expect", Some(v)) => expect = Some(v.trim().to_lowercase()),
+            ("--version", Some(v)) => version = Some(v),
+            (other, _) => return Err(format!("{} is not a flag this command takes", other)),
+        }
+        index += 2;
+    }
+
+    let named = from.is_some();
+    let source = from.unwrap_or_else(install::official_source);
+    if !named {
+        println!("source: {}, which is Cloudflare's own release for this platform", source);
+    }
+
+    let bytes = source::read(&source)?;
+    let digest = proxtrace_tunnel::verify::hash(&bytes);
+    println!("read: {} bytes from {}", bytes.len(), source);
+    println!("blake3: {}", digest);
+    // Recorded before anything is put in place and before any check runs, so an install that is refused leaves the
+    // line that says it was asked for and no line saying it happened.
+    ledger(dir, "helper.install.asked", &format!("{} from {}", digest, source))?;
+
+    match pin {
+        Some(pin_path) => {
+            // The pinned path. A pin is a signature, so it needs a key, and a build without one says so rather than
+            // pretending the download was checked.
+            let key = trust::release_key().ok_or(
+                "a pin has to be checked against a key, and this build carries none, so it cannot install from one. run proxtrace helper add without --pin to install a download, or with --expect to require a hash.",
+            )?;
+            let pin_text = std::fs::read_to_string(&pin_path)
+                .map_err(|e| format!("{} cannot be read: {}", pin_path, e))?;
+            let claim = install::parse_claim(&pin_text)?;
+            println!("pin: helper {} read from {}", claim.version, pin_path);
+            if trust::is_development() {
+                println!("trust: this is a development build. the check below proves the checking works and nothing about who made the file.");
             }
-            "--pin" => {
-                pin = args.get(index + 1).cloned();
-                index += 2;
+            let installed = install::install(&bytes, &claim, key, dir, now_ms())?;
+            finish_install(dir, &installed)?;
+            return Ok(());
+        }
+        None => {
+            if let Some(expected) = expect {
+                if expected != digest {
+                    return Err(format!(
+                        "this is not the file you asked for. the download hashes to {}, and you named {}. nothing was installed.",
+                        digest, expected
+                    ));
+                }
+                println!("checked: the download hashes to what you named, so it is the file you meant.");
+            } else {
+                println!(
+                    "note: this proves where the file came from and not who built it. the hash above is recorded beside it and in the app's record, so it can be compared against anything Cloudflare publishes. pass --expect to require a hash, or --pin to require a signature."
+                );
             }
-            other => return Err(format!("{} is not a flag this command takes", other)),
+            let name = version.unwrap_or_else(|| format!("downloaded {}", digest.chars().take(12).collect::<String>()));
+            let installed = install::place(&bytes, &name, dir, now_ms())?;
+            finish_install(dir, &installed)?;
+            return Ok(());
         }
     }
-    let from = from.ok_or("--from is required, because it is the only way to say which file to install")?;
-    let pin_path = pin.unwrap_or_else(|| dir.join("pins").join("tunnel.json").to_string_lossy().to_string());
+}
 
-    let key = trust::release_key().ok_or(
-        "this build carries no key for downloads, so it cannot vouch for a helper. a release build carries one.",
-    )?;
-    let pin_text = std::fs::read_to_string(&pin_path).map_err(|e| {
-        format!(
-            "{} cannot be read: {}. a pin says which helper is the right one, and it is signed by the key this build carries.",
-            pin_path, e
-        )
-    })?;
-    let claim = install::parse_claim(&pin_text)?;
-    println!("pin: helper {} read from {}", claim.version, pin_path);
-    if trust::is_development() {
-        println!("trust: this is a development build. the check below proves the checking works and nothing about who made the file.");
-    }
-
-    let bytes = source::read(&from)?;
-    println!("read: {} bytes from {}", bytes.len(), from);
-    // Recorded before the file is put in place, for the same reason a write is: a record made afterwards proves
-    // something happened, and this one says what the app was about to do.
-    ledger(dir, "helper.install.asked", &format!("{} from {}", claim.version, from))?;
-    let installed = install::install(&bytes, &claim, key, dir, now_ms())?;
+/// The lines both install paths end with, including the record of what was put where.
+fn finish_install(dir: &Path, installed: &install::Installed) -> Result<(), String> {
     println!("installed: {} at {}", installed.version, install::dest(dir).display());
     println!("blake3: {}", installed.blake3_hex);
     if let Err(reason) = ledger(

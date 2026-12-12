@@ -204,15 +204,24 @@ fn a_pin_made_by_this_build_is_accepted_by_this_build() {
 }
 
 #[test]
-fn an_https_address_is_refused_with_an_instruction_rather_than_a_shrug() {
+fn an_https_address_is_fetched_by_curl_and_a_failure_says_which_address_and_why() {
+    // Nothing here reaches the network: the port is closed, so this is the error path. What it proves is that an
+    // https address is attempted through curl at all, and that a failure names the address rather than the shell.
     let app = scratch("https");
     let pin = write_pin(&app, "tunnel.json", &pinned("2026.12.0", b"whatever", DEV_SEED));
     let outcome = run(
         &app,
-        &["helper", "add", "--from", "https://example.com/cloudflared.exe", "--pin", pin.to_str().unwrap()],
+        &["helper", "add", "--from", "https://127.0.0.1:1/cloudflared.exe", "--pin", pin.to_str().unwrap()],
     );
     assert_eq!(outcome.code, 1, "{}", outcome.everything());
-    assert!(outcome.said("browser"), "{}", outcome.everything());
+    assert!(outcome.said("https://127.0.0.1:1/cloudflared.exe"), "{}", outcome.everything());
+    // The refusal is one of the two honest ones: the fetch failed, or there is no curl to try with.
+    assert!(
+        outcome.said("could not be fetched") || outcome.said("no curl on this machine"),
+        "{}",
+        outcome.everything()
+    );
+    assert!(!app.join("helper").join("installed.json").exists());
 }
 
 #[test]
@@ -452,4 +461,57 @@ fn a_command_the_app_does_not_know_is_said_plainly() {
     let outcome = run(&app, &["helper", "install"]);
     assert_eq!(outcome.code, 1, "{}", outcome.everything());
     assert!(outcome.said("proxtrace helper does not know install"), "{}", outcome.everything());
+}
+
+#[test]
+fn an_install_that_names_a_hash_and_gets_another_file_installs_nothing() {
+    let app = scratch("expectwrong");
+    let source = app.join("downloaded-helper");
+    std::fs::write(&source, b"a helper nobody named").unwrap();
+    let outcome = run(
+        &app,
+        &[
+            "helper",
+            "add",
+            "--from",
+            source.to_str().unwrap(),
+            "--expect",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ],
+    );
+    assert_eq!(outcome.code, 1, "{}", outcome.everything());
+    assert!(outcome.said("not the file you asked for"), "{}", outcome.everything());
+    assert!(!app.join("helper").join("installed.json").exists());
+    // The record says an install was asked for, and not that one happened.
+    let ledger = std::fs::read_to_string(app.join("audit/installs.jsonl")).unwrap_or_default();
+    assert!(ledger.contains("helper.install.asked"), "{}", ledger);
+    assert!(!ledger.contains("helper.install.done"), "{}", ledger);
+}
+
+#[test]
+fn an_install_with_no_pin_fetches_puts_the_file_in_place_and_says_what_the_hash_proves() {
+    let app = scratch("download");
+    let helper = b"a helper, fetched rather than pinned";
+    let source = app.join("downloaded-helper");
+    std::fs::write(&source, helper).unwrap();
+
+    let outcome = run(&app, &["helper", "add", "--from", source.to_str().unwrap()]);
+    assert_eq!(outcome.code, 0, "{}", outcome.everything());
+    // The sentence that stops somebody believing a download was a signature.
+    assert!(outcome.said("proves where the file came from and not who built it"), "{}", outcome.everything());
+    assert!(outcome.said("blake3: "), "{}", outcome.everything());
+    assert!(outcome.said("installed: downloaded "), "{}", outcome.everything());
+
+    let installed = app.join("helper").join(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" });
+    assert_eq!(std::fs::read(&installed).unwrap(), helper);
+
+    // It is used from then on without being named, which is the whole point of installing it.
+    let again = run(&app, &["helper"]);
+    assert!(again.said("version: downloaded "), "{}", again.everything());
+    assert!(again.said("blake3: "), "{}", again.everything());
+
+    let ledger = std::fs::read_to_string(app.join("audit/installs.jsonl")).unwrap();
+    let lines: Vec<String> = ledger.lines().map(|line| line.to_string()).collect();
+    assert_eq!(lines.len(), 2, "{}", ledger);
+    assert!(proxtrace_core::audit::verify(&lines).is_ok(), "{}", ledger);
 }

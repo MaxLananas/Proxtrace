@@ -41,12 +41,13 @@ pub fn release_key() -> Option<[u8; 32]> {
     RELEASE_KEY
 }
 
-/// One line for the operator, so a development build never looks like a release build.
+/// One line for the operator, so a development build never looks like a release build, and so nobody believes a
+/// download was signed when it was merely fetched.
 pub fn note() -> &'static str {
     if release_key().is_some() {
-        "trust: this build carries a key for downloads"
+        "trust: this build carries a key, so a pin can be checked"
     } else {
-        "trust: this build has no key, so it cannot vouch for a download"
+        "trust: this build carries no key, so an install is a download over https rather than something signed. --expect or --pin make it checkable"
     }
 }
 

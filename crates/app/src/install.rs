@@ -99,16 +99,32 @@ pub fn explain(error: VerifyError) -> String {
 }
 
 /// Check, then write, then move into place, in that order.
-pub fn install(
-    bytes: &[u8],
-    claim: &Claim,
-    key: [u8; 32],
-    app_dir: &Path,
-    at_ms: u64,
-) -> Result<Installed, String> {
-    let pin = pin_for(claim, key);
-    verify(bytes, &pin).map_err(explain)?;
+/// Where the helper comes from when nobody names a file: Cloudflare's own release for this platform, over https.
+///
+/// This is an address rather than a hash, and the difference is worth knowing. What it proves is that the bytes came
+/// from github.com over a connection nobody broke into. What it does not prove is that they are the bytes anybody
+/// expected: GitHub, the certificate authorities and Cloudflare's release process are all in that chain. So the hash
+/// of what arrived is printed, written beside the file and put in the record, which is what makes the download
+/// checkable afterwards. `--expect` and `--pin` turn it into something checked beforehand.
+pub fn official_source() -> String {
+    format!(
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/{}",
+        if cfg!(windows) {
+            "cloudflared-windows-amd64.exe"
+        } else if cfg!(target_os = "macos") {
+            "cloudflared-darwin-amd64.tgz"
+        } else {
+            "cloudflared-linux-amd64"
+        }
+    )
+}
 
+/// Put a file in place as the helper and write down what it was.
+///
+/// Nothing is verified here on purpose: this is the part both paths share, and the checking belongs to whichever path
+/// called it. A pinned install has been checked against a signature before it arrives; a download has been fetched
+/// over https and nothing more, which the caller says out loud.
+pub fn place(bytes: &[u8], version: &str, app_dir: &Path, at_ms: u64) -> Result<Installed, String> {
     let dir = helper_dir(app_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {}", dir.display(), e))?;
 
@@ -138,7 +154,7 @@ pub fn install(
     })?;
 
     let installed = Installed {
-        version: claim.version.clone(),
+        version: version.to_string(),
         blake3_hex: hash(bytes),
         bytes: bytes.len(),
         at_ms,
@@ -155,6 +171,19 @@ pub fn install(
 }
 
 /// What is installed, according to the record rather than according to the file.
+/// Check a file against a pin, then put it in place.
+pub fn install(
+    bytes: &[u8],
+    claim: &Claim,
+    key: [u8; 32],
+    app_dir: &Path,
+    at_ms: u64,
+) -> Result<Installed, String> {
+    let pin = pin_for(claim, key);
+    verify(bytes, &pin).map_err(explain)?;
+    place(bytes, &claim.version, app_dir, at_ms)
+}
+
 pub fn read_record(app_dir: &Path) -> Option<Installed> {
     let text = std::fs::read_to_string(record_path(app_dir)).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -254,6 +283,37 @@ mod tests {
         install(b"version two", &second, key, &dir, 2).unwrap();
         assert_eq!(std::fs::read(dest(&dir)).unwrap(), b"version two");
         assert_eq!(read_record(&dir).unwrap().version, "2026.2.0");
+    }
+
+    /// The address is a promise to a reader as much as to a fetch, so it is written down and checked. If Cloudflare
+    /// moves its release assets, this fails here rather than as a 404 somebody finds while trying to use the app.
+    #[test]
+    fn the_official_source_is_cloudflares_own_release_for_this_platform() {
+        let source = official_source();
+        assert!(source.starts_with("https://github.com/cloudflare/cloudflared/releases/latest/download/"), "{}", source);
+        if cfg!(windows) {
+            assert!(source.ends_with("cloudflared-windows-amd64.exe"), "{}", source);
+            assert_eq!(binary_name(), "cloudflared.exe");
+        } else if cfg!(target_os = "macos") {
+            assert!(source.ends_with("cloudflared-darwin-amd64.tgz"), "{}", source);
+        } else {
+            assert!(source.ends_with("cloudflared-linux-amd64"), "{}", source);
+            assert_eq!(binary_name(), "cloudflared");
+        }
+    }
+
+    #[test]
+    fn a_file_is_put_in_place_with_the_version_it_was_given_and_a_record_beside_it() {
+        let dir = scratch("place");
+        let installed = place(b"a helper that is only bytes", "downloaded abc123", &dir, 7).unwrap();
+        assert_eq!(installed.version, "downloaded abc123");
+        assert_eq!(installed.bytes, b"a helper that is only bytes".len());
+        assert_eq!(std::fs::read(dest(&dir)).unwrap(), b"a helper that is only bytes");
+        let record = read_record(&dir).expect("a record beside the file");
+        assert_eq!(record.blake3_hex, installed.blake3_hex);
+        assert_eq!(record.at_ms, 7);
+        // The half written file is gone, not left behind for the next install to trip over.
+        assert!(!helper_dir(&dir).join(format!("{}.part", binary_name())).exists());
     }
 
     #[test]
