@@ -69,7 +69,7 @@ fn too_small(size: Size) -> Frame {
 
 fn header(frame: &mut Frame, view: &View, shape: Breakpoint) {
     let name = format!("{}proxtrace{} ", ACCENT, RESET);
-    let state = format!(" {} ", view.state);
+    let state = format!(" {} ", capitalised(&view.state));
     let state_width = 12;
     let room = frame.width();
     let mut pieces: Vec<(String, usize)> = Vec::new();
@@ -201,6 +201,17 @@ fn journal(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
     }
 }
 
+/// The first letter only. Labels and states read better capitalised — `Read` rather than `read`, `Ready` rather than
+/// `ready` — and doing it here rather than at every place a label is built means the strings the command line prints,
+/// the state names the wire uses and the words in the audit record all stay exactly as they are.
+fn capitalised(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+        None => String::new(),
+    }
+}
+
 fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
     if height == 0 {
         return;
@@ -215,13 +226,13 @@ fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height:
         let focused = view.selected == index;
         let marker = if focused { "\u{25b8} " } else { "  " };
         let decision = if item.restrictive {
-            format!("{}{}{}", DIM, item.decision, RESET)
+            format!("{}{}{}", DIM, capitalised(&item.decision), RESET)
         } else {
-            format!("{}{}{}", ACCENT, item.decision, RESET)
+            format!("{}{}{}", ACCENT, capitalised(&item.decision), RESET)
         };
         frame.compose(
             row,
-            &[(marker, 2), (&item.cap, cap_width), (&decision, columns.saturating_sub(2 + cap_width))],
+            &[(marker, 2), (&capitalised(&item.cap), cap_width), (&decision, columns.saturating_sub(2 + cap_width))],
         );
         row += 1;
     }
@@ -251,10 +262,14 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
     let columns = frame.width();
     let name_width = if shape == Breakpoint::Narrow { 14 } else { 18 };
     let caps_width = if shape == Breakpoint::Narrow { 0 } else { 8 };
+    // The ceiling every one of these runs under, at the bottom of the tab where it belongs to all of them rather than
+    // to any one row. It is the machine's setting, so it says so.
+    let limits_row = top + height.saturating_sub(1);
+    let body_end = if view.limits.is_empty() { top + height } else { limits_row };
     let mut row = top;
     for (index, item) in view.tool_rows.iter().enumerate() {
-        if row >= top + height {
-            return;
+        if row >= body_end {
+            break;
         }
         let focused = view.selected == index && item.state.is_custom();
         let marker = if focused { "\u{25b8} " } else { "  " };
@@ -266,13 +281,13 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
         let mut pieces: Vec<(String, usize)> = vec![
             (marker.to_string(), 2),
             (format!("{}{}{}", if waiting { ACCENT } else { ACCENT }, item.name, RESET), name_width),
-            (format!("{}{}{}", DIM, item.caps, RESET), caps_width),
+            (format!("{}{}{}", DIM, capitalised(&item.caps), RESET), caps_width),
             (format!("{}{}{}", if waiting { DIM } else { DIM }, fit(&note, rest), RESET), rest),
             (
                 format!(
                     "{}{}{}",
                     if waiting { ACCENT } else { DIM },
-                    fit(item.state.as_str(), state_width),
+                    fit(&capitalised(item.state.as_str()), state_width),
                     RESET
                 ),
                 state_width,
@@ -283,8 +298,11 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
         frame.compose(row, &borrowed);
         row += 1;
     }
-    if view.tool_rows.is_empty() && row < top + height {
-        frame.set(row, &format!("{}no tools{}", DIM, RESET));
+    if view.tool_rows.is_empty() && row < body_end {
+        frame.set(row, &format!("{}No tools yet{}", DIM, RESET));
+    }
+    if !view.limits.is_empty() && limits_row > row {
+        frame.set(limits_row, &format!("{}Limits: {}{}", DIM, view.limits, RESET));
     }
 }
 
@@ -321,9 +339,9 @@ fn footer(frame: &mut Frame, view: &View, shape: Breakpoint, row: usize) {
     let hint = if !view.hint.is_empty() {
         view.hint.clone()
     } else if shape == Breakpoint::Narrow {
-        "tab switch   up down   u undo   q quit".to_string()
+        "1-5 Tabs   Up Down   U undo   Q quit".to_string()
     } else {
-        "tab switch   up down move   u take back the last write   q quit".to_string()
+        "1-5 Tabs   Up Down move   U take back the last write   Q quit".to_string()
     };
     frame.set(row, &format!("{}{}{}", DIM, hint, RESET));
 }
@@ -396,6 +414,21 @@ mod tests {
     }
 
     #[test]
+    fn the_tools_tab_says_what_a_tool_may_use() {
+        let mut view = sample();
+        view.tab = Tab::Tools;
+        view.limits = "1 GiB a process, 2 GiB altogether, 50% of the processor, 32 processes, 30 s".to_string();
+        let frame = render(&view, Size::new(120, 30), 0);
+        let all = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("Limits: 1 GiB a process"), "the ceiling was not on the tools tab:\n{}", all);
+        // And the row itself is never drawn on top of it: the line belongs to all of them.
+        let rows: Vec<String> = (0..30).map(|row| cells::plain(frame.line(row))).collect();
+        let limits_row = rows.iter().position(|row| row.contains("Limits:")).unwrap();
+        assert!(rows[limits_row].trim_start().starts_with("Limits:"));
+        assert_eq!(rows[limits_row].matches("fs.").count(), 0);
+    }
+
+    #[test]
     fn every_size_from_too_small_to_very_wide_produces_sound_frames_on_every_tab() {
         let sizes = [
             Size::new(20, 8),
@@ -437,7 +470,8 @@ mod tests {
         // The address is the first thing to go: a person who has a tunnel knows they have one.
         assert!(!narrow.contains("trycloudflare"), "{}", narrow);
         assert!(narrow.contains("proxtrace"), "{}", narrow);
-        assert!(narrow.contains("admitted"), "{}", narrow);
+        // Capitalised, because a state is a label and labels are read by people.
+        assert!(narrow.contains("Admitted"), "{}", narrow);
     }
 
     #[test]

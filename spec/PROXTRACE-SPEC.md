@@ -899,7 +899,48 @@ and anything about proxies, which is one way to learn where an organisation's ne
 `GET /px1/self`). None of these answer; a call to one is a 404 after the gate. Why each one is out rather than merely
 missing is in `notes/DECISION-RECORD.md` D-119.
 
-### 8.2 Command execution discipline### 8.2 Command execution discipline
+### 8.2g What a tool may spend, and for how long (added in 1.6.0)
+
+Two questions, one answer each: how much of the machine a tool may take, and how long one call may take. Both used to
+be defaults nobody set — every spawn passed `JobLimits::default()`, which is permissive, so the numbers existed in the
+code and were never enforced. They are enforced now.
+
+**Limits belong to the machine**, in `settings.json`, because an agent working in three folders at once is still one
+computer's memory, and a ceiling that a folder could raise is not a ceiling:
+
+| Setting | Default | What it stops |
+|---|---|---|
+| `memory_mb` | 1024 | one process holding the machine |
+| `job_memory_mb` | 2048 | a tool forking its way around the first number |
+| `cpu_percent` | 50 | a tool with a busy loop making the window stop answering |
+| `processes` | 32 | a tool and its own workers, and no more |
+| `seconds` | 30 | a call that never comes back, enforced by the app because a job object has no wall clock |
+
+The system is told the first three and the process count when the job object is made, so they hold even if nobody is
+watching the screen. The deadline is the app's, and it is the same number the Tools tab shows. Every spawn site uses
+them: tools started by a session, tools started to be described, tools started to be approved, tools started from
+`proxtrace tool` on the command line, and the tunnel helper itself. There is no path through this program that starts a
+child without them. `proxtrace settings` sets each one and prints the whole line; `limits` in a settings file is
+refused if the total is below the per process ceiling, if the share is not between one and a hundred, or if the process
+limit or the time limit is zero — and an import that would *widen* a limit is listed as less safe rather than applied
+quietly.
+
+The Tools tab carries one line for all of it: `Limits: 1 GiB a process, 2 GiB altogether, 50% of the processor, 32
+processes, 30 s`. A ceiling nobody can see is a ceiling nobody can argue with.
+
+**A call's deadline is the tool's own**, from `timeout_ms` in its manifest: ten seconds if it says nothing, and never
+more than sixty whatever it asks for. Above the ceiling it is brought down to the ceiling rather than refused, because
+a manifest that asks for an hour is usually a guess about a slow machine and a tool that would otherwise work should not
+be taken off the list. Zero is refused: a call with no time at all is not a call. `proxtrace tool --call` uses the
+manifest's deadline and clamps `--timeout` to the same sixty, so the command line is not a way to leave a program
+running for an hour.
+
+**One sound switch.** `sound` on the machine, on by default, on the settings tab as `S`, and in `proxtrace settings
+--sound on|off`. When it is off, an agent asking to pair still writes the code on the screen and in the record, and the
+line says the sound is off rather than pretending to have made one. The finer notification tiers of D-52 remain
+unbuilt; this is one switch, and it is named as one switch.
+
+### 8.2 Command execution discipline
 
 - Arguments are **argv arrays**, never shell strings. The manifest says `argv: ["Get-ChildItem","-LiteralPath",
   "${path}"]`; the executor substitutes variables *after* validation, as separate array elements.

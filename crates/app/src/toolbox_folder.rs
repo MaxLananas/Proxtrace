@@ -68,8 +68,8 @@ fn entries(app_dir: &Path) -> Vec<PathBuf> {
 
 /// Ask a program what it is. This starts it, so it is only done for a program a person can see on the screen, and the
 /// process is stopped as soon as the manifest arrives.
-pub fn describe(program: &Path, workspace: &Path) -> Option<(String, String)> {
-    let runner = ToolRunner::start(program, workspace, JobLimits::default()).ok()?;
+pub fn describe(program: &Path, workspace: &Path, limits: JobLimits) -> Option<(String, String)> {
+    let runner = ToolRunner::start(program, workspace, limits).ok()?;
     let manifest = runner.manifest().clone();
     // Dropped here: the runner's own guard kills the process. A description is not a session.
     drop(runner);
@@ -78,7 +78,7 @@ pub fn describe(program: &Path, workspace: &Path) -> Option<(String, String)> {
 
 /// What is in the folder, with the state of each. `describe_each` is false for the cheap listing (the state and the
 /// hash only) and true when the window is about to show it, because describing a program means starting it.
-pub fn scan(app_dir: &Path, workspace: &Path, describe_each: bool) -> Vec<Found> {
+pub fn scan(app_dir: &Path, workspace: &Path, describe_each: bool, limits: JobLimits) -> Vec<Found> {
     let approved = approval::load(app_dir).unwrap_or_default();
     let mut found = Vec::new();
     for path in entries(app_dir) {
@@ -92,7 +92,7 @@ pub fn scan(app_dir: &Path, workspace: &Path, describe_each: bool) -> Vec<Found>
             None => State::NeedsApproval,
         };
         let (name, summary) = match describe_each && state != State::NotATool {
-            true => describe(&path, workspace).unwrap_or_else(|| {
+            true => describe(&path, workspace, limits.clone()).unwrap_or_else(|| {
                 (path.file_name().unwrap_or_default().to_string_lossy().to_string(), String::new())
             }),
             false => (path.file_name().unwrap_or_default().to_string_lossy().to_string(), String::new()),
@@ -185,7 +185,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("proxtrace-toolbox-none-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        assert!(scan(&base, &base, false).is_empty());
+        assert!(scan(&base, &base, false, JobLimits::default()).is_empty());
         assert!(programs_to_start(&base).is_empty());
     }
 
@@ -193,7 +193,7 @@ mod tests {
     fn a_program_in_the_folder_is_found_and_is_not_started_until_a_person_says_so() {
         let dir = a_dir("found");
         let program = a_program(&dir, "my-tool", "not really a program");
-        let found = scan(&dir, &dir, false);
+        let found = scan(&dir, &dir, false, JobLimits::default());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].state, State::NeedsApproval);
         // Discovery is not permission: nothing here is started for a session.
@@ -201,16 +201,16 @@ mod tests {
 
         approve(&found[0], &dir, 1).unwrap();
         assert_eq!(programs_to_start(&dir), vec![program.display().to_string()]);
-        assert_eq!(scan(&dir, &dir, false)[0].state, State::Ready);
+        assert_eq!(scan(&dir, &dir, false, JobLimits::default())[0].state, State::Ready);
     }
 
     #[test]
     fn a_tool_that_was_rebuilt_is_a_different_program_and_says_changed() {
         let dir = a_dir("changed");
         let program = a_program(&dir, "my-tool", "version one");
-        approve(&scan(&dir, &dir, false)[0], &dir, 1).unwrap();
+        approve(&scan(&dir, &dir, false, JobLimits::default())[0], &dir, 1).unwrap();
         std::fs::write(&program, "version two").unwrap();
-        let found = scan(&dir, &dir, false);
+        let found = scan(&dir, &dir, false, JobLimits::default());
         assert_eq!(found[0].state, State::Changed);
         assert!(programs_to_start(&dir).is_empty(), "the rebuilt tool was started without anybody approving it");
     }
@@ -219,9 +219,9 @@ mod tests {
     fn an_approved_tool_whose_file_went_away_is_still_shown() {
         let dir = a_dir("gone");
         let program = a_program(&dir, "my-tool", "version one");
-        approve(&scan(&dir, &dir, false)[0], &dir, 1).unwrap();
+        approve(&scan(&dir, &dir, false, JobLimits::default())[0], &dir, 1).unwrap();
         std::fs::remove_file(&program).unwrap();
-        let found = scan(&dir, &dir, false);
+        let found = scan(&dir, &dir, false, JobLimits::default());
         assert_eq!(found.len(), 1, "{:?}", found);
         assert_eq!(found[0].state, State::Gone);
     }
@@ -230,10 +230,10 @@ mod tests {
     fn taking_the_approval_away_leaves_the_program_alone() {
         let dir = a_dir("forget");
         let program = a_program(&dir, "my-tool", "version one");
-        approve(&scan(&dir, &dir, false)[0], &dir, 1).unwrap();
+        approve(&scan(&dir, &dir, false, JobLimits::default())[0], &dir, 1).unwrap();
         forget(&program.display().to_string(), &dir).unwrap();
         assert!(program.exists(), "the program was deleted");
-        assert_eq!(scan(&dir, &dir, false)[0].state, State::NeedsApproval);
+        assert_eq!(scan(&dir, &dir, false, JobLimits::default())[0].state, State::NeedsApproval);
         assert!(programs_to_start(&dir).is_empty());
     }
 
@@ -243,6 +243,6 @@ mod tests {
         a_program(&dir, "readme.txt", "these are my tools");
         a_program(&dir, "download.part", "half a program");
         a_program(&dir, ".hidden", "x");
-        assert!(scan(&dir, &dir, false).is_empty(), "{:?}", scan(&dir, &dir, false));
+        assert!(scan(&dir, &dir, false, JobLimits::default()).is_empty(), "{:?}", scan(&dir, &dir, false, JobLimits::default()));
     }
 }

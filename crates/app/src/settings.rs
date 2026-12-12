@@ -47,6 +47,119 @@ impl Privacy {
     }
 }
 
+/// What one tool may use, and what a session may use between all of them.
+///
+/// This belongs to the machine rather than to a folder: an agent working in three folders at once is still one
+/// computer's memory, and a ceiling that a folder could raise is not a ceiling. The numbers are the ones a person
+/// would type in megabytes and seconds, and conversion to what the system is told happens in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Ceiling on one process.
+    pub memory_mb: u64,
+    /// Ceiling on everything a session starts, which is what stops one tool forking its way around the first number.
+    pub job_memory_mb: u64,
+    pub cpu_percent: u32,
+    pub processes: u32,
+    pub seconds: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        // A gibibyte a process is more than any tool here has ever needed and less than a browser tab; two together
+        // because two tools and a helper is what a session actually starts; half the processor rather than all of it,
+        // so the window still answers while a tool works; thirty two processes, which is a tool and its own workers;
+        // thirty seconds, which is three times the longest call any built-in tool makes.
+        Limits { memory_mb: 1_024, job_memory_mb: 2_048, cpu_percent: 50, processes: 32, seconds: 30 }
+    }
+}
+
+/// A number of megabytes as a person reads it: whole gibibytes when it is one, megabytes when it is not.
+fn bytes_said(megabytes: u64) -> String {
+    if megabytes >= 1_024 && megabytes % 1_024 == 0 {
+        format!("{} GiB", megabytes / 1_024)
+    } else {
+        format!("{} MiB", megabytes)
+    }
+}
+
+impl Limits {
+    pub fn to_job_limits(&self) -> proxtrace_platform::limits::JobLimits {
+        proxtrace_platform::limits::JobLimits {
+            memory_bytes: Some(self.memory_mb.saturating_mul(1 << 20)),
+            job_memory_bytes: Some(self.job_memory_mb.saturating_mul(1 << 20)),
+            cpu_percent: Some(self.cpu_percent),
+            active_processes: Some(self.processes),
+            wall_clock_ms: Some(self.seconds.saturating_mul(1_000)),
+        }
+    }
+
+    /// One line, for the screen and for anybody who asks what a tool is allowed to use.
+    pub fn sentence(&self) -> String {
+        format!(
+            "{} a process, {} altogether, {}% of the processor, {} processes, {} s",
+            bytes_said(self.memory_mb),
+            bytes_said(self.job_memory_mb),
+            self.cpu_percent,
+            self.processes,
+            self.seconds
+        )
+    }
+
+    /// Refuse a configuration the system would refuse anyway, before it is saved rather than after it is needed.
+    pub fn problem(&self) -> Option<String> {
+        if self.memory_mb < 1 {
+            return Some("the memory limit is below the one megabyte floor".to_string());
+        }
+        if self.job_memory_mb < self.memory_mb {
+            return Some("the total is below the ceiling for one process".to_string());
+        }
+        if self.cpu_percent == 0 || self.cpu_percent > 100 {
+            return Some("the processor share must be between one and one hundred".to_string());
+        }
+        if self.processes == 0 {
+            return Some("the process limit cannot be zero".to_string());
+        }
+        if self.seconds == 0 {
+            return Some("the time limit cannot be zero".to_string());
+        }
+        self.to_job_limits().validate().map(|_| String::new()).err().map(|e| e.message().to_string())
+    }
+
+    fn from_value(value: &serde_json::Value, current: Limits) -> Result<Limits, String> {
+        check_keys(value, &["memory_mb", "job_memory_mb", "cpu_percent", "processes", "seconds"], "limits")?;
+        let mut limits = current;
+        if let Some(n) = value.get("memory_mb").and_then(|v| v.as_u64()) {
+            limits.memory_mb = n;
+        }
+        if let Some(n) = value.get("job_memory_mb").and_then(|v| v.as_u64()) {
+            limits.job_memory_mb = n;
+        }
+        if let Some(n) = value.get("cpu_percent").and_then(|v| v.as_u64()) {
+            limits.cpu_percent = n.min(u32::MAX as u64) as u32;
+        }
+        if let Some(n) = value.get("processes").and_then(|v| v.as_u64()) {
+            limits.processes = n.min(u32::MAX as u64) as u32;
+        }
+        if let Some(n) = value.get("seconds").and_then(|v| v.as_u64()) {
+            limits.seconds = n;
+        }
+        if let Some(problem) = limits.problem() {
+            return Err(format!("the limits in this file do not work: {}", problem));
+        }
+        Ok(limits)
+    }
+}
+
+fn limits_value(limits: &Limits) -> serde_json::Value {
+    serde_json::json!({
+        "memory_mb": limits.memory_mb,
+        "job_memory_mb": limits.job_memory_mb,
+        "cpu_percent": limits.cpu_percent,
+        "processes": limits.processes,
+        "seconds": limits.seconds,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub port: u16,
@@ -54,12 +167,25 @@ pub struct Settings {
     pub privacy: Privacy,
     /// Whether text is allowed to move. Off is a choice a person is allowed to make once.
     pub motion: bool,
+    /// Whether an agent asking to pair may make a sound. One switch, on the machine, because a person either wants to
+    /// be interrupted or does not; the finer tiers are not built and are not pretended to exist.
+    pub sound: bool,
     pub tools: Vec<String>,
+    /// What a tool may use on this machine.
+    pub limits: Limits,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { port: 0, helper: None, privacy: Privacy::Redacted, motion: true, tools: Vec::new() }
+        Settings {
+            port: 0,
+            helper: None,
+            privacy: Privacy::Redacted,
+            motion: true,
+            sound: true,
+            tools: Vec::new(),
+            limits: Limits::default(),
+        }
     }
 }
 
@@ -148,7 +274,7 @@ pub fn load_settings(app_dir: &Path) -> Result<Settings, String> {
     };
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
-    check_keys(&value, &["schema", "port", "helper", "privacy", "motion", "tools"], "settings")?;
+    check_keys(&value, &["schema", "port", "helper", "privacy", "motion", "sound", "tools", "limits"], "settings")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!("{} is a version this build does not read", path.display()));
     }
@@ -163,8 +289,14 @@ pub fn load_settings(app_dir: &Path) -> Result<Settings, String> {
     if let Some(motion) = value.get("motion").and_then(|v| v.as_bool()) {
         settings.motion = motion;
     }
+    if let Some(sound) = value.get("sound").and_then(|v| v.as_bool()) {
+        settings.sound = sound;
+    }
     if let Some(tools) = value.get("tools").and_then(|v| v.as_array()) {
         settings.tools = tools.iter().filter_map(|t| t.as_str()).map(|t| t.to_string()).collect();
+    }
+    if let Some(limits) = value.get("limits") {
+        settings.limits = Limits::from_value(limits, settings.limits)?;
     }
     Ok(settings)
 }
@@ -176,7 +308,9 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<(), String> 
         "helper": settings.helper,
         "privacy": settings.privacy.as_str(),
         "motion": settings.motion,
+        "sound": settings.sound,
         "tools": settings.tools,
+        "limits": limits_value(&settings.limits),
     });
     write_json(&settings_path(app_dir), &value)
 }
@@ -254,7 +388,9 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
             "helper": settings.helper,
             "privacy": settings.privacy.as_str(),
             "motion": settings.motion,
+            "sound": settings.sound,
             "tools": settings.tools,
+            "limits": limits_value(&settings.limits),
         },
     });
     if let Some(policy) = policy {
@@ -298,7 +434,7 @@ pub fn import(
     let mut report = Imported::default();
 
     if let Some(settings) = value.get("settings") {
-        check_keys(settings, &["port", "helper", "privacy", "motion", "tools"], "settings")?;
+        check_keys(settings, &["port", "helper", "privacy", "motion", "sound", "tools", "limits"], "settings")?;
         let mut applied = Settings::default();
         applied.port = current.port;
         applied.helper = current.helper.clone();
@@ -317,8 +453,31 @@ pub fn import(
         if let Some(motion) = settings.get("motion").and_then(|v| v.as_bool()) {
             applied.motion = motion;
         }
+        if let Some(sound) = settings.get("sound").and_then(|v| v.as_bool()) {
+            applied.sound = sound;
+            if sound && !current.sound {
+                report.less_safe.push("sound: an agent asking would be able to interrupt out loud".to_string());
+            }
+        }
         if let Some(tools) = settings.get("tools").and_then(|v| v.as_array()) {
             applied.tools = tools.iter().filter_map(|t| t.as_str()).map(|t| t.to_string()).collect();
+        }
+        // A ceiling on the machine is the machine's, but a file may tighten it: the imported number is taken unless it
+        // is wider than the one here, and a wider one is said out loud rather than applied quietly.
+        if let Some(limits) = settings.get("limits") {
+            let imported = Limits::from_value(limits, current.limits)?;
+            let wider = imported.memory_mb > current.limits.memory_mb
+                || imported.job_memory_mb > current.limits.job_memory_mb
+                || imported.cpu_percent > current.limits.cpu_percent
+                || imported.processes > current.limits.processes
+                || imported.seconds > current.limits.seconds;
+            if wider {
+                report.less_safe.push(format!(
+                    "limits: a tool would be allowed to use more than it can now: {}",
+                    imported.sentence()
+                ));
+            }
+            applied.limits = imported;
         }
         report.settings = Some(applied);
     }
@@ -403,6 +562,103 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_is_one_switch_on_the_machine() {
+        assert!(Settings::default().sound, "the sound was off without anybody turning it off");
+        let dir = scratch("sound");
+        let mut settings = load_settings(&dir).unwrap();
+        settings.sound = false;
+        save_settings(&dir, &settings).unwrap();
+        assert!(!load_settings(&dir).unwrap().sound);
+
+        // A file that sets it is obeyed, and one that leaves it out keeps what this machine has.
+        std::fs::write(settings_path(&dir), r#"{"schema":1,"sound":true}"#).unwrap();
+        assert!(load_settings(&dir).unwrap().sound);
+        std::fs::write(settings_path(&dir), r#"{"schema":1,"privacy":"full"}"#).unwrap();
+        assert!(load_settings(&dir).unwrap().sound);
+    }
+
+    #[test]
+    fn the_default_limits_are_the_ones_that_were_decided_on() {
+        let limits = Limits::default();
+        assert_eq!(limits.memory_mb, 1_024);
+        assert_eq!(limits.job_memory_mb, 2_048);
+        assert_eq!(limits.cpu_percent, 50);
+        assert_eq!(limits.processes, 32);
+        assert_eq!(limits.seconds, 30);
+        // And they become what the system is told, not just numbers in a file.
+        let job = limits.to_job_limits();
+        assert_eq!(job.memory_bytes, Some(1 << 30));
+        assert_eq!(job.job_memory_bytes, Some(2 << 30));
+        assert_eq!(job.cpu_percent, Some(50));
+        assert_eq!(job.active_processes, Some(32));
+        assert_eq!(job.wall_clock_ms, Some(30_000));
+        assert!(job.validate().is_ok());
+    }
+
+    #[test]
+    fn the_limits_are_said_in_one_line_a_person_can_read() {
+        let said = Limits::default().sentence();
+        assert_eq!(said, "1 GiB a process, 2 GiB altogether, 50% of the processor, 32 processes, 30 s");
+        let half = Limits { memory_mb: 512, ..Limits::default() }.sentence();
+        assert!(half.starts_with("512 MiB a process"), "{}", half);
+    }
+
+    #[test]
+    fn a_limits_file_narrows_what_a_tool_may_use() {
+        let dir = scratch("limits");
+        std::fs::write(
+            settings_path(&dir),
+            r#"{"schema":1,"limits":{"memory_mb":256,"job_memory_mb":512,"cpu_percent":25,"processes":4,"seconds":5}}"#,
+        )
+        .unwrap();
+        let settings = load_settings(&dir).unwrap();
+        assert_eq!(settings.limits.memory_mb, 256);
+        assert_eq!(settings.limits.processes, 4);
+        // The ones the file did not mention keep the value this machine had.
+        assert_eq!(settings.limits.job_memory_mb, 512);
+    }
+
+    #[test]
+    fn limits_the_system_would_refuse_are_refused_when_the_file_is_read() {
+        let dir = scratch("limits-bad");
+        std::fs::write(settings_path(&dir), r#"{"schema":1,"limits":{"memory_mb":64,"job_memory_mb":32}}"#).unwrap();
+        let refused = load_settings(&dir).expect_err("a total below the per process ceiling was accepted");
+        assert!(refused.contains("below"), "{}", refused);
+
+        std::fs::write(settings_path(&dir), r#"{"schema":1,"limits":{"cpu_percent":150}}"#).unwrap();
+        assert!(load_settings(&dir).is_err(), "a share above the whole processor was accepted");
+
+        std::fs::write(settings_path(&dir), r#"{"schema":1,"limits":{"memory_mb":1024,"nonsense":1}}"#).unwrap();
+        assert!(load_settings(&dir).is_err(), "an unknown key inside limits was quietly ignored");
+    }
+
+    #[test]
+    fn importing_wider_limits_is_said_out_loud_rather_than_applied_quietly() {
+        let current = Settings::default();
+        let text = r#"{"schema":1,"scope":"settings","settings":{"port":0,"helper":null,"privacy":"redacted","motion":true,"tools":[],"limits":{"memory_mb":4096,"job_memory_mb":8192,"cpu_percent":100,"processes":64,"seconds":120}}}"#;
+        let report = import(text, &current, None).unwrap();
+        assert!(
+            report.less_safe.iter().any(|line| line.starts_with("limits")),
+            "wider limits were applied without a word: {:?}",
+            report.less_safe
+        );
+        // A tighter file is news of the ordinary kind, and it is taken.
+        let tighter = r#"{"schema":1,"scope":"settings","settings":{"port":0,"helper":null,"privacy":"redacted","motion":true,"tools":[],"limits":{"memory_mb":512,"job_memory_mb":1024,"cpu_percent":25,"processes":8,"seconds":10}}}"#;
+        let report = import(tighter, &current, None).unwrap();
+        assert!(report.less_safe.is_empty(), "{:?}", report.less_safe);
+        assert_eq!(report.settings.unwrap().limits.memory_mb, 512);
+    }
+
+    #[test]
+    fn the_limits_come_back_out_of_an_export() {
+        let settings = Settings::default();
+        let text = export(&settings, None);
+        assert!(text.contains("\"limits\""), "{}", text);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["settings"]["limits"]["memory_mb"], 1_024);
+    }
+
+    #[test]
     fn settings_round_trip_through_a_file() {
         let dir = scratch("settings");
         let settings = Settings {
@@ -410,7 +666,9 @@ mod tests {
             helper: Some("C:\\tools\\cloudflared.exe".to_string()),
             privacy: Privacy::Full,
             motion: false,
+            sound: false,
             tools: vec!["px-find".to_string()],
+            limits: Limits { memory_mb: 256, job_memory_mb: 512, cpu_percent: 25, processes: 8, seconds: 10 },
         };
         save_settings(&dir, &settings).unwrap();
         assert_eq!(load_settings(&dir).unwrap(), settings);
@@ -469,7 +727,15 @@ mod tests {
 
     #[test]
     fn export_then_import_then_export_is_identical() {
-        let settings = Settings { port: 0, helper: None, privacy: Privacy::Redacted, motion: true, tools: vec![] };
+        let settings = Settings {
+            port: 0,
+            helper: None,
+            privacy: Privacy::Redacted,
+            motion: true,
+            sound: true,
+            tools: vec![],
+            limits: Limits::default(),
+        };
         let policy = WorkspacePolicy::first_session();
         let first = export(&settings, Some(&policy));
         let report = import(&first, &settings, Some(&policy)).unwrap();

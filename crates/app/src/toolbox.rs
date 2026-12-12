@@ -7,7 +7,7 @@
 //! This implements the server's [`ToolHost`], which is how the wire layer asks questions without ever learning that
 //! a process is involved.
 
-use crate::runner::{self, ToolRunner};
+use crate::runner::ToolRunner;
 use proxtrace_core::errors::ToolError;
 use proxtrace_core::tool::Manifest;
 use proxtrace_platform::limits::JobLimits;
@@ -22,11 +22,11 @@ pub struct ToolBox {
 impl ToolBox {
     /// Start every tool given. Returns the problems as well, so the caller can say which one did not come up and
     /// why, because a tool that silently is not there is worse than one that is missing loudly.
-    pub fn start(programs: &[String], root: &Path) -> (ToolBox, Vec<String>) {
+    pub fn start(programs: &[String], root: &Path, limits: JobLimits) -> (ToolBox, Vec<String>) {
         let mut runners = Vec::new();
         let mut problems = Vec::new();
         for program in programs {
-            match ToolRunner::start(Path::new(program), root, JobLimits::default()) {
+            match ToolRunner::start(Path::new(program), root, limits.clone()) {
                 Ok(runner) => runners.push(runner),
                 Err(reason) => problems.push(reason),
             }
@@ -46,6 +46,9 @@ impl ToolHost for ToolBox {
         let Some(runner) = self.runners.iter_mut().find(|runner| runner.manifest().name == name) else {
             return Err(ToolError::new("px1.tool.unknown_tool", format!("there is no tool called '{}'", tool)));
         };
-        runner.call(command, args, runner::DEFAULT_CALL_MS)
+        // The tool's own deadline, from its manifest, within the ceiling: a tool that says it needs twenty seconds
+        // gets twenty, and one that asks for an hour gets a minute.
+        let deadline = runner.manifest().call_timeout_ms();
+        runner.call(command, args, deadline)
     }
 }

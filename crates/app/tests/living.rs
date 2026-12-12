@@ -88,14 +88,14 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     for tab in ["Session", "Journal", "Policy", "Tools", "Settings"] {
         assert!(text.contains(tab), "the {} tab was not drawn:\n{}", tab, text);
     }
-    assert!(text.contains("q quit"), "the keys were not drawn:\n{}", text);
+    assert!(text.contains("Q quit"), "the keys were not drawn:\n{}", text);
 
     // And each tab has a body of its own, drawn when its key was pressed.
     assert!(text.contains("kept out"), "the policy body was never drawn:\n{}", text);
-    assert!(text.contains("privacy"), "the settings body was never drawn:\n{}", text);
+    assert!(text.contains("Privacy"), "the settings body was never drawn:\n{}", text);
     // The tools tab lists what an agent can actually call, which is the answer to "what can this thing do".
     assert!(text.contains("fs.edit"), "the tools tab was never drawn:\n{}", text);
-    assert!(text.contains("built in"), "the built-in tools were not marked as built in:\n{}", text);
+    assert!(text.contains("Built in"), "the built-in tools were not marked as Built in:\n{}", text);
     assert!(text.contains("nothing has happened yet"), "the journal said nothing:\n{}", text);
 
     // The tunnel is stopped with the window, which is the promise the app makes about closing it.

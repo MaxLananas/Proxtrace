@@ -23,8 +23,9 @@ use std::time::Duration;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// How long a single call may take before the tool is treated as stuck.
-pub const DEFAULT_CALL_MS: u64 = 10_000;
+/// How long a single call may take before the tool is treated as stuck, when nobody has said otherwise. This is the
+/// same ten seconds a manifest that says nothing gets, kept here because the handshake at startup uses it too.
+pub const DEFAULT_CALL_MS: u64 = proxtrace_core::tool::DEFAULT_TIMEOUT_MS;
 /// How long the first handshake may take, which is slower because the process is starting.
 pub const START_MS: u64 = 10_000;
 
@@ -122,6 +123,11 @@ impl ToolRunner {
 
     /// One call, with a deadline. A refusal from the tool is passed through as the tool's own error, because an
     /// agent that asked for a missing argument should be told about the argument, not about a timeout.
+    /// The deadline this tool's own manifest asks for, within the ceiling.
+    pub fn deadline(&self) -> u64 {
+        self.manifest.as_ref().map(|m| m.call_timeout_ms()).unwrap_or(DEFAULT_CALL_MS)
+    }
+
     pub fn call(&mut self, command: &str, args: &Map<String, Value>, timeout_ms: u64) -> Result<Value, ToolError> {
         match self.ask(command, args, timeout_ms) {
             Ok(value) => Ok(value),

@@ -175,6 +175,9 @@ pub struct View {
     pub settings: Vec<SettingRow>,
     pub tool_rows: Vec<ToolRow>,
     pub tools: Vec<(String, String)>,
+    /// What one tool may use on this machine, in one line, because a ceiling nobody can see is a ceiling nobody can
+    /// argue with.
+    pub limits: String,
     pub tab: Tab,
     pub selected: usize,
     /// One line of last word: what just happened, or what a key would do here.
@@ -204,6 +207,7 @@ impl Default for View {
             settings: Vec::new(),
             tool_rows: Vec::new(),
             tools: Vec::new(),
+            limits: String::new(),
             tab: Tab::Session,
             selected: 0,
             hint: String::new(),

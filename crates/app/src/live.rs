@@ -13,6 +13,7 @@ use crate::settings::{self, Settings, WorkspacePolicy, ENFORCED};
 use crate::fetch::{self, Helper, Progress};
 use crate::toolbox_folder;
 use std::path::Path;
+use proxtrace_screen::hint::HintBox;
 use proxtrace_screen::{FeedLine, JournalRow, Key, PolicyRow, RowState, Screen, SettingRow, Tab, View};
 use proxtrace_server::pairing::Notice;
 use proxtrace_server::Server;
@@ -40,7 +41,8 @@ pub struct Live {
     pub address: Option<String>,
     pub tunnel: String,
     pub tools: Vec<(String, String)>,
-    pub hint: String,
+    /// The line at the bottom: what just happened, until the keys come back.
+    pub hint: HintBox,
     pub tab: Tab,
     pub selected: usize,
     /// Where the last problem report went, if one has been written this session.
@@ -98,7 +100,7 @@ impl Live {
             address: None,
             tunnel: if local_only { "none".to_string() } else { "starting".to_string() },
             tools,
-            hint: String::new(),
+            hint: HintBox::default(),
             tab: Tab::Session,
             selected: 0,
             reported: None,
@@ -138,10 +140,19 @@ impl Live {
     /// Everything that has to happen between two frames: notices from the wire, events from the tunnel, and new
     /// lines in the record.
     pub fn pump(&mut self) {
+        // A hint is a moment, not a mode: after a few seconds the keys come back to the line.
+        self.hint.age();
         self.poll_helper();
         self.pump_notices();
         self.pump_tunnel();
         self.pump_record();
+    }
+
+    /// What a tool started from this window may use. Read from the machine's settings every time rather than kept as a
+    /// copy, so a limit changed in the settings file applies to the next program that starts rather than the next
+    /// launch of the app.
+    fn limits(&self) -> proxtrace_platform::limits::JobLimits {
+        self.settings.limits.to_job_limits()
     }
 
     fn pump_notices(&mut self) {
@@ -149,7 +160,7 @@ impl Live {
             match notice {
                 Notice::Asking { name, code } => {
                     self.code = Some(code.clone());
-                    self.hint = format!("{} is asking. read the code out to it.", name);
+                    self.hint.set(format!("{} is asking. read the code out to it.", name));
                     self.output.push(format!("pairing: {} is asking. the code is {}", name, code));
                     self.output
                         .push("pairing: read that code to the agent you are talking to. nobody is admitted yet.".to_string());
@@ -157,16 +168,22 @@ impl Live {
                     // human answers. The sound is made only if the machine has been quiet for a while, and what
                     // happened is written down as well, because a person who is deaf in one ear and away from the
                     // desk should not have to guess whether anything was said.
-                    let said = proxtrace_platform::notice::tell();
+                    // One switch for the sound, on the machine's settings: a person who has turned it off has said
+                    // so, and an app that beeps anyway is not listening.
+                    let said = if self.settings.sound {
+                        proxtrace_platform::notice::tell().to_string()
+                    } else {
+                        "the sound is off, so nothing was heard. it is on the settings tab.".to_string()
+                    };
                     self.output.push(format!("pairing: {}", said));
                 }
                 Notice::Refused { name, code } => {
-                    self.hint = format!("{} was refused ({})", name, code);
+                    self.hint.set(format!("{} was refused ({})", name, code));
                     self.output.push(format!("pairing: {} was refused ({})", name, code));
                 }
                 Notice::Paired { name, public } => {
                     self.code = None;
-                    self.hint = format!("{} is in", name);
+                    self.hint.set(format!("{} is in", name));
                     self.output.push(format!("paired: {}", name));
                     self.output.push("session: admitted".to_string());
                     match crate::paths::save_paired(&self.app_dir, &name, &public) {
@@ -208,7 +225,7 @@ impl Live {
                 }
                 TunnelEvent::GaveUp { reason } => {
                     self.tunnel = "gave up".to_string();
-                    self.hint = format!("the tunnel gave up: {}", reason);
+                    self.hint.set(format!("the tunnel gave up: {}", reason));
                     self.output.push(format!("tunnel: gave up, {}", reason));
                 }
                 TunnelEvent::Stopped => {
@@ -252,16 +269,16 @@ impl Live {
         };
         match outcome {
             Ok(undone) => {
-                self.hint = if undone.removed {
+                self.hint.set(if undone.removed {
                     format!("took back the creation of {}", undone.path)
                 } else {
                     format!("put {} back as it was", undone.path)
-                };
+                });
             }
             Err(proxtrace_core::kernel::KernelError::NothingToUndo) => {
-                self.hint = "there is nothing left to take back".to_string();
+                self.hint.set("there is nothing left to take back");
             }
-            Err(error) => self.hint = format!("{}: nothing was taken back", error.code()),
+            Err(error) => self.hint.set(format!("{}: nothing was taken back", error.code())),
         }
     }
 
@@ -270,9 +287,9 @@ impl Live {
     pub fn set_capability(&mut self, capability: &str, on: bool) {
         self.policy.set(capability, on);
         match settings::save_policy(&self.app_dir, &self.workspace, &self.policy) {
-            Ok(()) => self.hint = format!("{} is now {}", capability, if on { "allowed" } else { "not allowed" }),
+            Ok(()) => self.hint.set(format!("{} is now {}", capability, if on { "allowed" } else { "not allowed" })),
             Err(reason) => {
-                self.hint = format!("{} was not saved: {}", capability, reason);
+                self.hint.set(format!("{} was not saved: {}", capability, reason));
                 return;
             }
         }
@@ -290,22 +307,30 @@ impl Live {
         match name {
             "motion" => {
                 self.settings.motion = !self.settings.motion;
-                self.hint = format!("motion is {}", if self.settings.motion { "on" } else { "off" });
+                self.hint.set(format!("motion is {}", if self.settings.motion { "on" } else { "off" }));
+            }
+            "sound" => {
+                self.settings.sound = !self.settings.sound;
+                self.hint.set(if self.settings.sound {
+                    "the sound is on: an agent asking to pair may make one, if the machine has been quiet"
+                } else {
+                    "the sound is off. an agent asking still writes the code on the screen and in the record"
+                });
             }
             "privacy" => {
                 self.settings.privacy = match self.settings.privacy {
                     settings::Privacy::Full => settings::Privacy::Redacted,
                     settings::Privacy::Redacted => settings::Privacy::Full,
                 };
-                self.hint = format!(
+                self.hint.set(format!(
                     "privacy is {}. it applies to the next line written, not to the ones already there.",
                     self.settings.privacy.as_str()
-                );
+                ));
             }
             _ => return,
         }
         if let Err(reason) = settings::save_settings(&self.app_dir, &self.settings) {
-            self.hint = format!("not saved: {}", reason);
+            self.hint.set(format!("not saved: {}", reason));
         }
     }
 
@@ -313,16 +338,17 @@ impl Live {
     /// found out that nothing outside this machine can reach them.
     pub fn fetch_helper(&mut self) {
         if self.fetching.is_some() {
-            self.hint = "the helper is already being fetched. it is about 55 MB.".to_string();
+            self.hint.set("the helper is already being fetched. it is about 55 MB.");
             return;
         }
         if self.helper.is_there() {
-            self.hint = "there is already a helper, so nothing was fetched.".to_string();
+            self.hint.set("there is already a helper, so nothing was fetched.");
             return;
         }
         self.fetching = Some(fetch::spawn(self.app_dir.clone()));
-        self.hint = "fetching Cloudflare's release for this platform, about 55 MB. the window keeps drawing; the tunnel                      starts on the next session, because this one was built without one."
-            .to_string();
+        self.hint.set(
+            "fetching Cloudflare's release for this platform, about 55 MB. the window keeps drawing; the tunnel starts on the next session, because this one was built without one.",
+        );
     }
 
     fn poll_helper(&mut self) {
@@ -333,11 +359,11 @@ impl Live {
                 Progress::Reading { .. } | Progress::Read { .. } => {}
                 Progress::Installed { version, blake3, bytes } => {
                     self.helper = fetch::status(&self.app_dir);
-                    self.hint = format!("the tunnel helper is installed: {} ({} bytes, blake3 {}).", version, bytes, blake3);
+                    self.hint.set(format!("the tunnel helper is installed: {} ({} bytes, blake3 {}).", version, bytes, blake3));
                     finished = true;
                 }
                 Progress::Failed(reason) => {
-                    self.hint = format!("the helper was not fetched: {}", reason);
+                    self.hint.set(format!("the helper was not fetched: {}", reason));
                     finished = true;
                 }
             }
@@ -351,7 +377,7 @@ impl Live {
     /// the tools tab is on screen, because describing a program means running it.
     pub fn rescan_tools(&mut self) {
         let describing = self.tab == Tab::Tools;
-        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), describing);
+        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), describing, self.limits());
         let mut rows: Vec<proxtrace_screen::ToolRow> = proxtrace_core::caps::BUILTIN
             .iter()
             .map(|tool| proxtrace_screen::ToolRow {
@@ -381,46 +407,46 @@ impl Live {
     /// Approve the program on the selected row, at the hash it has right now. The question is not asked twice: the row
     /// says what it is, and a key that says "yes, that one" is the whole ceremony.
     pub fn approve_selected_tool(&mut self) {
-        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), true);
+        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), true, self.limits());
         let builtin = proxtrace_core::caps::BUILTIN.len();
         let Some(row) = self.tool_rows.get(self.selected).cloned() else { return };
         if self.selected < builtin {
-            self.hint = "built-in tools are part of the program. there is nothing to approve.".to_string();
+            self.hint.set("built-in tools are part of the program. there is nothing to approve.");
             return;
         }
         let Some(each) = found.iter().find(|each| each.name == row.name) else { return };
         if each.state == toolbox_folder::State::Gone {
-            self.hint = "that program is not in the folder any more, so there is nothing to approve.".to_string();
+            self.hint.set("that program is not in the folder any more, so there is nothing to approve.");
             return;
         }
         match toolbox_folder::approve(each, &self.app_dir, proxtrace_server::now_ms()) {
             Ok(()) => {
-                self.hint = format!(
+                self.hint.set(format!(
                     "{} is approved at {}. it starts with the next session; this one was built before you said yes.",
                     each.name,
                     &each.blake3[..each.blake3.len().min(12)]
-                );
+                ));
                 self.rescan_tools();
             }
-            Err(reason) => self.hint = format!("not approved: {}", reason),
+            Err(reason) => self.hint.set(format!("not approved: {}", reason)),
         }
     }
 
     pub fn forget_selected_tool(&mut self) {
         let builtin = proxtrace_core::caps::BUILTIN.len();
         if self.selected < builtin {
-            self.hint = "built-in tools are part of the program and cannot be taken off the list.".to_string();
+            self.hint.set("built-in tools are part of the program and cannot be taken off the list.");
             return;
         }
         let Some(row) = self.tool_rows.get(self.selected).cloned() else { return };
-        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), false);
+        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), false, self.limits());
         let Some(each) = found.iter().find(|each| each.name == row.name) else { return };
         match toolbox_folder::forget(&each.path, &self.app_dir) {
             Ok(()) => {
-                self.hint = format!("{} is no longer approved. the program itself was not touched.", each.name);
+                self.hint.set(format!("{} is no longer approved. the program itself was not touched.", each.name));
                 self.rescan_tools();
             }
-            Err(reason) => self.hint = format!("not changed: {}", reason),
+            Err(reason) => self.hint.set(format!("not changed: {}", reason)),
         }
     }
 
@@ -433,23 +459,23 @@ impl Live {
             .unwrap_or(0);
         let folder = self.app_dir.join("reports");
         if let Err(reason) = std::fs::create_dir_all(&folder) {
-            self.hint = format!("the report was not written: {}", reason);
+            self.hint.set(format!("the report was not written: {}", reason));
             return;
         }
         let path = folder.join(format!("report-{}.txt", at));
         let text = crate::report::build(&self.app_dir, "");
         if let Err(reason) = std::fs::write(&path, text) {
-            self.hint = format!("the report was not written: {}", reason);
+            self.hint.set(format!("the report was not written: {}", reason));
             return;
         }
         self.reported = Some(path.clone());
-        self.hint = format!("{} was written. send it to {} — nothing has been sent.", path.display(), crate::report::ISSUES);
+        self.hint.set(format!("{} was written. send it to {} — nothing has been sent.", path.display(), crate::report::ISSUES));
     }
 
     pub fn forget_agent(&mut self) {
         self.lock().forget_agent();
         self.code = None;
-        self.hint = "forgotten. the next agent has to pair from the beginning.".to_string();
+        self.hint.set("forgotten. the next agent has to pair from the beginning.");
     }
 
     /// Start the app with a policy read from disk. Called once, before anything is served.
@@ -464,7 +490,7 @@ impl Live {
     /// Say something once, on the line the screen keeps for what a person should read next, and in the printed mode
     /// as a line of its own. Used for the things the app knows before anything has happened.
     pub fn say(&mut self, text: &str) {
-        self.hint = text.to_string();
+        self.hint.set(text.to_string());
         self.output.push(text.to_string());
     }
 
@@ -529,27 +555,32 @@ impl Screen for Live {
 
         let settings_rows = vec![
             SettingRow {
-                name: "privacy".to_string(),
+                name: "Privacy".to_string(),
                 value: self.settings.privacy.as_str().to_string(),
                 note: "what the record is allowed to keep".to_string(),
             },
             SettingRow {
-                name: "motion".to_string(),
+                name: "Motion".to_string(),
                 value: if self.settings.motion { "on" } else { "off" }.to_string(),
                 note: "text may move when it does not fit".to_string(),
             },
             SettingRow {
-                name: "address".to_string(),
+                name: "Sound".to_string(),
+                value: if self.settings.sound { "On" } else { "Off" }.to_string(),
+                note: "an agent asking may make one, if the machine has been quiet".to_string(),
+            },
+            SettingRow {
+                name: "Address".to_string(),
                 value: self.address.clone().unwrap_or_else(|| self.local.clone()),
                 note: if self.address.is_some() { "public" } else { "this machine only" }.to_string(),
             },
             SettingRow {
-                name: "folder".to_string(),
-                value: self.workspace.clone(),
+                name: "Folder".to_string(),
+                value: crate::paths::shown_text(&self.workspace),
                 note: String::new(),
             },
             SettingRow {
-                name: "tunnel helper".to_string(),
+                name: "Tunnel helper".to_string(),
                 value: match &self.helper {
                     Helper::None => "none — nothing outside this machine can reach it".to_string(),
                     Helper::Installed { version, path } => format!("{} ({})", path, version),
@@ -558,12 +589,12 @@ impl Screen for Live {
                 note: if self.helper.is_there() { String::new() } else { "h fetches Cloudflare's release".to_string() },
             },
             SettingRow {
-                name: "problem".to_string(),
+                name: "Problem".to_string(),
                 value: if self.reported.is_some() { "written, not sent".to_string() } else { "e writes a report".to_string() },
                 note: "it holds nothing about you, and you send it".to_string(),
             },
             SettingRow {
-                name: "tools".to_string(),
+                name: "Tools".to_string(),
                 value: if self.tools.is_empty() {
                     "none".to_string()
                 } else {
@@ -574,7 +605,8 @@ impl Screen for Live {
         ];
 
         View {
-            workspace: self.workspace.clone(),
+            // Shown without the verbatim prefix; keyed by the path exactly as it is.
+            workspace: crate::paths::shown_text(&self.workspace),
             state,
             agent,
             address: self.address.clone(),
@@ -592,9 +624,10 @@ impl Screen for Live {
             settings: settings_rows,
             tool_rows: self.tool_rows.clone(),
             tools: self.tools.clone(),
+            limits: self.settings.limits.sentence(),
             tab: self.tab,
             selected: self.selected,
-            hint: self.hint.clone(),
+            hint: self.hint.text().to_string(),
             motion: self.settings.motion,
         }
     }
@@ -657,6 +690,7 @@ impl Screen for Live {
             }
             Key::Character('f') => self.forget_agent(),
             Key::Character('m') if self.tab == Tab::Settings => self.toggle_setting("motion"),
+            Key::Character('s') if self.tab == Tab::Settings => self.toggle_setting("sound"),
             Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
             Key::Character('e') if self.tab == Tab::Settings => self.write_report(),
             Key::Character('h') if self.tab == Tab::Settings => self.fetch_helper(),
@@ -664,7 +698,7 @@ impl Screen for Live {
             Key::Character('x') if self.tab == Tab::Tools => self.forget_selected_tool(),
             Key::Character('r') if self.tab == Tab::Tools => {
                 self.rescan_tools();
-                self.hint = "the tools folder was read again.".to_string();
+                self.hint.set("the tools folder was read again.");
             }
             _ => {}
         }
@@ -688,7 +722,7 @@ pub fn tick_period() -> Duration {
 /// A short account of where things are, for a person opening the app for the first time.
 pub fn first_run_lines(workspace: &str) -> Vec<String> {
     vec![
-        format!("this is the first run for {}", workspace),
+        format!("this is the first run for {}", crate::paths::shown_text(workspace)),
         "the folder is opened to one agent at a time, and nothing runs until an agent pairs.".to_string(),
         "press 3 for the policy, 2 for what can be taken back, 1 for what is happening.".to_string(),
         "q quits, and quitting stops the tunnel and the agent with it.".to_string(),

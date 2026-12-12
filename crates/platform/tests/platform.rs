@@ -288,6 +288,40 @@ mod windows {
         let _ = child.wait();
     }
 
+    /// A runaway child is stopped by the job rather than by the app noticing: the memory ceiling is the system's, so a
+    /// program that allocates in a loop dies whether or not anybody is watching the screen. Sixty four megabytes is
+    /// small enough that the child reaches it at once and large enough that starting up does not trip it.
+    #[test]
+    fn a_child_that_allocates_without_end_is_stopped_by_the_ceiling() {
+        let limits = JobLimits { memory_bytes: Some(64 << 20), job_memory_bytes: Some(128 << 20), ..Default::default() };
+        let job = sys::Job::new(&limits).expect("the system must accept a small ceiling");
+        // PowerShell is present on every Windows this runs on; the loop asks for memory until it is refused, and the
+        // job refuses it by ending the process.
+        let mut command = std::process::Command::new("powershell");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$a=@(); while($true){ $a += (New-Object byte[] (8MB)) }",
+        ]);
+        command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        sys::hide(&mut command);
+        let mut child = command.spawn().expect("spawn");
+        job.assign(&child).unwrap();
+
+        let mut died = None;
+        for step in 0..200 {
+            if let Ok(Some(_)) = child.try_wait() {
+                died = Some(step);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(died.is_some(), "a child was allowed to allocate past the ceiling");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     /// The processor share is applied through a union, which is easy to get wrong and silent when wrong.
     #[test]
     fn a_processor_share_is_accepted_by_the_system() {

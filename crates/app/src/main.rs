@@ -44,11 +44,11 @@ use live::Live;
 use proxtrace_core::audit::Chain;
 use proxtrace_core::jail::Jail;
 use proxtrace_core::kernel::Kernel;
-use proxtrace_platform::limits::JobLimits;
 use proxtrace_platform::ThisMachine;
 use proxtrace_server::pairing::PairingRoom;
 use proxtrace_server::{now_ms, Server};
 use proxtrace_tunnel::{ProcessLauncher, Supervisor};
+use paths::shown;
 use settings::WorkspacePolicy;
 use std::io::Write;
 use std::net::TcpListener;
@@ -82,9 +82,16 @@ proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PA
                  [--lend DIR ...] [--export FILE] [--import FILE]
     What that folder allows. read, write and delete are the capabilities this build enforces.
 
-proxtrace settings [--privacy full|redacted] [--motion on|off] [--port N] [--helper PATH]
-                   [--export FILE] [--import FILE]
+proxtrace settings [--privacy full|redacted] [--motion on|off] [--sound on|off] [--port N]
+                   [--helper PATH] [--memory-mb N] [--total-mb N] [--cpu PERCENT]
+                   [--processes N] [--seconds N] [--export FILE] [--import FILE]
     What this machine is set to. An export holds no secrets, so it is safe to share.
+    --memory-mb N     the most one tool may use, 1024 by default
+    --total-mb N      the most all of them together may use, 2048 by default, never below the first
+    --cpu PERCENT     the share of the processor a tool may have, 50 by default
+    --processes N     how many processes a session may have at once, 32 by default
+    --seconds N       how long one call may take, 30 by default, whatever the tool asks for
+    --sound on|off    whether an agent asking to pair may make a sound. on by default
 
 proxtrace --version
     Say which version this file is. Worth having in a build that will not update itself.
@@ -140,7 +147,8 @@ proxtrace tool PROGRAM [--trust]
 
 proxtrace tool PROGRAM --workspace DIR [--describe] [--call COMMAND [NAME=VALUE ...]] [--timeout MS]
     Run a tool by hand, the way the app runs it, inside the same limits. Useful for checking what
-    a tool says about itself before an agent ever sees it.
+    a tool says about itself before an agent ever sees it. A call gets the deadline the tool's own
+    manifest asks for, ten seconds if it says nothing, and never more than sixty.
 
 proxtrace helper
     Say which tunnel helper is installed, if any. In the window, h fetches one: from the list of folders before a
@@ -363,7 +371,7 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", options.workspace));
     }
-    let root_text = root.to_string_lossy().to_string();
+    let root_text = shown(&root);
 
     let dir = paths::app_dir()?;
     paths::ensure(&dir)?;
@@ -455,7 +463,7 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
             unapproved.push(program.clone());
         }
     }
-    let (toolbox, problems) = ToolBox::start(&permitted, &root);
+    let (toolbox, problems) = ToolBox::start(&permitted, &root, settings.limits.to_job_limits());
     for problem in problems {
         lines.push(format!("tool: {}", problem));
     }
@@ -536,9 +544,11 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
             } else {
                 lines.push(format!("helper: {} ({})", helper, provenance));
             }
+            // The helper is a child like any other, and gets the same ceiling: it is a network program, not a licence
+            // to spend the machine.
             let launcher = ProcessLauncher::new(helper)
                 .with_args(["tunnel", "--url", &local])
-                .with_limits(JobLimits::default());
+                .with_limits(settings.limits.to_job_limits());
             let mut supervisor = Supervisor::new(launcher);
             if let Err(reason) = supervisor.start(now_ms()) {
                 lines.push(format!("tunnel: {}", reason));
@@ -824,7 +834,8 @@ fn tools_command() -> Result<(), String> {
     }
     println!();
     println!("in {}:", toolbox_folder::folder(&dir).display());
-    let found = toolbox_folder::scan(&dir, &workspace, true);
+    let limits = settings::load_settings(&dir).map(|settings| settings.limits).unwrap_or_default();
+    let found = toolbox_folder::scan(&dir, &workspace, true, limits.to_job_limits());
     if found.is_empty() {
         println!("  nothing. a program put in that folder is listed here and is not started until it is approved.");
         println!("  in the window, the Tools tab does this with a for approve and x for take it away.");
@@ -904,6 +915,16 @@ fn uninstall_command(args: &[String]) -> Result<(), String> {
         }
         Err(reason) => Err(reason),
     }
+}
+
+/// This machine's limits, or the defaults if the settings file cannot be read. A command that is about to start a
+/// program still gets a ceiling even when the file that remembers it is missing.
+fn limits_here() -> settings::Limits {
+    paths::app_dir()
+        .ok()
+        .and_then(|dir| settings::load_settings(&dir).ok())
+        .map(|settings| settings.limits)
+        .unwrap_or_default()
 }
 
 /// Which keys this build carries, and which one this machine last accepted an update from.
@@ -1173,8 +1194,12 @@ fn policy_command(args: &[String]) -> Result<(), String> {
 fn settings_command(args: &[String]) -> Result<(), String> {
     let mut privacy = None;
     let mut motion = None;
+    let mut sound = None;
     let mut port = None;
     let mut helper: Option<String> = None;
+    // The limits are five numbers that belong together: setting one without seeing the rest is how a ceiling becomes
+    // a guess, so they are collected here and shown as one line afterwards.
+    let mut limits = None;
     let mut export = None;
     let mut import = None;
     let mut index = 0;
@@ -1189,6 +1214,23 @@ fn settings_command(args: &[String]) -> Result<(), String> {
                     other => return Err(format!("{} is not on or off", other)),
                 })
             }
+            ("--sound", Some(v)) => {
+                sound = Some(match v.trim().to_lowercase().as_str() {
+                    "on" | "yes" | "true" => true,
+                    "off" | "no" | "false" => false,
+                    other => return Err(format!("{} is not on or off", other)),
+                })
+            }
+            // A number for one of the five, on the limits the machine already has, so one flag is one change.
+            ("--memory-mb", Some(v)) => {
+                limits.get_or_insert(current_limits()?).memory_mb = number(&v, "megabytes")?
+            }
+            ("--total-mb", Some(v)) => {
+                limits.get_or_insert(current_limits()?).job_memory_mb = number(&v, "megabytes")?
+            }
+            ("--cpu", Some(v)) => limits.get_or_insert(current_limits()?).cpu_percent = number(&v, "a share of the processor")? as u32,
+            ("--processes", Some(v)) => limits.get_or_insert(current_limits()?).processes = number(&v, "a number of processes")? as u32,
+            ("--seconds", Some(v)) => limits.get_or_insert(current_limits()?).seconds = number(&v, "a number of seconds")?,
             ("--port", Some(v)) => port = Some(v.parse::<u16>().map_err(|_| format!("{} is not a port number", v))?),
             ("--helper", Some(v)) => helper = Some(v),
             ("--export", Some(v)) => export = Some(v),
@@ -1221,6 +1263,15 @@ fn settings_command(args: &[String]) -> Result<(), String> {
     if let Some(value) = motion {
         current.motion = value;
     }
+    if let Some(value) = sound {
+        current.sound = value;
+    }
+    if let Some(value) = limits {
+        if let Some(problem) = value.problem() {
+            return Err(format!("those limits do not work: {}. nothing was saved.", problem));
+        }
+        current.limits = value;
+    }
     if let Some(value) = port {
         current.port = value;
     }
@@ -1241,7 +1292,19 @@ fn settings_command(args: &[String]) -> Result<(), String> {
     println!("motion: {}", if current.motion { "on" } else { "off" });
     println!("port: {}", if current.port == 0 { "chosen by the system".to_string() } else { current.port.to_string() });
     println!("helper: {}", current.helper.clone().unwrap_or_else(|| "none named".to_string()));
+    println!("sound: {}", if current.sound { "on" } else { "off" });
+    println!("limits: {}", current.limits.sentence());
     Ok(())
+}
+
+/// The limits this machine has now, for a flag that changes one of them.
+fn current_limits() -> Result<settings::Limits, String> {
+    let dir = paths::app_dir()?;
+    Ok(settings::load_settings(&dir)?.limits)
+}
+
+fn number(text: &str, what: &str) -> Result<u64, String> {
+    text.trim().parse::<u64>().map_err(|_| format!("{} is not {}", text, what))
 }
 
 /// An export never lands inside the folder the agent can write to, unless a person insists with a path of their own.
@@ -1700,7 +1763,8 @@ fn tool_command(args: &[String]) -> Result<(), String> {
     let mut describe = false;
     let mut trust = false;
     let mut call = None;
-    let mut timeout = runner::DEFAULT_CALL_MS;
+    // None means "whatever the tool asked for", which is only known once the manifest has been read.
+    let mut timeout: Option<u64> = None;
     let mut values: Vec<String> = Vec::new();
 
     let mut index = 0;
@@ -1711,10 +1775,11 @@ fn tool_command(args: &[String]) -> Result<(), String> {
                 index += 2;
             }
             "--timeout" => {
-                timeout = args
-                    .get(index + 1)
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .ok_or("--timeout needs a number of milliseconds")?;
+                timeout = Some(
+                    args.get(index + 1)
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or("--timeout needs a number of milliseconds")?,
+                );
                 index += 2;
             }
             "--describe" => {
@@ -1750,7 +1815,10 @@ fn tool_command(args: &[String]) -> Result<(), String> {
     let workspace = workspace.ok_or("--workspace is required, because a tool is given a folder to work in")?;
     let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
 
-    let mut tool = runner::ToolRunner::start(Path::new(&program), &root, JobLimits::default())
+    // The command line starts tools with the same ceiling the window does: a limit that only applies when nobody is
+    // looking is not a limit.
+    let limits = limits_here().to_job_limits();
+    let mut tool = runner::ToolRunner::start(Path::new(&program), &root, limits)
         .map_err(|reason| format!("{}", reason))?;
 
     if describe || call.is_none() {
@@ -1770,7 +1838,10 @@ fn tool_command(args: &[String]) -> Result<(), String> {
         map.insert(name.to_string(), parsed);
     }
 
-    match tool.call(&command, &map, timeout) {
+    // The ceiling holds here too: the command line is not a way to leave a tool running for an hour.
+    let deadline = timeout.unwrap_or_else(|| tool.deadline());
+    let deadline = deadline.clamp(1, proxtrace_core::tool::MAX_TIMEOUT_MS);
+    match tool.call(&command, &map, deadline) {
         Ok(result) => {
             println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
             Ok(())
@@ -1789,7 +1860,7 @@ fn trust_tool(program: &str) -> Result<(), String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("{} cannot be read: {}", path.display(), e))?;
     let digest = proxtrace_tunnel::verify::hash(&bytes);
     let root = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let tool = runner::ToolRunner::start(&path, &root, JobLimits::default())
+    let tool = runner::ToolRunner::start(&path, &root, limits_here().to_job_limits())
         .map_err(|reason| format!("{} would not start, so it cannot be approved: {}", path.display(), reason))?;
     let manifest = tool.manifest();
     let dir = paths::app_dir()?;

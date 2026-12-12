@@ -804,8 +804,8 @@ fn with_no_arguments_and_a_terminal_the_window_offers_the_folders_it_knows() {
         })
         .expect("the app did not start");
     let said = String::from_utf8_lossy(&output.stdout).to_string();
-    assert!(said.contains("which folder should the agent work in?"), "{:?}", said);
-    assert!(said.contains("create a new folder"), "{:?}", said);
+    assert!(said.contains("Which folder should the agent work in?"), "{:?}", said);
+    assert!(said.contains("Create a new folder"), "{:?}", said);
     assert!(said.contains("ws"), "the folder it had opened before was not on the list: {:?}", said);
     assert!(said.contains("opened 3 times"), "the list said nothing about it: {:?}", said);
     assert!(output.status.success(), "{:?}", said);

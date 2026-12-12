@@ -74,3 +74,39 @@ pub fn forget_paired(dir: &Path) -> Result<(), String> {
         Err(e) => Err(format!("could not forget the pairing: {}", e)),
     }
 }
+
+/// A path as a person reads it.
+///
+/// `std::fs::canonicalize` on Windows answers with the verbatim form, `\\?\C:\Users\owner\work`, because that is how
+/// the system says "no, really, this exact name, do not interpret it". It is correct and it is unreadable: the prefix
+/// makes every path on the screen start with four punctuation marks and wrap awkwardly at anything narrow. The
+/// platform crate already has the function that removes it for comparisons; this is the same function used at the
+/// display boundary, in the places where a path becomes text.
+///
+/// Only for display. The path the policy is keyed by, and the path the jail is built from, stay exactly as
+/// `canonicalize` answered, because changing those would silently orphan every policy saved by an earlier version.
+pub fn shown(path: &Path) -> String {
+    proxtrace_platform::strip_verbatim(&path.to_string_lossy())
+}
+
+/// The same, for a path that is already text: the workspace string the session keeps, which is what the policy is
+/// keyed by and what the header shows.
+pub fn shown_text(path: &str) -> String {
+    proxtrace_platform::strip_verbatim(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown;
+    use std::path::Path;
+
+    #[test]
+    fn the_verbatim_prefix_is_taken_off_paths_that_are_shown() {
+        // What `canonicalize` answers on Windows, which is the form every screenshot had.
+        assert_eq!(shown(Path::new(r"\\?\C:\Users\owner\work")), r"C:\Users\owner\work");
+        // A network path keeps its two leading slashes and loses the rest of the prefix.
+        assert_eq!(shown(Path::new(r"\\?\UNC\server\share")), r"\\server\share");
+        // A path that never had the prefix is left alone, on both platforms.
+        assert_eq!(shown(Path::new("/home/owner/work")), "/home/owner/work");
+    }
+}

@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const MANIFEST_SCHEMA: u32 = 1;
+/// How long a call may take when the manifest does not say. Most tools answer at once, and a tool that needs longer
+/// has to say so, because the app is holding a session open while it waits.
+pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+/// The longest any manifest can ask for. A tool that wants an hour is not describing a call, it is describing a
+/// process that outlives the call, and that is not what a tool is here.
+pub const MAX_TIMEOUT_MS: u64 = 60_000;
 pub const BAD_MANIFEST: &str = "px1.tool.bad_manifest";
 pub const UNKNOWN_ARG: &str = "px1.tool.unknown_flag";
 pub const MISSING_ARG: &str = "px1.tool.missing_arg";
@@ -70,6 +76,11 @@ pub struct Manifest {
     pub summary: String,
     pub access: Access,
     pub commands: Vec<Command>,
+    /// How long one call to this tool may take, if it needs longer than the ten seconds a call gets by default.
+    /// Above the ceiling it is brought down to the ceiling rather than refused: a manifest that asks for too much is
+    /// usually a guess about a slow machine, and a tool that would otherwise work should not be taken off the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 impl Manifest {
@@ -81,6 +92,15 @@ impl Manifest {
                 .hint("a manifest is one json object with schema, name, version, summary, access and commands"))?;
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// What a call to this tool is given, whatever the manifest asked for. One place, so the answer cannot differ
+    /// between the session and the command line.
+    pub fn call_timeout_ms(&self) -> u64 {
+        match self.timeout_ms {
+            None => DEFAULT_TIMEOUT_MS,
+            Some(asked) => asked.clamp(1, MAX_TIMEOUT_MS),
+        }
     }
 
     pub fn validate(&self) -> Result<(), ToolError> {
@@ -96,6 +116,9 @@ impl Manifest {
             return Err(bad("version", "the version is empty"));
         }
         check_summary("summary", &self.summary)?;
+        if self.timeout_ms == Some(0) {
+            return Err(bad("timeout_ms", "a call cannot be given no time at all. leave it out for the default"));
+        }
         if self.commands.is_empty() {
             return Err(bad("commands", "a tool with no commands can do nothing"));
         }
@@ -398,4 +421,35 @@ mod tests {
         let paths = manifest.path_args(&command, &args);
         assert_eq!(paths, vec![("path", "notes")]);
     }
+    #[test]
+    fn a_call_gets_ten_seconds_unless_the_manifest_asks_for_more() {
+        let manifest = Manifest::parse(&good()).unwrap();
+        assert_eq!(manifest.timeout_ms, None);
+        assert_eq!(manifest.call_timeout_ms(), DEFAULT_TIMEOUT_MS);
+        assert_eq!(manifest.call_timeout_ms(), 10_000);
+    }
+
+    #[test]
+    fn a_manifest_may_ask_for_longer_and_is_believed_up_to_the_ceiling() {
+        let mut value: serde_json::Value = serde_json::from_str(&good()).unwrap();
+        value["timeout_ms"] = json!(25_000);
+        let manifest = Manifest::parse(&value.to_string()).unwrap();
+        assert_eq!(manifest.call_timeout_ms(), 25_000);
+
+        // Past the ceiling it is brought down rather than refused: the tool still works, it just does not hold the
+        // session open for an hour.
+        value["timeout_ms"] = json!(3_600_000);
+        let manifest = Manifest::parse(&value.to_string()).unwrap();
+        assert_eq!(manifest.call_timeout_ms(), MAX_TIMEOUT_MS);
+        assert_eq!(manifest.call_timeout_ms(), 60_000);
+    }
+
+    #[test]
+    fn a_call_that_is_given_no_time_at_all_is_refused() {
+        let mut value: serde_json::Value = serde_json::from_str(&good()).unwrap();
+        value["timeout_ms"] = json!(0);
+        let refused = Manifest::parse(&value.to_string()).expect_err("a zero deadline was accepted");
+        assert!(refused.message.contains("timeout_ms"), "{}", refused.message);
+    }
+
 }

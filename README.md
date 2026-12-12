@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.5.0. All six phases are built, 429 tests pass with no warnings and one more is opt-in, and the app runs.
+1.6.0. All six phases are built, 446 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -115,6 +115,26 @@ exact file by its hash. Installs and updates are on their own chain.
 making a new one, and comes back to that list when a session ends. A folder named on the command line joins the same
 list, so the window and the flags never disagree about which folders exist. Without a terminal it prints the shortest
 command and exits.
+
+**What a tool may spend is now a number, not a default.** A session's tools run inside a ceiling that belongs to the
+machine: a gibibyte a process, two altogether, half the processor, thirty two processes, thirty seconds a call. The
+first four are told to Windows through a job object, so they hold whether or not the window is being watched; the
+deadline is the app's. Every place that starts a child uses them — a session's tools, a program being described, a
+program being approved, `proxtrace tool` on the command line, and the tunnel helper — and the Tools tab says so in one
+line. A tool may ask for a longer call in its own manifest with `timeout_ms`: ten seconds if it says nothing, sixty at
+most. `proxtrace settings --memory-mb 512 --cpu 25 ...` changes any of them, and an imported file that would widen one
+is reported as less safe rather than applied quietly.
+
+**One sound switch.** An agent asking to pair may make a sound, and that is one setting — `sound` on the machine, `s`
+on the settings tab, `--sound on|off` on the command line. Off means the code still appears on the screen and in the
+record, and the line says the sound is off rather than pretending it made one.
+
+**The window reads like a title, and the keys come back.** Labels are capitalised where a person reads them — `Read`,
+`Allowed`, `Ready`, `Create a new folder` — while the names the wire, the audit record and the command line use stay
+exactly as they were, because those are not for reading. The line at the bottom of the window is a hint for six
+seconds and then the keys return to it, which is what it is for: it used to be replaced by the last thing that happened
+and never came back. And a workspace path on the screen no longer starts with `\\?\`: the prefix is what
+`canonicalize` answers on Windows, it is correct, and it is not worth reading.
 
 **Thirteen tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
 `fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,

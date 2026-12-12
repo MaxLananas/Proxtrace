@@ -23,6 +23,7 @@
 pub mod cells;
 pub mod drive;
 pub mod frame;
+pub mod hint;
 pub mod layout;
 pub mod marquee;
 pub mod render;

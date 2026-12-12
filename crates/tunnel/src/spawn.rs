@@ -92,7 +92,7 @@ impl Launcher for ProcessLauncher {
             None => None,
         };
 
-        Ok(Box::new(ProcessChild { child, lines, reported: false, guard }))
+        Ok(Box::new(ProcessChild { child, lines, reported: false, stopped: None, drained: false, guard }))
     }
 }
 
@@ -100,6 +100,13 @@ struct ProcessChild {
     child: Child,
     lines: Receiver<String>,
     reported: bool,
+    /// What `try_wait` said, kept until the pipes have been read to the end. A helper can print its address and die in
+    /// the same breath, and on a loaded machine the exit is visible a microsecond before the reader thread has pushed
+    /// that line through the channel: reporting the exit first throws the address away and the window stays empty for
+    /// no reason. So the exit is held here until the channel says there is nothing more coming.
+    stopped: Option<Option<i32>>,
+    /// Set when the reader threads are gone, which is when every line has already been handed over.
+    drained: bool,
     guard: Option<ChildGuard>,
 }
 
@@ -108,7 +115,11 @@ impl Handle for ProcessChild {
         match self.lines.try_recv() {
             Ok(line) => Some(line),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Disconnected) => {
+                // The reader threads have finished, so nothing more can arrive.
+                self.drained = true;
+                None
+            }
         }
     }
 
@@ -116,17 +127,20 @@ impl Handle for ProcessChild {
         if self.reported {
             return Some(None);
         }
-        match self.child.try_wait() {
-            Ok(Some(status)) => {
-                self.reported = true;
-                Some(status.code())
-            }
-            Ok(None) => None,
-            Err(_) => {
-                self.reported = true;
-                Some(None)
+        if self.stopped.is_none() {
+            match self.child.try_wait() {
+                Ok(Some(status)) => self.stopped = Some(status.code()),
+                Ok(None) => return None,
+                Err(_) => self.stopped = Some(None),
             }
         }
+        // Exited, but the pipes may still hold the last thing it said. Ask again on the next poll rather than
+        // reporting an exit whose output is thrown away.
+        if !self.drained {
+            return None;
+        }
+        self.reported = true;
+        self.stopped
     }
 
     fn stop(&mut self) {
@@ -163,7 +177,9 @@ mod tests {
 
         let mut saw_address = false;
         let mut exit_code = None;
-        for _ in 0..200 {
+        // Five seconds rather than two: this drives a real shell on a shared runner, and the thing being tested is the
+        // wiring rather than the scheduler.
+        for _ in 0..500 {
             for event in supervisor.poll(1) {
                 match event {
                     TunnelEvent::Address { url, .. } => {
@@ -181,6 +197,42 @@ mod tests {
         }
         assert!(saw_address, "the address never arrived over the pipe");
         assert_eq!(exit_code, Some(Some(3)), "the exit code was lost");
+    }
+
+    /// The race that made this suite fail once on a loaded machine: a helper that prints its address and exits in the
+    /// same breath. The exit must not be reported before the line has been handed over.
+    #[test]
+    #[cfg(unix)]
+    fn an_address_printed_by_a_child_that_dies_at_once_is_still_read() {
+        for at in 0..25 {
+            let launcher = ProcessLauncher::new("/bin/sh").with_args([
+                "-c",
+                "echo 'INF |  https://gone-in-a-breath.trycloudflare.com  |' >&2; exit 7",
+            ]);
+            let mut supervisor = Supervisor::new(launcher);
+            supervisor.start(0).unwrap();
+
+            let mut saw_address = false;
+            let mut exit_code = None;
+            for _ in 0..100 {
+                for event in supervisor.poll(1) {
+                    match event {
+                        TunnelEvent::Address { url, .. } => {
+                            assert_eq!(url, "https://gone-in-a-breath.trycloudflare.com");
+                            saw_address = true;
+                        }
+                        TunnelEvent::Exited { code } => exit_code = Some(code),
+                        _ => {}
+                    }
+                }
+                if saw_address && exit_code.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(saw_address, "the address was thrown away on attempt {}", at);
+            assert_eq!(exit_code, Some(Some(7)), "the exit code was lost on attempt {}", at);
+        }
     }
 
     #[test]

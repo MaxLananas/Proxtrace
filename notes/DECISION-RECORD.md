@@ -2380,3 +2380,115 @@ lent folder in both directions), one on the journal's move entry read back by a 
 filesystem (rename, refusal on an existing destination, one undo, and an undo refused after the file changed), and five
 over the wire (`env.get`, the two env refusals, the env row being off by default, and a move plus a second move onto the
 same name).
+
+# Part 34 — the ceiling that was only a default, and three things a person could see (1.6.0)
+
+Work started on 1.5.0's own CI log rather than on a feature: the build was red, and the failure was not the docs change
+that had just been pushed.
+
+### D-120. A helper that printed its address and died had its address thrown away
+
+`spawn::tests::a_real_child_is_read_and_then_reported_dead` failed on the Linux runner with *the address never arrived
+over the pipe*, having passed locally ten times. It was not flaky in the sense of being wrong about the code; it was
+the code being wrong about the order of two events.
+
+`Supervisor::poll` drained every line it could see, then asked whether the child had exited, and on yes set
+`handle = None`. The child in the test was `/bin/sh -c "echo … >&2; exit 3"`: it writes and exits in the same breath.
+The reader thread pushes the line into a channel; the parent's `try_wait` can see the exit a microsecond before that
+push lands. When it does, the handle is dropped and the line goes with it. On an idle machine the push always wins; on
+a runner that is compiling something else, sometimes not.
+
+The fix is in `ProcessChild`, not in the supervisor: `exited()` now holds what `try_wait` said and only reports the exit
+once the line channel says `Disconnected`, which is the reader threads being gone and therefore every line having been
+handed over. A child that prints nothing but exits still reports at once, because the channel is disconnected from the
+start. `an_address_printed_by_a_child_that_dies_at_once_is_still_read` runs the whole thing twenty five times and would
+have caught the old version, which is the point of writing it down: the test that failed was the only one watching, and
+it was watching for the wrong reason at the wrong moment.
+
+This also fixes a real session, not just a test. A helper that answers with a URL and exits is exactly what a
+mis-configured tunnel does, and the window used to show nothing and say the tunnel had died — true, and useless.
+
+### D-121. Limits were a type with no ceiling
+
+Every spawn site in the program passed `JobLimits::default()`. The type validates, plans, and produces the
+`JOBOBJECT_EXTENDED_LIMIT_INFORMATION` that Windows is told about — and nothing anywhere set a number other than `None`
+into it, so the only limits in force were the ten second app-side timer and kill-on-close. The numbers existed on paper
+and the doc-comments described a program this was not.
+
+The decision, taken with the owner: **the limits belong to the machine**, one set, in `settings.json` — 1024 MiB a
+process, 2048 MiB for the job, 50% of the processor, 32 processes, 30 seconds a call. This is the number the owner
+picked for the ceiling and the reasoning stands on its own: a gibibyte is more than any tool here has needed and less
+than a browser tab; two for the job because a session is a tool, its workers and a helper; half the processor so the
+window still answers; thirty two processes for the same reason; thirty seconds because it is three times the longest
+call any built-in tool makes. The last one is the app's rather than the system's, because a job object has no wall
+clock limit — there is no field for it, and pretending otherwise would be a limit that does not exist.
+
+Applied at all five spawn sites (describe, approve, session tools, `proxtrace tool`, the tunnel helper) and shown in
+one line on the Tools tab. `Limits` lives in `settings`, converts in one function, and refuses a total below the per
+process ceiling at the moment the file is read rather than at the moment it matters. An import that would widen a
+limit is reported as less safe; a tightening is applied silently, because a tightening is never the surprising
+direction.
+
+`a_child_that_allocates_without_end_is_stopped_by_the_ceiling` runs on the Windows builder only, because that is the
+only place a job object exists: it starts PowerShell allocating eight megabytes at a time under a sixty four megabyte
+ceiling and fails if the child is still alive after twenty seconds. That test is the difference between a limit and a
+number in a file.
+
+### D-122. The bottom line was a hint that never went away
+
+The line under the rule holds the keys: `1-5 Tabs   Up Down move   U take back the last write   Q quit`. When
+something happened it was replaced by a sentence about what happened, and the replacement was forever. A person who
+read one hint had to remember the keys.
+
+A hint is a moment, not a mode. It now ages out over sixty ticks — six seconds at the driver's hundred milliseconds —
+and the keys return. Both screens use one `HintBox` in the screen crate, so the folder list and the session behave the
+same way, and `the_same_sentence_twice_is_one_event` covers the obvious trap: a screen that repaints every tick must
+not keep a hint alive by saying it again.
+
+### D-123. Capitalised labels, unchanged names
+
+Labels are read by people; identifiers are read by the wire, the audit record and the script somebody wrote. So
+capitalisation happens at the display boundary, in the screen crate's `capitalised()`, over policy row names and
+decisions, tool states, capability columns and the state chip. `Read`, `Allowed`, `Ready`, `Built in`, `Admitted`.
+What did not change: the strings the command line prints (`proxtrace tools` still says `built in`, because it is output
+for a script as much as for a person), the capability names in the policy file, the state names on the wire, and the
+error codes. The folder list and its prompts are capitalised at the source, because that screen has no other consumer:
+`Create a new folder`, `Which folder should the agent work in?`, `Up Down choose   Enter open …`.
+
+### D-124. `\\?\` off the screen, and nowhere else
+
+`canonicalize` on Windows answers with the verbatim form, so every path the window showed began `\\?\C:\`. The owner
+asked whether `C:\` would be cleaner, and it is: the prefix is four characters of punctuation that mean "do not
+interpret this", which is a fact about the syscall rather than about the folder.
+
+Taken off at the display boundary only — header, settings row, folder list, first-run line — through `paths::shown`,
+which is the platform crate's `strip_verbatim`, the same function already used for comparisons. It is deliberately
+*not* taken off the string the policy is keyed by or the jail is built from. Those are `canonicalize`'s answer, and an
+earlier version's policy files are keyed the same way: changing the key would orphan every saved policy and quietly
+re-create a default one, which for a tightened policy is a loosening. The rule, written down so the next person does
+not have to rediscover it: **keys are exact, screens are readable.**
+
+### D-125. A call's deadline comes from the tool, up to a ceiling
+
+Decision 10 of the twelve was "make it realistic", which was read as: `timeout_ms` in the manifest, ten seconds by
+default, sixty at most. Above sixty it is brought down rather than refused — a manifest asking for an hour is usually a
+guess about a slow machine, and a tool that would otherwise work should not be taken off the list — and zero is refused,
+because a call with no time at all is not a call. `proxtrace tool --call` takes the manifest's deadline and clamps
+`--timeout` to the same sixty.
+
+### D-126. One switch for the sound
+
+Decision 9 was one `sound on|off`, with the D-52 tiers deferred. That is what it is: `sound` on the machine, on by
+default, `s` on the settings tab, `--sound on|off` on the command line, and when it is off the pairing line says the
+sound is off rather than claiming one was made. Turning it *on* during an import is listed as less safe, because a
+sound is an interruption and an interruption is something a person opted out of.
+
+### Counting
+
+446 tests, one of them opt-in. No warnings, `-D warnings` on every build. New this release: one on the tunnel race
+(twenty five rounds of print-and-die), four on hints (`HintBox`), six on limits in `settings` (the defaults, the
+sentence, a narrowing file, three refusals, a widening import, an export round trip), one on the sound switch, one on
+the Tools tab line, three on `timeout_ms` (default, asked-for, ceiling and zero), one on `shown`, and one Windows-only
+test that a child allocating past the ceiling is ended by the job. The three tests whose text asserted a lowercase
+label — `create a new folder`, `privacy`, `q quit`, `built in`, `admitted` — were updated rather than the labels, which
+is the right direction for a change a person asked for.

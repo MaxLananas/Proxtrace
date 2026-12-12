@@ -14,6 +14,7 @@
 
 use crate::fetch::{self, Helper, Progress};
 use proxtrace_screen::cells;
+use proxtrace_screen::hint::HintBox;
 use proxtrace_screen::layout::{can_draw, Size};
 use proxtrace_screen::{Frame, Key, Panel};
 use std::path::{Path, PathBuf};
@@ -71,8 +72,8 @@ pub struct Launcher {
     history: History,
     selected: usize,
     mode: Mode,
-    /// Where the last new folder was made, or the reason it was not.
-    hint: String,
+    /// Where the last new folder was made, or the reason it was not: a moment, not a mode, so the keys come back.
+    hint: HintBox,
     done: bool,
     choice: Option<Choice>,
 }
@@ -95,7 +96,7 @@ impl Launcher {
             history,
             selected,
             mode: Mode::Choose,
-            hint: String::new(),
+            hint: HintBox::default(),
             done: false,
             choice: None,
         }
@@ -127,8 +128,8 @@ impl Launcher {
                 if path.is_dir() {
                     self.choose(Choice::Open(path));
                 } else {
-                    self.hint = "that folder is not there any more. it stays on the list, and nothing was opened."
-                        .to_string();
+                    self.hint
+                        .set("that folder is not there any more. it stays on the list, and nothing was opened.");
                 }
             }
             None => {}
@@ -145,16 +146,16 @@ impl Launcher {
     fn make_folder(&mut self, name: &str) {
         let name = name.trim();
         if name.is_empty() {
-            self.hint = "type a name for the folder first.".to_string();
+            self.hint.set("type a name for the folder first.");
             return;
         }
         if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
-            self.hint = "a name, not a path. the folder is made inside the one named above.".to_string();
+            self.hint.set("a name, not a path. the folder is made inside the one named above.");
             return;
         }
         let folder = self.home_for_new.join(name);
         if let Err(reason) = std::fs::create_dir_all(&folder) {
-            self.hint = format!("that folder could not be made: {}", reason);
+            self.hint.set(format!("that folder could not be made: {}", reason));
             return;
         }
         self.mode = Mode::Choose;
@@ -181,7 +182,7 @@ impl Launcher {
             Mode::Name(text) => match key {
                 Key::Escape | Key::Interrupt => {
                     self.mode = Mode::Choose;
-                    self.hint = String::new();
+                    self.hint.clear();
                 }
                 Key::Enter => {
                     let trimmed = text.trim().to_string();
@@ -215,7 +216,7 @@ impl Launcher {
                 }
                 Key::Escape | Key::Interrupt => {
                     self.mode = Mode::Name(name);
-                    self.hint = String::new();
+                    self.hint.clear();
                 }
                 _ => {}
             },
@@ -226,20 +227,21 @@ impl Launcher {
     /// when it is opened and one that works only after somebody reads the usage.
     pub fn fetch_helper(&mut self) {
         if let Some(_running) = &self.fetching {
-            self.hint = "the helper is already being fetched. it is about 55 MB.".to_string();
+            self.hint.set("the helper is already being fetched. it is about 55 MB.");
             return;
         }
         if self.helper.is_there() {
-            self.hint = match &self.helper {
+            let already = match &self.helper {
                 Helper::Installed { version, path } => format!("the helper is already here: {} ({})", path, version),
                 Helper::OnPath { path } => format!("the helper is already here: {} (found on your path)", path),
                 Helper::None => String::new(),
             };
+            self.hint.set(already);
             return;
         }
         self.fetching = Some(fetch::spawn(self.app_dir.clone()));
         self.progress = Some(Progress::Reading { source: crate::install::official_source() });
-        self.hint = String::new();
+        self.hint.clear();
     }
 
     /// Take whatever the fetch has said. Called every tick, and the reason the fetch runs on its own thread.
@@ -252,15 +254,15 @@ impl Launcher {
                 Progress::Read { .. } => self.progress = Some(progress),
                 Progress::Installed { version, blake3, bytes } => {
                     self.helper = fetch::status(&self.app_dir);
-                    self.hint = format!(
+                    self.hint.set(format!(
                         "the tunnel helper is installed: {} ({} bytes, blake3 {}). the window can reach the outside now.",
                         version, bytes, blake3
-                    );
+                    ));
                     self.progress = None;
                     finished = true;
                 }
                 Progress::Failed(reason) => {
-                    self.hint = format!("the helper was not fetched: {}", reason);
+                    self.hint.set(format!("the helper was not fetched: {}", reason));
                     self.progress = None;
                     finished = true;
                 }
@@ -306,9 +308,9 @@ impl Launcher {
                 self.selected = self.rows().len().saturating_sub(1);
             }
             if let Err(reason) = write_history(&self.app_dir, &self.history) {
-                self.hint = format!("taken off the list, and the list could not be saved: {}", reason);
+                self.hint.set(format!("taken off the list, and the list could not be saved: {}", reason));
             } else {
-                self.hint = "taken off the list. the folder itself is untouched.".to_string();
+                self.hint.set("taken off the list. the folder itself is untouched.");
             }
         }
     }
@@ -319,7 +321,7 @@ impl Launcher {
         let body_top = 4;
         let body_height = rows.saturating_sub(body_top + 2);
 
-        frame.set(2, &format!("{}which folder should the agent work in?{}", DIM, RESET));
+        frame.set(2, &format!("{}Which folder should the agent work in?{}", DIM, RESET));
         frame.rule(3);
 
         let entries = self.rows();
@@ -337,13 +339,19 @@ impl Launcher {
             let marker = if selected { ">" } else { " " };
             match entry {
                 Row::New => {
-                    let left = format!(" {} create a new folder", marker);
+                    let left = format!(" {} Create a new folder", marker);
                     let right = format!("in {} ", fit_text(&self.home_for_new.display().to_string(), columns / 2));
                     let line = two_parts(&left, &right, columns);
                     frame.set(row, &decorate(&line, selected, false));
                 }
                 Row::Folder { path, note } => {
-                    let left = format!(" {} {}", marker, fit_text(path, columns.saturating_sub(28)));
+                    // The list is read, so the path is shown the way a person reads it rather than the way
+                    // `canonicalize` answered; the entry itself keeps the exact path.
+                    let left = format!(
+                        " {} {}",
+                        marker,
+                        fit_text(&crate::paths::shown_text(path), columns.saturating_sub(28))
+                    );
                     let right = format!("{} ", note);
                     let line = two_parts(&left, &right, columns);
                     let missing = !Path::new(path).is_dir();
@@ -357,7 +365,7 @@ impl Launcher {
             if row < rows.saturating_sub(2) {
                 frame.set(
                     row,
-                    &format!("{}no folder has been opened on this machine yet.{}", DIM, RESET),
+                    &format!("{}No folder has been opened on this machine yet.{}", DIM, RESET),
                 );
             }
         }
@@ -366,18 +374,18 @@ impl Launcher {
     fn draw_name(&self, frame: &mut Frame, size: Size, text: &str, taken: bool) {
         let columns = size.columns as usize;
         let rows = size.rows as usize;
-        frame.set(2, &format!("{}make a folder to open to an agent{}", DIM, RESET));
+        frame.set(2, &format!("{}Make a folder to open to an agent{}", DIM, RESET));
         frame.rule(3);
-        frame.set(5, &format!("name{}", if taken { " (that one is already there)" } else { "" }));
+        frame.set(5, &format!("Name{}", if taken { " (that one is already there)" } else { "" }));
         let room = columns.saturating_sub(4);
         frame.set(6, &format!("{}{}{}", ACCENT, cells::pad(&format!("{}_", text), room), RESET));
-        frame.set(8, &format!("{}it will be made in{}", DIM, RESET));
+        frame.set(8, &format!("{}It will be made in{}", DIM, RESET));
         frame.set(9, &format!("{}{}{}", ACCENT, fit_text(&self.home_for_new.display().to_string(), room), RESET));
         if rows > 12 {
             let explanation = if taken {
-                "enter opens the folder that is already there. escape goes back, and nothing is created."
+                "Enter opens the folder that is already there. Escape goes back, and nothing is created."
             } else {
-                "enter makes the folder and opens it. escape goes back, and nothing is created."
+                "Enter makes the folder and opens it. Escape goes back, and nothing is created."
             };
             frame.set(11, &format!("{}{}{}", DIM, fit_text(explanation, columns), RESET));
         }
@@ -423,14 +431,14 @@ impl Panel for Launcher {
 
         frame.rule(rows - 2);
         let footer = if !self.hint.is_empty() {
-            format!("{}", self.hint)
+            self.hint.text().to_string()
         } else {
             match self.mode {
                 Mode::Choose if !self.helper.is_there() => {
-                    "up down choose   enter open   n new folder   h fetch the tunnel helper   q quit".to_string()
+                    "Up Down choose   Enter open   N new folder   H fetch the tunnel helper   Q quit".to_string()
                 }
-                Mode::Choose => "up down choose   enter open   n new folder   x take off the list   q quit".to_string(),
-                Mode::Name(_) | Mode::Taken(_) => "type a name   enter go on   escape back".to_string(),
+                Mode::Choose => "Up Down choose   Enter open   N new folder   X take off the list   Q quit".to_string(),
+                Mode::Name(_) | Mode::Taken(_) => "Type a name   Enter go on   Escape back".to_string(),
             }
         };
         frame.set(rows - 1, &format!("{}{}{}", DIM, fit_text(&footer, columns), RESET));
@@ -441,14 +449,17 @@ impl Panel for Launcher {
         Launcher::key(self, key);
         // A typed name clears the last hint, because the hint was about the thing before it.
         if let Mode::Name(_) = self.mode {
-            if self.hint.starts_with("that folder") || self.hint.starts_with("type a name") || self.hint.starts_with("a name, not") {
-                self.hint = String::new();
+            let said = self.hint.text();
+            if said.starts_with("that folder") || said.starts_with("type a name") || said.starts_with("a name, not") {
+                self.hint.clear();
             }
         }
     }
 
     fn tick(&mut self) {
         self.poll_helper();
+        // The hint says what just happened and then gets out of the way, so the keys are back where a person looks.
+        self.hint.age();
     }
 
     fn done(&self) -> bool {
@@ -586,7 +597,7 @@ mod tests {
         // And the screen says so rather than showing a blank space.
         let frame = launcher.frame(Size::new(90, 20), 0);
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("no folder has been opened"), "{}", all);
+        assert!(all.contains("No folder has been opened"), "{}", all);
     }
 
     #[test]
@@ -629,7 +640,7 @@ mod tests {
         let mut launcher = launcher_with(&app);
         launcher.key(Key::Enter);
         assert_eq!(launcher.choice(), None, "it opened something that is not there");
-        assert!(launcher.hint.contains("not there any more"), "{}", launcher.hint);
+        assert!(launcher.hint.text().contains("not there any more"), "{}", launcher.hint.text());
     }
 
     #[test]
@@ -668,7 +679,7 @@ mod tests {
         }
         launcher.key(Key::Enter);
         assert_eq!(launcher.choice(), None, "it wrote outside the folder it named");
-        assert!(launcher.hint.contains("a name, not a path"), "{}", launcher.hint);
+        assert!(launcher.hint.text().contains("a name, not a path"), "{}", launcher.hint.text());
         assert!(!app.join("made/..").join("windows").exists());
     }
 
@@ -719,7 +730,7 @@ mod tests {
         launcher.key(Key::Character('x'));
         assert!(read_history(&app).opened.is_empty(), "the list still has it");
         assert!(folder.is_dir(), "the folder itself was deleted");
-        assert!(launcher.hint.contains("untouched"), "{}", launcher.hint);
+        assert!(launcher.hint.text().contains("untouched"), "{}", launcher.hint.text());
     }
 
     #[test]
@@ -745,8 +756,8 @@ mod tests {
         launcher.fetch_helper();
         // Nothing was started: a fetch would have set this, and a test must never reach the network.
         assert!(launcher.fetching.is_none());
-        assert!(launcher.hint.contains("already here"), "{}", launcher.hint);
-        assert!(launcher.hint.contains("path"), "{}", launcher.hint);
+        assert!(launcher.hint.text().contains("already here"), "{}", launcher.hint.text());
+        assert!(launcher.hint.text().contains("path"), "{}", launcher.hint.text());
     }
 
     #[test]
