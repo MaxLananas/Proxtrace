@@ -744,31 +744,41 @@ fn registering_for_the_installed_apps_list_says_when_there_is_no_such_list() {
     }
 }
 
-/// Started with no arguments — which is what a double-click is — the program has to say what it is and what to do,
-/// and it must not hang when nobody is there to read it.
+/// Started with no arguments and no terminal — a script, a pipe, a scheduled task — the program says what it is and
+/// what to do, and does not sit waiting for a screen it cannot draw.
 #[test]
-fn with_no_arguments_it_says_what_it_needs_and_does_not_wait_for_nobody() {
+fn with_no_arguments_and_no_terminal_it_says_what_it_needs_and_leaves() {
     let app = scratch("noargs");
     let outcome = run(&app, &[]);
     assert_eq!(outcome.code, 0, "{}", outcome.everything());
-    assert!(outcome.said("this is a command"), "{}", outcome.everything());
-    assert!(outcome.said("--workspace C:\\path\\to\\a\\folder"), "{}", outcome.everything());
+    assert!(outcome.said("proxtrace --workspace DIR"), "{}", outcome.everything());
+    assert!(outcome.said("with a terminal it shows a window"), "{}", outcome.everything());
     // The usage is still all there, because that is the answer to "what can this do".
     assert!(outcome.said("proxtrace uninstall"), "{}", outcome.everything());
-    assert!(!outcome.said("press enter"), "it waited with nobody watching:\n{}", outcome.everything());
 }
 
-/// And with a terminal attached it waits, so a double-click leaves something on screen instead of a flash.
+/// And with a terminal attached, which is what a double-click is, there is a window: the folders this machine has
+/// opened, and a line for making a new one. `q` leaves it.
 #[test]
 #[cfg(unix)]
-fn with_no_arguments_and_a_terminal_it_waits_before_the_window_closes() {
+fn with_no_arguments_and_a_terminal_the_window_offers_the_folders_it_knows() {
     // `script` is what gives a child a terminal here. Where it is not installed, the test says so and stops rather
     // than failing for a reason that has nothing to do with the program.
     if Command::new("script").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
         eprintln!("skipped: there is no script(1) on this machine to make a terminal with");
         return;
     }
-    let app = scratch("noargstty");
+    let app = scratch("launcher");
+    // A folder this machine has opened before, so the list has something in it.
+    let workspace = app.join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let history = serde_json::json!({
+        "schema": 1,
+        "last": workspace.display().to_string(),
+        "opened": [{"path": workspace.display().to_string(), "times": 3, "at_ms": 20u64}],
+    });
+    std::fs::write(app.join("opened.json"), history.to_string()).unwrap();
+
     let output = Command::new("script")
         .arg("-qec")
         .arg(env!("CARGO_BIN_EXE_proxtrace"))
@@ -779,14 +789,15 @@ fn with_no_arguments_and_a_terminal_it_waits_before_the_window_closes() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .and_then(|mut child| {
-            // The enter key, so the wait ends and the test does not sit there.
-            child.stdin.take().unwrap().write_all(b"\n").unwrap();
+            // One key, so the window closes rather than the test sitting there.
+            child.stdin.take().unwrap().write_all(b"q").unwrap();
             child.wait_with_output()
         })
         .expect("the app did not start");
     let said = String::from_utf8_lossy(&output.stdout).to_string();
-    assert!(said.contains("press enter to close this window"), "the window would have flashed:\n{}", said);
-    assert!(said.contains("this is a command"), "{}", said);
-    // It waited for the key and then left, rather than waiting for the window to be closed by hand.
-    assert!(output.status.success(), "{}", said);
+    assert!(said.contains("which folder should the agent work in?"), "{:?}", said);
+    assert!(said.contains("create a new folder"), "{:?}", said);
+    assert!(said.contains("ws"), "the folder it had opened before was not on the list: {:?}", said);
+    assert!(said.contains("opened 3 times"), "the list said nothing about it: {:?}", said);
+    assert!(output.status.success(), "{:?}", said);
 }

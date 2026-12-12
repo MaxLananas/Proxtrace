@@ -9,6 +9,7 @@
 //! interrupt the process, because an interrupt skips the guard and leaves a person with a broken terminal and no
 //! cursor.
 
+use crate::frame::Frame;
 use crate::layout::Size;
 use crate::render::render;
 use crate::view::View;
@@ -31,6 +32,18 @@ pub enum Key {
     Backspace,
     /// Ctrl-C. Handled as a key so the terminal can be put back before the process ends.
     Interrupt,
+}
+
+/// Anything that can be drawn in this window and driven by these keys.
+///
+/// The session is one of these, and so is the screen a person sees before there is a session at all. The loop below
+/// knows nothing about either: it asks for a frame, writes it, waits for a key, and stops when told to. That is why
+/// the terminal guard, the raw mode and the frame-per-tick discipline are written once.
+pub trait Panel {
+    fn frame(&self, size: Size, tick: u64) -> Frame;
+    fn key(&mut self, key: Key);
+    fn tick(&mut self);
+    fn done(&self) -> bool;
 }
 
 /// What the app in front of the screen has to provide.
@@ -143,6 +156,12 @@ impl Drop for Restored {
 
 /// Draw, wait, repeat, until the screen says it is done.
 pub fn run(screen: &mut dyn Screen, tick: Duration) -> Result<(), ToolError> {
+    let mut panel = SessionPanel { screen };
+    run_panel(&mut panel, tick)
+}
+
+/// The same loop, for anything that can draw itself.
+pub fn run_panel(panel: &mut dyn Panel, tick: Duration) -> Result<(), ToolError> {
     let guard = Restored::enter()?;
     let keys = term::keys();
     let mut ticks: u64 = 0;
@@ -155,7 +174,7 @@ pub fn run(screen: &mut dyn Screen, tick: Duration) -> Result<(), ToolError> {
         };
         last_size = size;
 
-        let frame = render(&screen.view(), size, ticks);
+        let frame = panel.frame(size, ticks);
         let mut out = std::io::stdout();
         // Cursor home, draw, clear to the end of the screen. No scrolling, so a frame that is one row too tall
         // cannot scroll the top line away.
@@ -165,7 +184,7 @@ pub fn run(screen: &mut dyn Screen, tick: Duration) -> Result<(), ToolError> {
         match keys.recv_timeout(tick) {
             Ok(bytes) => {
                 for key in parse(&bytes) {
-                    screen.key(key);
+                    panel.key(key);
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -173,11 +192,34 @@ pub fn run(screen: &mut dyn Screen, tick: Duration) -> Result<(), ToolError> {
         }
 
         ticks = ticks.wrapping_add(1);
-        screen.tick();
-        if screen.done() {
+        panel.tick();
+        if panel.done() {
             drop(guard);
             return Ok(());
         }
+    }
+}
+
+/// A session, seen as a panel: the view it hands over is rendered, and the rest goes straight through.
+struct SessionPanel<'a> {
+    screen: &'a mut dyn Screen,
+}
+
+impl Panel for SessionPanel<'_> {
+    fn frame(&self, size: Size, tick: u64) -> Frame {
+        render(&self.screen.view(), size, tick)
+    }
+
+    fn key(&mut self, key: Key) {
+        self.screen.key(key);
+    }
+
+    fn tick(&mut self) {
+        self.screen.tick();
+    }
+
+    fn done(&self) -> bool {
+        self.screen.done()
     }
 }
 

@@ -1996,3 +1996,59 @@ program.
 
 ### Counting
 338 tests, one of them opt-in. No warnings.
+
+## Part 30. 1.2.0: the way in is the window, not the command line
+
+12 December 2026. The owner's objection was short and correct: this is a TUI program, users hate typing, so why is a
+person who is not a developer being asked to type a path. Keeping the commands, but making the program something you
+open.
+
+### D-103. Double-clicking gives a list of folders, not a help screen
+The first answer to the flash was to hold the usage on screen until the enter key. The owner asked for something
+better and it is: the program now opens a window. `create a new folder` first, then every folder this machine has
+opened, newest first, with the one that was open last already under the cursor. Enter opens it, `n` makes a new one
+from a typed name, `x` takes a folder off the list, `q` quits.
+
+Three things make that the main road rather than a nicety:
+
+- **It comes back.** When a session ends the list is drawn again, so changing folder is a keypress and not a restart.
+- **A folder on the command line joins the list**, so `proxtrace --workspace C:\x` typed once makes `C:\x` appear in
+  the window next time. One file, one list, two roads that cannot disagree.
+- **The window ends in the same call the command line makes** — `open_command(&["--workspace", folder])`. It is not a
+  second way to open a session; it is the part that knows which folder you meant.
+
+The screen crate grew a `Panel` trait for this: a trait that can draw a `Frame` and take a `Key`. The session loop is
+now an adapter over `run_panel`, so the terminal guard, the raw mode, the alternate screen and the one-frame-per-tick
+discipline exist once and are shared by both screens. No behaviour changed for a session; the refactor is 60 lines and
+the existing screen tests passed without an edit.
+
+### D-104. A name box may never write outside the folder it shows
+`create a new folder` takes a name, and the folder is made inside `Documents/Proxtrace` — the destination is printed
+above the box, so what is about to happen is on screen before it happens. A name containing `/`, `\\`, `.` or `..` is
+refused with a sentence rather than sanitised, because a box labelled "name" that quietly turns `..\windows` into
+somewhere else is a box that lies. A name that already exists asks instead of merging into it: enter then opens the
+folder that is there, escape goes back.
+
+A folder that is gone from the disk stays on the list, drawn in the warning colour, and pressing enter on it opens
+nothing and says why. Deleting it from the list is a separate key. A folder on a drive that is not plugged in has not
+been deleted, and a list nobody can trust is worse than a list with a stale entry in it.
+
+`x` takes a folder off the list and touches nothing else — the folder itself is not deleted, moved or read. The test
+asserts the directory still exists after the key.
+
+### D-105. With no terminal there is no window, and no waiting
+`stdin.is_terminal()` decides. A double-click, a shell and a terminal emulator have a terminal; a pipe, a scheduled
+task and a CI job do not. The second kind gets the shortest command, the usage and an exit — the 1.1.1 "press enter"
+wait is gone, because the window replaced it and there is nothing left for it to hold open.
+
+`opened.json` is the app's own small file: a list of paths, how many times each was opened and when it was last
+opened. It is read leniently — a hand-edited or truncated file starts an empty list rather than refusing to start, and
+duplicate entries collapse to the newest. It holds no secrets, so it is also the safest possible place for the one
+piece of state this screen needs.
+
+### Counting
+350 tests, one of them opt-in. No warnings. The new ones: twelve on the launcher (an empty list, the last folder
+selected, a folder that is gone, a choice, making a folder from a name, a path in the name refused, a name that is
+taken, escape and q, taking a folder off the list, a hand-edited list, opening a folder twice counting up rather than starting over, and every size from 64x14 to 200x60 drawn to
+the exact width), plus the run-as-a-program test that gives the program a real terminal with `script(1)` and asserts
+the list of folders appears.

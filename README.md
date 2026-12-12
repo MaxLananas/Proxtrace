@@ -10,9 +10,29 @@ You stay the gatekeeper. One session, one agent, one tunnel. An agent is admitte
 code to it, every request after that is signed and replay-protected, every write is journalled before it happens
 and can be taken back, and nothing is left running when you close the window.
 
-There are two ways in. `proxtrace --workspace DIR` draws the window: four tabs, the session on one of them, the
-pairing code on another. `proxtrace serve --workspace DIR` does the same work and prints one line per fact, for a
-machine with no terminal. `ui/tui-mockup.html` is the design the screen was drawn from.
+**Opening the program is the way in.** Double-click it and you get a window of folders: the ones this machine has
+opened before with the last one already selected, and a line at the top for making a new one. Enter opens the folder
+under the cursor, `n` makes a folder and opens it, `x` takes one off the list without touching it, `q` quits. When a
+session ends you come back to that list instead of back to a command prompt. Drag a folder onto the program and it
+opens that one; nothing else about it needs typing.
+
+The commands are still there for a terminal, a script or a colleague's machine. `proxtrace --workspace DIR` draws the
+same window with the folder named up front: four tabs, the session on one of them, the pairing code on another.
+`proxtrace serve --workspace DIR` does the same work and prints one line per fact, for a machine with no terminal.
+`ui/tui-mockup.html` is the design the screen was drawn from.
+
+```
+$ proxtrace
+ proxtrace 1.2.0                                                                    no session
+ ───────────────────────────────────────────────────────────────────────────────────────────
+ which folder should the agent work in?
+ ───────────────────────────────────────────────────────────────────────────────────────────
+    create a new folder                                    in C:\Users\you\Documents\Proxtrace
+  > C:\Users\you\taxes                                                    opened 4 times
+    C:\Users\you\src                                                         opened once
+ ───────────────────────────────────────────────────────────────────────────────────────────
+ up down choose   enter open   n new folder   x take off the list   q quit
+```
 
 ```
 $ proxtrace --workspace C:\Users\you\src
@@ -80,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.1.1. All six phases are built, 338 tests pass with no warnings and one more is opt-in, and the app runs.
+1.2.0. All six phases are built, 350 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -90,6 +110,11 @@ each act, flushed, and still verifies when the privacy setting has taken the sec
 file per folder, editable from the screen or from `proxtrace policy`, exportable and importable whole. A tool is
 a separate program under a deadline, a job object and an approval list: nothing starts until you approve that
 exact file by its hash. Installs and updates are on their own chain.
+
+**Opened by clicking.** With no arguments and a terminal the program shows the folders it knows and one line for
+making a new one, and comes back to that list when a session ends. A folder named on the command line joins the same
+list, so the window and the flags never disagree about which folders exist. Without a terminal it prints the shortest
+command and exits.
 
 **Does not exist yet, on purpose.** A release key, so an update that arrives with a signed manifest is refused
 (`notes/DECISION-RECORD.md`, D-89, D-93 and D-99); the plain road below checks a published hash instead and says

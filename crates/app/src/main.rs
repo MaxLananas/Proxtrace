@@ -22,6 +22,7 @@ mod feed;
 mod handoff;
 mod install;
 mod live;
+mod launch;
 mod paths;
 mod release;
 mod removal;
@@ -53,8 +54,15 @@ use toolbox::ToolBox;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
+proxtrace
+    With no arguments and a terminal, show the folders this machine has opened, newest first, and one
+    line for making a new one. enter opens the one under the cursor, n makes a folder, x takes one off
+    the list without touching it, q quits. this is the way in for somebody who did not want to type.
+
 proxtrace --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
-    Open one folder to one agent, and show the one window.
+proxtrace DIR
+    Open one folder to one agent, and show the one window. A folder on its own is the same thing, which
+    is what dragging a folder onto the program gives.
 
 proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     The same session, printed as lines instead of drawn. For a machine with no terminal.
@@ -174,18 +182,29 @@ fn main() {
         // No arguments at all is what a double-click looks like. A console program that exits closes its window, so
         // the usage would be gone before it could be read: this is the difference between a flash and an answer.
         None => {
-            println!("proxtrace {}", VERSION);
-            println!();
-            println!("this is a command, not a window that opens by clicking it. it has to be told which folder to");
-            println!("open to an agent, and with no arguments there is nothing to show.");
-            println!();
-            println!("    proxtrace.exe --workspace C:\\path\\to\\a\\folder");
-            println!();
-            println!("everything else it can do is below.");
-            println!();
-            println!("{}", USAGE);
-            wait_before_closing();
-            0
+            // With a terminal there is a window to show, and the window is the way in: pick a folder, or make one.
+            // With no terminal there is nowhere to draw, so the answer is the shortest command that opens a folder
+            // and then the usage, and nothing is held open.
+            use std::io::IsTerminal;
+            if std::io::stdin().is_terminal() {
+                launcher()
+            } else {
+                println!("proxtrace {}", VERSION);
+                println!();
+                println!("this program has to be told which folder to open to an agent. the shortest run is:");
+                println!();
+                println!("    proxtrace --workspace DIR");
+                println!();
+                println!("with a terminal it shows a window instead, and you pick the folder there.");
+                println!();
+                println!("{}", USAGE);
+                0
+            }
+        }
+        // A folder on the command line is a folder to open. Dragging one onto the program produces exactly this,
+        // which makes the icon do the obvious thing without a second entry point.
+        Some(folder) if Path::new(folder).is_dir() => {
+            finish(open_command(&["--workspace".to_string(), folder.to_string()]))
         }
         Some(other) => {
             eprintln!("proxtrace does not know the command {}", other);
@@ -196,18 +215,39 @@ fn main() {
     std::process::exit(code);
 }
 
-/// Hold the window open when there is somebody to read it. Called only when the program was started with no
-/// arguments, which nothing does except a person: a script that runs this program gives it something to do, or gets
-/// its answer and leaves.
-fn wait_before_closing() {
-    use std::io::{IsTerminal, Write};
-    if !std::io::stdin().is_terminal() {
-        return;
+/// The window before the session: the folders this machine has opened, and one line for making a new one.
+///
+/// It comes back after a session ends rather than closing the program, because closing the window to change folder
+/// would mean starting the exe again, which is the typing this screen exists to avoid.
+fn launcher() -> i32 {
+    let dir = match paths::app_dir() {
+        Ok(dir) => dir,
+        Err(reason) => {
+            eprintln!("{}", reason);
+            return 1;
+        }
+    };
+    loop {
+        let mut picking = launch::Launcher::new(&dir);
+        if let Err(error) = proxtrace_screen::run_panel(&mut picking, live::tick_period()) {
+            eprintln!("{}: {}", error.code, error.message);
+            return 1;
+        }
+        match picking.choice() {
+            Some(launch::Choice::Open(folder)) => {
+                let args = vec!["--workspace".to_string(), folder.display().to_string()];
+                // A folder that fails to open is a sentence and another turn of the list, not the end of the program.
+                if let Err(reason) = open_command(&args) {
+                    eprintln!("{}", reason);
+                    println!();
+                    println!("press enter to go back to the list of folders.");
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                }
+            }
+            _ => return 0,
+        }
     }
-    print!("press enter to close this window. ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
 }
 
 fn finish(outcome: Result<(), String>) -> i32 {
@@ -546,6 +586,12 @@ fn open_command(args: &[String]) -> Result<(), String> {
     built.live.stop();
     match outcome {
         Ok(()) => {
+            // A folder joins the list when it has actually been shown, not when it was asked for: a folder that
+            // failed to open is not one to put in front of somebody next time. Every session feeds the same list, so
+            // a folder opened by typing it also turns up in the window.
+            if let Ok(dir) = paths::app_dir() {
+                let _ = launch::remember(&dir, Path::new(&built.live.workspace), now_ms());
+            }
             println!("session closed. the tunnel is stopped and the agent is alone.");
             Ok(())
         }

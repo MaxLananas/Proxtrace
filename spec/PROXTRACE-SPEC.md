@@ -1000,7 +1000,31 @@ without memorizing keymaps.
   high-contrast theme, 120-col and 80-col layouts both first-class, screen-reader-friendly `--plain`
   line-oriented mode that mirrors the log for piping to a terminal reader.
 
-### 11.3 Visual language
+### 11.3 The window before the session (added in 1.2.0)
+
+The program is opened, not invoked. With no arguments and a terminal attached, the first frame is a list of folders:
+`create a new folder` at the top, then every folder this machine has opened, newest first, with the one opened last
+already selected. `enter` opens the folder under the cursor, `n` types a name for a new one, `x` takes a folder off
+the list *without touching the folder*, `q` quits. When a session ends the list comes back rather than the program
+exiting, because a person changing folder should not have to start the program again.
+
+Four rules hold this together:
+
+1. **One list, one road.** Every session records its folder in `opened.json` in the app folder, whether it was chosen
+   in the window or named with `--workspace`. The window and the flags cannot disagree about which folders exist.
+2. **Nothing is guessed.** The window opens only a folder that was picked, creates only a folder whose name was typed,
+   and refuses a name containing a path separator, so a box labelled "name" can never write outside the folder it
+   shows. A folder that is gone stays on the list, marked, and is not opened: a folder on an unplugged drive has not
+   been deleted.
+3. **Same call underneath.** A choice in the window ends in `open_command(--workspace FOLDER)`, the identical path the
+   command line takes. The window knows which folder you meant; it does not know a second way to open one.
+4. **No terminal, no window.** With stdin not a terminal, the program prints the shortest command and the usage and
+   exits. Nothing waits for a screen it cannot draw.
+
+A folder dragged onto the program arrives as a bare argument and opens directly: `proxtrace DIR` is `proxtrace
+--workspace DIR`.
+
+### 11.4 Visual language
 
 Dark, high-contrast, 6 colors max (ok/dim/warn/danger/info/accent), monospace-safe box drawing with an
 ASCII fallback, no blinking, no animation except a 1 Hz session clock and the approval countdown. Sparklines

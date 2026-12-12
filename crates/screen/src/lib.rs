@@ -28,6 +28,7 @@ pub mod marquee;
 pub mod render;
 pub mod view;
 
-pub use drive::{run, Key, Screen};
+pub use drive::{run, run_panel, Key, Panel, Screen};
+pub use frame::Frame;
 pub use layout::{can_draw, Size, MIN_COLUMNS, MIN_ROWS};
 pub use view::{FeedLine, JournalRow, PolicyRow, RowState, SettingRow, Tab, View};
