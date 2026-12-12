@@ -1517,6 +1517,10 @@ only thing that has ever compiled those branches.
 - The tunnel tests remain advisory, as the owner set out: the real tester is the owner on Windows.
 
 ### Open
+
+*All four of the items below are closed in Part 24. This list is left as it was written, because a record that edits
+its own past is a record of the last edit rather than of the work.*
+
 - **O-11.** `spec/PROXTRACE-SPEC.md` still describes screens, approvals and a PowerShell tool, none of which were
   built and two of which were rejected. The README now says what exists. The spec has not been brought into line,
   and until it is, the spec is a record of intent rather than a description of the product.
