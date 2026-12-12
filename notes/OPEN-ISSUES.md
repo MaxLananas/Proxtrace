@@ -1,7 +1,8 @@
 # Open issues
 
-Not fixed, not investigated, recorded so it is not lost. Nothing here is committed until the issue is either fixed or
-judged to be by design, so this file is untracked on purpose.
+Not fixed, not investigated, recorded so it is not lost. Committed as of 1.8.4, because an open question that only
+exists on one laptop is a question that gets asked twice. Nothing here is built until it is either done or judged to be
+by design, and each entry says which questions have to be answered before a line of code.
 
 ## O-1. One workspace bleeding into another — **fixed in 1.8.4**
 
@@ -277,9 +278,9 @@ liner."* No code until the question at the end is answered.
 
 ```
 hand this to the agent, all of it:
-  Address https://presently-urge-temporary-purchased.trycloudflare.com
-  Code    187Y0E8SCZMK
-  Session ses_SVND3Z44CM6H6HYB80GBKG7QZB
+  Address https://<the tunnel's name>.trycloudflare.com
+  Code    000000000000
+  Session ses_00000000000000000000000000
 ```
 
 Today that block is drawn and nothing else happens: the person retypes or hand-selects the address, reads the code
@@ -342,7 +343,7 @@ and "Deny" in one column is a word with nothing beside it saying what was just t
 Everything below fits in 100×30 at the Standard breakpoint, and the tab already owns that space.
 
 ```
- Policy                                                              DESKTOP-459O02F · Documents\Proxtrace\test
+ Policy                                                              this machine · Documents\Proxtrace\test
 
  This agent may read and write here, and nothing else.
  Nothing is deleted, nothing runs, nothing of yours is lent out.
