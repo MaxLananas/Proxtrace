@@ -14,6 +14,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod limits;
+pub mod term;
 pub mod tree;
 pub mod verbatim;
 

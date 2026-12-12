@@ -72,6 +72,19 @@ fn pinned(version: &str, bytes: &[u8], seed: [u8; 32]) -> serde_json::Value {
     })
 }
 
+/// One version above the one this test binary was built from, so the update tests do not have to be edited every
+/// time the app's own version changes.
+fn newer_than_this_build() -> String {
+    let current = env!("CARGO_PKG_VERSION");
+    let mut parts: Vec<u64> = current.split('.').map(|part| part.parse().unwrap_or(0)).collect();
+    while parts.len() < 3 {
+        parts.push(0);
+    }
+    let last = parts.len() - 1;
+    parts[last] += 1;
+    parts.iter().map(|part| part.to_string()).collect::<Vec<_>>().join(".")
+}
+
 fn write_pin(dir: &Path, name: &str, value: &serde_json::Value) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, value.to_string()).unwrap();
@@ -109,6 +122,30 @@ fn a_file_that_matches_its_pin_is_installed() {
     assert!(again.said("blake3: "), "{}", again.everything());
     let installed = app.join("helper").join(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" });
     assert_eq!(std::fs::read(&installed).unwrap(), helper);
+
+    // The install is in the app's own record, twice: what it was about to do, and what it did. That record is a
+    // chain in the same shape as a session's, so it can be checked the same way.
+    let ledger = std::fs::read_to_string(app.join("audit/installs.jsonl")).unwrap();
+    let lines: Vec<String> = ledger.lines().map(|line| line.to_string()).collect();
+    assert_eq!(lines.len(), 2, "{}", ledger);
+    assert!(ledger.contains("helper.install.asked"), "{}", ledger);
+    assert!(ledger.contains("helper.install.done"), "{}", ledger);
+    assert!(proxtrace_core::audit::verify(&lines).is_ok(), "the record of the install does not verify:\n{}", ledger);
+}
+
+#[test]
+fn an_install_that_is_refused_leaves_no_record_saying_it_happened() {
+    let app = scratch("norecord");
+    let pin = write_pin(&app, "tunnel.json", &pinned("2026.12.0", b"the file we meant", DEV_SEED));
+    let source = app.join("downloaded-helper");
+    std::fs::write(&source, b"a file we did not mean").unwrap();
+    let outcome =
+        run(&app, &["helper", "add", "--from", source.to_str().unwrap(), "--pin", pin.to_str().unwrap()]);
+    assert_eq!(outcome.code, 1, "{}", outcome.everything());
+    // What was about to happen is recorded, and nothing says it happened.
+    let ledger = std::fs::read_to_string(app.join("audit/installs.jsonl")).unwrap_or_default();
+    assert!(ledger.contains("helper.install.asked"), "{}", ledger);
+    assert!(!ledger.contains("helper.install.done"), "{}", ledger);
 }
 
 #[test]
@@ -196,7 +233,7 @@ fn the_same_version_is_not_an_update() {
 fn a_newer_update_is_checked_and_not_applied_when_asked_only_to_check() {
     let app = scratch("newer");
     let payload = b"a newer program, honest";
-    let mut manifest = pinned("0.0.2", payload, DEV_SEED);
+    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     manifest["notes"] = serde_json::json!("starts faster");
     let path = write_pin(&app, "update.json", &manifest);
@@ -204,7 +241,7 @@ fn a_newer_update_is_checked_and_not_applied_when_asked_only_to_check() {
 
     let outcome = run(&app, &["update", "--from", path.to_str().unwrap(), "--check"]);
     assert_eq!(outcome.code, 0, "{}", outcome.everything());
-    assert!(outcome.said("0.0.2 is newer"), "{}", outcome.everything());
+    assert!(outcome.said("is newer"), "{}", outcome.everything());
     assert!(outcome.said("checked only"), "{}", outcome.everything());
     assert!(outcome.said("starts faster"), "{}", outcome.everything());
     // The check did not touch the program that ran it.
@@ -215,7 +252,7 @@ fn a_newer_update_is_checked_and_not_applied_when_asked_only_to_check() {
 fn a_payload_that_does_not_match_the_signed_update_is_refused() {
     let app = scratch("payload");
     let payload = b"the file the manifest describes";
-    let mut manifest = pinned("0.0.2", payload, DEV_SEED);
+    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     let path = write_pin(&app, "update.json", &manifest);
     // Same name, different bytes: the case a mirror with a bug, or worse, would produce.
@@ -230,7 +267,7 @@ fn a_payload_that_does_not_match_the_signed_update_is_refused() {
 fn an_update_that_answers_no_ends_there() {
     let app = scratch("saysno");
     let payload = b"a newer program";
-    let mut manifest = pinned("0.0.2", payload, DEV_SEED);
+    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     let path = write_pin(&app, "update.json", &manifest);
     std::fs::write(app.join("next.bin"), payload).unwrap();
@@ -248,7 +285,7 @@ fn an_update_that_answers_no_ends_there() {
 fn an_update_can_be_read_over_http() {
     let app = scratch("http");
     let payload = b"the program behind an http address";
-    let mut manifest = pinned("0.0.2", payload, DEV_SEED);
+    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
 
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -259,7 +296,7 @@ fn an_update_can_be_read_over_http() {
 
     let outcome = run(&app, &["update", "--from", &format!("{}/update.json", base), "--check"]);
     assert_eq!(outcome.code, 0, "{}", outcome.everything());
-    assert!(outcome.said("0.0.2 is newer"), "{}", outcome.everything());
+    assert!(outcome.said("is newer"), "{}", outcome.everything());
     assert!(outcome.said("matching the signed update"), "{}", outcome.everything());
 }
 

@@ -1,0 +1,12 @@
+[package]
+name = "proxtrace-screen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The one window: layout in cells, four breakpoints, and nothing that wraps."
+publish = false
+
+[dependencies]
+proxtrace-core = { path = "../core" }
+proxtrace-platform = { path = "../platform" }

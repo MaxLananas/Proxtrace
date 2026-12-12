@@ -310,6 +310,22 @@ mod loop_through_the_app {
         let root = std::fs::canonicalize(&workspace).unwrap();
         let Some(tool) = super::px_find() else { return };
 
+        // A tool is approved by a person, once, before it exists as far as an agent is concerned. This is the
+        // boundary the app puts between a path someone typed and a program that runs with their rights.
+        let approved = Command::new(env!("CARGO_BIN_EXE_proxtrace"))
+            .env("PROXTRACE_APP_DIR", &app)
+            .arg("tool")
+            .arg(&tool)
+            .arg("--trust")
+            .output()
+            .expect("the approval did not run");
+        assert!(
+            approved.status.success(),
+            "the tool could not be approved: {}{}",
+            String::from_utf8_lossy(&approved.stdout),
+            String::from_utf8_lossy(&approved.stderr)
+        );
+
         let mut running = Running::start(&app, &root, &tool);
         let address = running.expect("listening:");
         let session = running.expect("session:");

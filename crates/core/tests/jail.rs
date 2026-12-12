@@ -141,3 +141,44 @@ fn the_audit_chain_catches_an_edited_line() {
     dropped.remove(1);
     assert!(verify(&dropped).is_err());
 }
+
+/// The ignore patterns are policy, edited by a human, and they are refused with their own code so a person reading
+/// a log can tell "kept out on purpose" from "tried to leave".
+#[test]
+fn an_ignored_path_is_refused_with_the_ignored_code() {
+    let j = jail().with_ignores(vec![".git".to_string(), "secrets/*.txt".to_string(), "node_modules/".to_string()]);
+    for path in [".git/config", "secrets/api.txt", "node_modules/left-pad/index.js", "sub/node_modules/x.js"] {
+        let refusal = j.admit(path).unwrap_err();
+        assert_eq!(refusal.code(), "px1.jail.ignored", "{} gave {}", path, refusal.code());
+    }
+    // Everything else still opens.
+    for path in ["src/main.rs", ".gitignore", "secrets/notes.md", "node_modules.md"] {
+        assert!(j.admit(path).is_ok(), "{} should have been admitted", path);
+    }
+}
+
+#[test]
+fn a_pattern_with_a_star_matches_only_inside_one_segment() {
+    let mut j = jail();
+    j.set_ignores(vec!["src/*.key".to_string()]);
+    assert!(j.admit("src/private.key").is_err());
+    // A star does not cross a separator, so a deeper file is a different file.
+    assert!(j.admit("src/deeper/private.key").is_ok());
+}
+
+#[test]
+fn a_pattern_written_with_double_star_matches_at_any_depth() {
+    let mut j = jail();
+    j.set_ignores(vec!["**/*.pem".to_string()]);
+    for path in ["a.pem", "certs/a.pem", "certs/deep/nested/a.pem"] {
+        assert_eq!(j.admit(path).unwrap_err().code(), "px1.jail.ignored", "{}", path);
+    }
+    assert!(j.admit("certs/readme.md").is_ok());
+}
+
+#[test]
+fn an_empty_pattern_is_not_a_rule_that_refuses_everything() {
+    let mut j = jail();
+    j.set_ignores(vec!["".to_string(), "  ".to_string(), "/".to_string()]);
+    assert!(j.admit("anything.txt").is_ok());
+}

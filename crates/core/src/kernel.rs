@@ -219,6 +219,21 @@ impl Kernel {
         &self.policy
     }
 
+    /// Adopt a policy read from disk. Replacing a policy with a wider one is a human act, and it is recorded here
+    /// rather than in the caller so there is exactly one place that decides a policy may change mid session.
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
+    /// Adopt ignore patterns read from disk. The folder line is rebuilt, because it is the only thing that refuses.
+    pub fn set_ignores(&mut self, patterns: Vec<String>) {
+        self.jail.set_ignores(patterns);
+    }
+
+    pub fn ignores(&self) -> &[String] {
+        self.jail.ignores()
+    }
+
     pub fn tighten(&mut self, cap: Cap) {
         self.policy = self.policy.clone().denying(cap);
     }

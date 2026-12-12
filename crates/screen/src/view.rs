@@ -1,0 +1,167 @@
+//! What the screen is looking at, and nothing about how it is drawn.
+//!
+//! Everything here is already formatted by the app: times as text, sizes as text, states as the words the rest of
+//! the product uses. The reason is that a screen that formats is a screen that has opinions, and this one is
+//! supposed to have none: it arranges. It also means every rendering test can be written with literal data and no
+//! clock, which is the difference between a layout test and a flaky one.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Session,
+    Journal,
+    Policy,
+    Settings,
+}
+
+impl Tab {
+    pub fn all() -> [Tab; 4] {
+        [Tab::Session, Tab::Journal, Tab::Policy, Tab::Settings]
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            Tab::Session => "Session",
+            Tab::Journal => "Journal",
+            Tab::Policy => "Policy",
+            Tab::Settings => "Settings",
+        }
+    }
+
+    pub fn next(&self) -> Tab {
+        match self {
+            Tab::Session => Tab::Journal,
+            Tab::Journal => Tab::Policy,
+            Tab::Policy => Tab::Settings,
+            Tab::Settings => Tab::Session,
+        }
+    }
+
+    pub fn previous(&self) -> Tab {
+        match self {
+            Tab::Session => Tab::Settings,
+            Tab::Journal => Tab::Session,
+            Tab::Policy => Tab::Journal,
+            Tab::Settings => Tab::Policy,
+        }
+    }
+
+    pub fn index(&self) -> usize {
+        match self {
+            Tab::Session => 0,
+            Tab::Journal => 1,
+            Tab::Policy => 2,
+            Tab::Settings => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedLine {
+    pub at: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowState {
+    /// The write is still there and can be taken back.
+    Live,
+    /// It was taken back.
+    Undone,
+}
+
+impl RowState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RowState::Live => "can undo",
+            RowState::Undone => "undone",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalRow {
+    pub path: String,
+    pub state: RowState,
+    pub size: String,
+    pub age: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyRow {
+    pub cap: String,
+    pub decision: String,
+    /// Whether this decision is the restrictive one, so the screen can say which way it leans without a second
+    /// column of words.
+    pub restrictive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingRow {
+    pub name: String,
+    pub value: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub workspace: String,
+    pub state: String,
+    pub agent: Option<String>,
+    pub address: Option<String>,
+    pub tunnel: String,
+    pub code: Option<String>,
+    pub ops: String,
+    pub budget: String,
+    pub feed: Vec<FeedLine>,
+    pub journal: Vec<JournalRow>,
+    pub journal_room: String,
+    pub policy: Vec<PolicyRow>,
+    pub ignores: Vec<String>,
+    pub settings: Vec<SettingRow>,
+    pub tools: Vec<(String, String)>,
+    pub tab: Tab,
+    pub selected: usize,
+    /// One line of last word: what just happened, or what a key would do here.
+    pub hint: String,
+    /// False when motion is turned off, which stops the marquee dead.
+    pub motion: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            workspace: String::new(),
+            state: "unpaired".to_string(),
+            agent: None,
+            address: None,
+            tunnel: "none".to_string(),
+            code: None,
+            ops: "0".to_string(),
+            budget: String::new(),
+            feed: Vec::new(),
+            journal: Vec::new(),
+            journal_room: String::new(),
+            policy: Vec::new(),
+            ignores: Vec::new(),
+            settings: Vec::new(),
+            tools: Vec::new(),
+            tab: Tab::Session,
+            selected: 0,
+            hint: String::new(),
+            motion: true,
+        }
+    }
+}
+
+impl View {
+    /// How many rows the current tab has, so a caller can keep the selection inside it.
+    pub fn row_count(&self) -> usize {
+        match self.tab {
+            Tab::Session => self.feed.len(),
+            Tab::Journal => self.journal.len(),
+            Tab::Policy => self.policy.len(),
+            Tab::Settings => self.settings.len(),
+        }
+    }
+}

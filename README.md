@@ -10,8 +10,24 @@ You stay the gatekeeper. One session, one agent, one tunnel. An agent is admitte
 code to it, every request after that is signed and replay-protected, every write is journalled before it happens
 and can be taken back, and nothing is left running when you close the window.
 
-What is there now is a terminal program that prints one line per fact. The panel drawn in
-`ui/tui-mockup.html` is the design; the transcript is the product.
+There are two ways in. `proxtrace --workspace DIR` draws the window: four tabs, the session on one of them, the
+pairing code on another. `proxtrace serve --workspace DIR` does the same work and prints one line per fact, for a
+machine with no terminal. `ui/tui-mockup.html` is the design the screen was drawn from.
+
+```
+$ proxtrace --workspace C:\Users\you\src
+ proxtrace  C:\Users\you\src                    https://quiet-marble-otter…   waiting
+ ───────────────────────────────────────────────────────────────────────────────────────
+  Session   Journal   Policy   Settings
+ ───────────────────────────────────────────────────────────────────────────────────────
+  pairing: arena-agent is asking. the code is 7K4M2QXJ9RTV
+  read that code out. nothing is admitted until it comes back.
+
+  18:04  fs.write   src/main.rs 4021 bytes
+  18:04  fs.read    src/lib.rs
+ ───────────────────────────────────────────────────────────────────────────────────────
+ tab switch   up down move   u take back the last write   q quit
+```
 
 ```
 $ proxtrace serve --workspace C:\Users\you\src
@@ -64,20 +80,21 @@ before you run it on a machine that matters.
 
 ## Status
 
-Phases 0 through 4 of six are built, 230 tests pass with no warnings, and the app runs.
+1.0.0. All six phases are built, 304 tests pass with no warnings, and the app runs.
 
-**Works today.** A folder is opened and jailed. An agent pairs with a code you read out, and is refused until it
-does. Signed, replay-protected requests read, list and write inside the folder. A second write to the same file
-is one command away from being undone, by you or by the agent. The audit chain is written before each act and
-flushed. Tools are separate processes under a deadline and a job object. A tunnel helper can be installed only
-if its bytes match a pin signed by the key the build carries, and an update replaces the program only after the
-same check and one question.
+**Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
+pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
+write and delete inside the folder. Every write is journalled before it happens, and the last one is one key
+away from being undone, by you on the screen or by the agent over the wire. The audit chain is written before
+each act, flushed, and still verifies when the privacy setting has taken the secrets out of it. The policy is a
+file per folder, editable from the screen or from `proxtrace policy`, exportable and importable whole. A tool is
+a separate program under a deadline, a job object and an approval list: nothing starts until you approve that
+exact file by its hash. Installs and updates are on their own chain.
 
-**Does not exist yet.** Screens. The policy is still the read-only-plus-write first session and there is no way
-to edit it. The tunnel helper is verified but not yet installed from a signed release, because there is no
-release key: development builds carry a development key and say so. Updates are checked and applied but there is
-no address to check against. A tool runs with your full rights, and the install prompt that is supposed to be
-the whole boundary is not built.
+**Does not exist yet, on purpose.** A release key, so a release build installs nothing and updates nothing by
+itself and says so (`notes/DECISION-RECORD.md`, D-89). An update address. A sandbox: a tool you approve runs
+with your full rights, which is why approving one asks you to read it first. And Windows execution: the `.exe`
+is compiled by CI and has never been started, because the machine this was built on cannot run one.
 
 ## Building
 
@@ -91,7 +108,10 @@ cargo run -p proxtrace-app -- --help
 
 The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built on Windows by
 `.github/workflows/release.yml` and attached to the release with a hash beside them. That hash is proof the file
-did not change in transit and it is not a signature, because there is no release key yet.
+did not change in transit and it is not a signature, because there is no release key:
+
+> **1.0.0 will not install a tunnel helper or apply an update.** A release build carries no key for downloads, so it
+> refuses both with a reason rather than half-trusting a file. If you want a newer version, replace the binary.
 
 ## Name
 

@@ -1,62 +1,83 @@
 //! The app you run.
 //!
-//! Two commands. `serve` opens one folder and answers on a loopback port, and `forget` drops the agent that was
-//! admitted so the next one has to pair from the beginning.
+//! Two ways in and no third. `proxtrace --workspace DIR` opens the one window: the screen, with the session on it,
+//! the pairing code on it, and every key that changes anything on it. `proxtrace serve --workspace DIR` does the
+//! same work and prints lines instead, for a machine with no terminal, a CI job, or a person who would rather read a
+//! log than a panel.
 //!
 //! The loop, in the order it happens:
 //!
 //! 1. An agent asks to pair, naming a key and proving it holds the private half.
-//! 2. The app makes a twelve symbol code and prints it. The code never appears in an HTTP response, so the agent
-//!    cannot read it and the human has to hand it over.
+//! 2. The app makes a twelve character code and shows it. The code never appears in an HTTP response, so the agent
+//!    cannot read it and a human has to hand it over.
 //! 3. The human reads the code out, the agent sends it back, and only then is anything admitted.
 //! 4. From that point the agent's signed calls reach the kernel, which is where the folder line, the policy, the
-//!    audit log and the refusals live.
+//!    audit log and the journal live.
 //!
-//! Deliberate limits at this stage, so nothing here reads as more finished than it is: no screens, the policy is
-//! the read-only first session, and the tunnel helper is not yet inside a job object.
+//! Everything the app keeps lives in one folder outside any workspace, so an agent can never read the record of what
+//! it did, and a workspace can be deleted without losing what makes the app work.
 
+mod approval;
+mod feed;
 mod handoff;
 mod install;
+mod live;
 mod paths;
 mod runner;
+mod settings;
+mod sink;
 mod source;
 mod toolbox;
 mod trust;
 mod update;
 
-use proxtrace_core::audit::{Chain, Sink};
+use live::Live;
+use proxtrace_core::audit::Chain;
 use proxtrace_core::jail::Jail;
 use proxtrace_core::kernel::Kernel;
-use proxtrace_core::policy::Policy;
-use proxtrace_core::session::State;
 use proxtrace_platform::limits::JobLimits;
 use proxtrace_platform::ThisMachine;
-use proxtrace_server::pairing::{Notice, PairingRoom};
-use toolbox::ToolBox;
+use proxtrace_server::pairing::PairingRoom;
 use proxtrace_server::{now_ms, Server};
-use proxtrace_tunnel::{ProcessLauncher, Supervisor, TunnelEvent};
+use proxtrace_tunnel::{ProcessLauncher, Supervisor};
+use settings::WorkspacePolicy;
 use std::io::Write;
 use std::net::TcpListener;
-use std::path::Path;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use toolbox::ToolBox;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-proxtrace serve --workspace DIR [--helper PATH] [--port N]
-    Open one folder to one agent and keep it open.
+proxtrace --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
+    Open one folder to one agent, and show the one window.
 
+proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
+    The same session, printed as lines instead of drawn. For a machine with no terminal.
     --workspace DIR   the folder the agent may work inside
     --helper PATH     the tunnel helper to run in front of this machine
     --port N          the loopback port to answer on, 0 to let the system choose
     --tool PATH       a tool to offer the agent, repeatable
+
+proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...]
+                 [--lend DIR ...] [--export FILE] [--import FILE]
+    What that folder allows. read, write and delete are the capabilities this build enforces.
+
+proxtrace settings [--privacy full|redacted] [--motion on|off] [--port N] [--helper PATH]
+                   [--export FILE] [--import FILE]
+    What this machine is set to. An export holds no secrets, so it is safe to share.
 
 proxtrace forget
     Drop the agent that was admitted, so the next one has to pair again.
 
 proxtrace undo --workspace DIR
     Take back the most recent write to that folder, using the journal the app keeps.
+
+proxtrace tool PROGRAM [--trust]
+    Approve one program as a tool, once, by the hash of its bytes. This is the boundary: a tool that
+    has not been approved here does not start, is not offered to an agent, and cannot be called. A
+    tool that is rebuilt or replaced is a different file, so it has to be approved again.
 
 proxtrace tool PROGRAM --workspace DIR [--describe] [--call COMMAND [NAME=VALUE ...]] [--timeout MS]
     Run a tool by hand, the way the app runs it, inside the same limits. Useful for checking what
@@ -79,40 +100,8 @@ proxtrace update --from PATH_OR_HTTP [--check] [--yes]
 proxtrace handoff --address URL [--local] [--tool NAME=SUMMARY ...]
     Print the note to paste to the agent.
 
-Nothing runs before a human admits an agent. This build prints lines instead of showing screens.
+Nothing runs before a human admits an agent.
 ";
-
-/// Appends one line per record and flushes it, because an audit line still in a buffer when the machine dies did
-/// not happen.
-struct FileSink {
-    file: Option<std::fs::File>,
-    path: std::path::PathBuf,
-}
-
-impl FileSink {
-    fn open(dir: &Path) -> Self {
-        let _ = std::fs::create_dir_all(dir);
-        let path = dir.join("session.jsonl");
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
-        FileSink { file, path }
-    }
-}
-
-impl Sink for FileSink {
-    fn append(&mut self, line: &str) -> Result<(), String> {
-        match self.file.as_mut() {
-            Some(file) => writeln!(file, "{}", line).map_err(|e| format!("{}: {}", self.path.display(), e)),
-            None => Err(format!("{} could not be opened", self.path.display())),
-        }
-    }
-
-    fn flush(&mut self) -> Result<(), String> {
-        match self.file.as_mut() {
-            Some(file) => file.flush().map_err(|e| format!("{}: {}", self.path.display(), e)),
-            None => Err(format!("{} could not be opened", self.path.display())),
-        }
-    }
-}
 
 fn main() {
     // Reached only once a program is running, which is the proof that the last update is worth keeping.
@@ -120,50 +109,25 @@ fn main() {
         update::clean(&current);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args.first().map(String::as_str) {
-        Some("serve") => match serve_command(&args[1..]) {
-            Ok(()) => 0,
-            Err(reason) => {
-                eprintln!("{}", reason);
-                1
-            }
-        },
+    let first = args.first().map(String::as_str);
+    // Asking for help is the one flag that is not a way into the screen.
+    if matches!(first, Some("--help") | Some("-h")) {
+        println!("{}", USAGE);
+        return;
+    }
+    let code = match first {
+        // A flag first means the screen: `proxtrace --workspace DIR` is the way in for a person.
+        Some(flag) if flag.starts_with('-') => finish(open_command(&args)),
+        Some("open") => finish(open_command(&args[1..])),
+        Some("serve") => finish(serve_command(&args[1..])),
+        Some("policy") => finish(policy_command(&args[1..])),
+        Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(),
-        Some("undo") => match undo_command(&args[1..]) {
-            Ok(()) => 0,
-            Err(reason) => {
-                eprintln!("{}", reason);
-                1
-            }
-        },
-        Some("helper") => match helper_command(&args[1..]) {
-            Ok(()) => 0,
-            Err(reason) => {
-                eprintln!("{}", reason);
-                1
-            }
-        },
-        Some("update") => match update_command(&args[1..]) {
-            Ok(()) => 0,
-            Err(reason) => {
-                eprintln!("{}", reason);
-                1
-            }
-        },
-        Some("handoff") => match handoff_command(&args[1..]) {
-            Ok(()) => 0,
-            Err(reason) => {
-                eprintln!("{}", reason);
-                1
-            }
-        },
-        Some("tool") => match tool_command(&args[1..]) {
-            Ok(()) => 0,
-            Err(reason) => {
-                eprintln!("{}", reason);
-                1
-            }
-        },
+        Some("undo") => finish(undo_command(&args[1..])),
+        Some("tool") => finish(tool_command(&args[1..])),
+        Some("helper") => finish(helper_command(&args[1..])),
+        Some("update") => finish(update_command(&args[1..])),
+        Some("handoff") => finish(handoff_command(&args[1..])),
         Some("--help") | Some("-h") | None => {
             println!("{}", USAGE);
             0
@@ -175,6 +139,16 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+fn finish(outcome: Result<(), String>) -> i32 {
+    match outcome {
+        Ok(()) => 0,
+        Err(reason) => {
+            eprintln!("{}", reason);
+            1
+        }
+    }
 }
 
 fn forget_command() -> i32 {
@@ -200,14 +174,14 @@ fn forget_command() -> i32 {
 struct Options {
     workspace: String,
     helper: Option<String>,
-    port: u16,
+    port: Option<u16>,
     tools: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut workspace = None;
     let mut helper = None;
-    let mut port = 0u16;
+    let mut port = None;
     let mut tools = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -216,7 +190,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         match (flag, value) {
             ("--workspace", Some(v)) => workspace = Some(v),
             ("--helper", Some(v)) => helper = Some(v),
-            ("--port", Some(v)) => port = v.parse::<u16>().map_err(|_| format!("{} is not a port number", v))?,
+            ("--port", Some(v)) => {
+                port = Some(v.parse::<u16>().map_err(|_| format!("{} is not a port number", v))?)
+            }
             ("--tool", Some(v)) => tools.push(v),
             (other, _) => return Err(format!("{} is not a flag this command takes", other)),
         }
@@ -230,9 +206,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
     })
 }
 
-fn serve_command(args: &[String]) -> Result<(), String> {
-    let options = parse(args)?;
+/// Everything a session needs, built once and used by both ways of watching it.
+struct Built {
+    live: Live,
+    /// What the printed mode says before anything happens.
+    lines: Vec<String>,
+}
 
+fn build(options: &Options) -> Result<Built, String> {
     let root = std::fs::canonicalize(&options.workspace)
         .map_err(|e| format!("{} cannot be opened: {}", options.workspace, e))?;
     if !root.is_dir() {
@@ -242,6 +223,16 @@ fn serve_command(args: &[String]) -> Result<(), String> {
 
     let dir = paths::app_dir()?;
     paths::ensure(&dir)?;
+    let first_run = !settings::exists(&dir);
+    let settings = settings::load_settings(&dir)?;
+    let policy = match settings::load_policy(&dir, &root_text)? {
+        Some(policy) => policy,
+        None => {
+            let policy = WorkspacePolicy::first_session();
+            settings::save_policy(&dir, &root_text, &policy)?;
+            policy
+        }
+    };
 
     // A session id is derived from this run rather than reused, so a recorded signature from yesterday cannot be
     // replayed into today's session even if its timestamp were still inside the window.
@@ -258,154 +249,412 @@ fn serve_command(args: &[String]) -> Result<(), String> {
     };
     let remembered = room.paired().map(|a| a.name.clone());
 
-    let chain = Chain::new(Box::new(FileSink::open(&paths::audit_dir(&dir))));
+    let audit_path = paths::audit_dir(&dir).join("session.jsonl");
+    let file = sink::FileSink::open(&paths::audit_dir(&dir));
+    let chain = Chain::new(Box::new(file));
+    let chain = match settings.privacy {
+        settings::Privacy::Redacted => chain.redacting(sink::redact),
+        settings::Privacy::Full => chain,
+    };
     let journal = proxtrace_journal::Journal::open(&paths::journal_dir(&dir), proxtrace_journal::DEFAULT_LIMIT)
         .map_err(|reason| format!("writes would not be reversible, so none are allowed: {}", reason))?;
+
     let kernel = Kernel::new(
-        Jail::new(&root_text, cfg!(windows)),
-        Policy::first_session(),
+        Jail::new(&root_text, cfg!(windows)).with_ignores(policy.ignore.clone()),
+        policy.to_kernel(),
         chain,
         Box::new(ThisMachine),
         500,
         journal,
     );
 
-    // Tools come up before the server does, so an agent never sees a manifest for something that cannot run.
-    let (toolbox, problems) = ToolBox::start(&options.tools, &root);
-    for problem in problems {
-        eprintln!("tool: {}", problem);
+    // Tools come up before the server does, so an agent never sees a manifest for something that cannot run. And
+    // they come up only if a person has approved that exact file: the command line says which tool is wanted, the
+    // approval list says which ones are allowed to exist.
+    let mut lines = Vec::new();
+    let approved = approval::load(&dir)?;
+    let mut permitted = Vec::new();
+    let mut unapproved = Vec::new();
+    for program in &options.tools {
+        let bytes = match std::fs::read(program) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                lines.push(format!("tool: {} cannot be read: {}", program, e));
+                continue;
+            }
+        };
+        let digest = proxtrace_tunnel::verify::hash(&bytes);
+        if approval::is_approved(&approved, None, program, &digest) {
+            permitted.push(program.clone());
+        } else {
+            lines.push(format!(
+                "tool: {} has not been approved on this machine, so it was not started. run proxtrace tool {} --trust to allow that exact file.",
+                program, program
+            ));
+            unapproved.push(program.clone());
+        }
     }
-    // Taken now, because the toolbox moves into the server. The note for the agent is written from these, so it
-    // can only ever name tools that really came up.
+    let (toolbox, problems) = ToolBox::start(&permitted, &root);
+    for problem in problems {
+        lines.push(format!("tool: {}", problem));
+    }
     let tool_summaries: Vec<(String, String)> = {
         use proxtrace_server::tools::ToolHost;
         toolbox.list().into_iter().map(|manifest| (manifest.name, manifest.summary)).collect()
     };
 
-    let (notices, inbox) = std::sync::mpsc::channel();
-    let server = Server::new(kernel, room, &session_id, notices, Box::new(toolbox));
+    let (depth, limit) = {
+        let held = kernel.journal();
+        (held.len(), held.limit())
+    };
 
-    let listener = TcpListener::bind(("127.0.0.1", options.port))
+    let (notices, inbox) = std::sync::mpsc::channel();
+    let kernel = Arc::new(Mutex::new(kernel));
+    let server = Arc::new(Mutex::new(Server::new_shared(
+        kernel,
+        room,
+        &session_id,
+        notices,
+        Box::new(toolbox),
+    )));
+
+    let port = options.port.or(Some(settings.port)).unwrap_or(0);
+    let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("could not answer on a local port: {}", e))?;
     let port = listener.local_addr().map_err(|e| format!("{}", e))?.port();
     let local = format!("http://127.0.0.1:{}", port);
 
-    println!("workspace: {}", root_text);
-    println!("session: {}", session_id);
-    println!("listening: {}", local);
-    println!("audit: {}", paths::audit_dir(&dir).display());
-    println!("journal: {}", paths::journal_dir(&dir).display());
+    lines.push(format!("workspace: {}", root_text));
+    lines.push(format!("session: {}", session_id));
+    lines.push(format!("listening: {}", local));
+    lines.push(format!("audit: {}", paths::audit_dir(&dir).display()));
+    lines.push(format!("journal: {}", paths::journal_dir(&dir).display()));
+    lines.push(format!("journal depth: {} of {} writes can be taken back", depth, limit));
+    lines.push(format!("privacy: {}", settings.privacy.as_str()));
     if tool_summaries.is_empty() {
-        println!("tools: none, so the agent can only read and write files");
+        lines.push("tools: none, so the agent can only read and write files".to_string());
     } else {
         let named: Vec<String> =
             tool_summaries.iter().map(|(name, summary)| format!("{} ({})", name, summary)).collect();
-        println!("tools: {}", named.join(", "));
+        lines.push(format!("tools: {}", named.join(", ")));
     }
-    match remembered {
-        Some(name) => println!("paired: {} (from a previous run)", name),
-        None => println!("pairing: waiting for an agent to ask"),
+    match &remembered {
+        Some(name) => lines.push(format!("paired: {} (from a previous run)", name)),
+        None => lines.push("pairing: waiting for an agent to ask".to_string()),
     }
-    let _ = std::io::stdout().flush();
 
-    std::thread::spawn(move || {
-        if let Err(reason) = proxtrace_server::serve(listener, server) {
-            eprintln!("the local server stopped: {}", reason);
-        }
-    });
-
-    // A helper that was installed with `proxtrace helper add` is used without being named again, because a person
-    // who installed it did so in order to have a tunnel.
+    // The helper: named on the command line, then remembered in settings, then the one that was installed.
+    let chosen_helper = options.helper.clone().or_else(|| settings.helper.clone());
     let installed_helper = install::dest(&dir);
-    let chosen_helper = match options.helper.clone() {
+    let chosen_helper = match chosen_helper {
         Some(named) => Some(named),
-        None if installed_helper.exists() => {
-            println!("helper: {}", installed_helper.display());
-            Some(installed_helper.to_string_lossy().to_string())
-        }
+        None if installed_helper.exists() => Some(installed_helper.to_string_lossy().to_string()),
         None => None,
     };
 
     let mut supervisor = match chosen_helper {
         Some(helper) => {
             if options.helper.is_some() {
-                println!("helper: {} named by hand, so it was not checked against a pin", helper);
+                lines.push(format!("helper: {} named by hand, so it was not checked against a pin", helper));
+            } else {
+                lines.push(format!("helper: {}", helper));
             }
             let launcher = ProcessLauncher::new(helper)
                 .with_args(["tunnel", "--url", &local])
                 .with_limits(JobLimits::default());
             let mut supervisor = Supervisor::new(launcher);
             if let Err(reason) = supervisor.start(now_ms()) {
-                eprintln!("tunnel: {}", reason);
+                lines.push(format!("tunnel: {}", reason));
             }
             Some(supervisor)
         }
         None => {
-            println!("tunnel: none, this machine is only reachable from itself");
+            lines.push("tunnel: none, this machine is only reachable from itself".to_string());
             None
         }
     };
-    // With no tunnel the only address there is is this machine, so the note says so rather than leaving a person to
-    // discover it.
-    if supervisor.is_none() {
-        print_handoff(&local, &tool_summaries, true);
+
+    let mut live = Live::new(
+        server.clone(),
+        inbox,
+        supervisor.take(),
+        dir.clone(),
+        root_text.clone(),
+        settings,
+        policy,
+        tool_summaries,
+        audit_path,
+        local,
+        now_ms(),
+    );
+    live.apply_policy();
+    if let Some(program) = unapproved.first() {
+        live.say(&format!(
+            "{} is not approved, so no tool is offered to the agent. proxtrace tool {} --trust allows that exact file.",
+            program, program
+        ));
+    }
+
+    // The listener is handed to a thread here, so both modes start serving before anything is drawn or printed.
+    {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            if let Err(reason) = proxtrace_server::serve_shared(listener, server) {
+                eprintln!("the local server stopped: {}", reason);
+            }
+        });
+    }
+
+    if first_run {
+        for line in live::first_run_lines(&root_text) {
+            lines.push(line);
+        }
+    }
+
+    Ok(Built { live, lines })
+}
+
+/// The printed mode: the same session, one line per fact.
+fn serve_command(args: &[String]) -> Result<(), String> {
+    let options = parse(args)?;
+    let mut built = build(&options)?;
+    for line in built.lines.drain(..) {
+        println!("{}", line);
+    }
+    let _ = std::io::stdout().flush();
+
+    built.live.print_handoff_if_idle();
+    for line in built.live.take_output() {
+        println!("{}", line);
     }
     let _ = std::io::stdout().flush();
 
     loop {
-        for notice in drain(&inbox) {
-            match notice {
-                Notice::Asking { name, code } => {
-                    println!("pairing: {} is asking. the code is {}", name, code);
-                    println!("pairing: read that code to the agent you are talking to. nobody is admitted yet.");
-                }
-                Notice::Refused { name, code } => {
-                    println!("pairing: {} was refused ({})", name, code);
-                }
-                Notice::Paired { name, public } => {
-                    println!("paired: {}", name);
-                    println!("session: admitted");
-                    match paths::save_paired(&dir, &name, &public) {
-                        Ok(()) => println!("pairing: remembered, so {} comes back next time", name),
-                        Err(reason) => eprintln!("pairing: {}", reason),
-                    }
-                }
-            }
-            let _ = std::io::stdout().flush();
+        std::thread::sleep(live::tick_period());
+        built.live.pump();
+        for line in built.live.take_output() {
+            println!("{}", line);
         }
-
-        if let Some(supervisor) = supervisor.as_mut() {
-            for event in supervisor.poll(now_ms()) {
-                match event {
-                    TunnelEvent::Address { url, .. } => {
-                        println!("tunnel: {}", url);
-                        // A new address is a new address, so the note is printed again rather than edited.
-                        print_handoff(&url, &tool_summaries, false);
-                    }
-                    TunnelEvent::Exited { code } => println!("tunnel: helper stopped, code {:?}", code),
-                    TunnelEvent::RestartScheduled { attempt, in_ms } => {
-                        println!("tunnel: restart {} in {} ms", attempt, in_ms)
-                    }
-                    TunnelEvent::GaveUp { reason } => {
-                        println!("tunnel: gave up, {}", reason);
-                        return Err("the tunnel stopped and will not be retried".to_string());
-                    }
-                    TunnelEvent::Stopped => println!("tunnel: stopped"),
-                }
-                let _ = std::io::stdout().flush();
-            }
+        let _ = std::io::stdout().flush();
+        if built.live.done {
+            return Ok(());
         }
-
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
+/// The one window.
+fn open_command(args: &[String]) -> Result<(), String> {
+    let options = parse(args)?;
+    let mut built = build(&options)?;
+    // The screen owns the terminal, so anything worth saying before the first frame is said through it.
+    if let Some(first) = built.lines.first() {
+        let _ = first;
+    }
+    let outcome = proxtrace_screen::run(&mut built.live, live::tick_period());
+    // Whatever happened, the tunnel goes with the window. A session nobody is watching is a session nobody is
+    // guarding, and the whole promise of this app is that it stops when you close it.
+    built.live.stop();
+    match outcome {
+        Ok(()) => {
+            println!("session closed. the tunnel is stopped and the agent is alone.");
+            Ok(())
+        }
+        Err(error) => Err(format!("{}: {}", error.code, error.message)),
+    }
+}
+
+/// What a folder allows.
+fn policy_command(args: &[String]) -> Result<(), String> {
+    let mut workspace = None;
+    let mut allow: Vec<String> = Vec::new();
+    let mut deny: Vec<String> = Vec::new();
+    let mut ignore: Vec<String> = Vec::new();
+    let mut lend: Vec<String> = Vec::new();
+    let mut export = None;
+    let mut import = None;
+    let mut index = 0;
+    while index < args.len() {
+        let value = args.get(index + 1).cloned();
+        match (args[index].as_str(), value) {
+            ("--workspace", Some(v)) => workspace = Some(v),
+            ("--allow", Some(v)) => allow.extend(split_list(&v)),
+            ("--deny", Some(v)) => deny.extend(split_list(&v)),
+            ("--ignore", Some(v)) => ignore.push(v),
+            ("--lend", Some(v)) => lend.push(v),
+            ("--export", Some(v)) => export = Some(v),
+            ("--import", Some(v)) => import = Some(v),
+            (other, _) => return Err(format!("{} is not a flag this command takes", other)),
+        }
+        index += 2;
+    }
+    let workspace = workspace.ok_or("--workspace is required, because a policy belongs to a folder")?;
+    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
+    let root_text = root.to_string_lossy().to_string();
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+
+    let mut policy = settings::load_policy(&dir, &root_text)?.unwrap_or_else(WorkspacePolicy::first_session);
+
+    if let Some(file) = import {
+        let text = source::read(&file)?;
+        let text = String::from_utf8(text).map_err(|_| format!("{} is not text", file))?;
+        let settings_now = settings::load_settings(&dir)?;
+        let report = settings::import(&text, &settings_now, Some(&policy))?;
+        let Some(imported) = report.policy else {
+            return Err("that file has no policy in it".to_string());
+        };
+        for line in &report.kept_mine {
+            println!("kept mine: {}", line);
+        }
+        for line in &report.less_safe {
+            println!("less safe: {}", line);
+        }
+        policy = imported;
+    }
+
+    for capability in &deny {
+        policy.set(capability, false);
+    }
+    for capability in &allow {
+        if !settings::ENFORCED.iter().any(|(name, _)| name == capability) {
+            return Err(format!(
+                "{} is not a capability this build enforces, so allowing it would be a promise with nothing behind it",
+                capability
+            ));
+        }
+        policy.set(capability, true);
+    }
+    if !ignore.is_empty() {
+        policy.ignore = ignore.clone();
+    }
+    if !lend.is_empty() {
+        for folder in &lend {
+            if !Path::new(folder).is_dir() {
+                return Err(format!("{} is not a folder, so it cannot be lent", folder));
+            }
+        }
+        policy.lend = lend.clone();
+    }
+
+    settings::save_policy(&dir, &root_text, &policy)?;
+
+    if let Some(file) = export {
+        let target = export_path(&file, &root_text)?;
+        let text = settings::export(&settings::load_settings(&dir)?, Some(&policy));
+        std::fs::write(&target, text).map_err(|e| format!("could not write {}: {}", target.display(), e))?;
+        println!("exported: {}", target.display());
+    }
+
+    println!("folder: {}", root_text);
+    println!("allowed: {}", if policy.allow.is_empty() { "nothing".to_string() } else { policy.allow.join(", ") });
+    println!(
+        "kept out: {}",
+        if policy.ignore.is_empty() { "nothing".to_string() } else { policy.ignore.join(", ") }
+    );
+    println!(
+        "lent: {}",
+        if policy.lend.is_empty() { "nothing".to_string() } else { policy.lend.join(", ") }
+    );
+    println!("the running app picks this up the next time it opens.");
+    Ok(())
+}
+
+/// What this machine is set to.
+fn settings_command(args: &[String]) -> Result<(), String> {
+    let mut privacy = None;
+    let mut motion = None;
+    let mut port = None;
+    let mut helper: Option<String> = None;
+    let mut export = None;
+    let mut import = None;
+    let mut index = 0;
+    while index < args.len() {
+        let value = args.get(index + 1).cloned();
+        match (args[index].as_str(), value) {
+            ("--privacy", Some(v)) => privacy = Some(settings::Privacy::parse(&v)?),
+            ("--motion", Some(v)) => {
+                motion = Some(match v.trim().to_lowercase().as_str() {
+                    "on" | "yes" | "true" => true,
+                    "off" | "no" | "false" => false,
+                    other => return Err(format!("{} is not on or off", other)),
+                })
+            }
+            ("--port", Some(v)) => port = Some(v.parse::<u16>().map_err(|_| format!("{} is not a port number", v))?),
+            ("--helper", Some(v)) => helper = Some(v),
+            ("--export", Some(v)) => export = Some(v),
+            ("--import", Some(v)) => import = Some(v),
+            (other, _) => return Err(format!("{} is not a flag this command takes", other)),
+        }
+        index += 2;
+    }
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+    let mut current = settings::load_settings(&dir)?;
+
+    if let Some(file) = import {
+        let text = String::from_utf8(source::read(&file)?).map_err(|_| format!("{} is not text", file))?;
+        let report = settings::import(&text, &current, None)?;
+        for line in &report.kept_mine {
+            println!("kept mine: {}", line);
+        }
+        for line in &report.less_safe {
+            println!("less safe: {}", line);
+        }
+        if let Some(applied) = report.settings {
+            current = applied;
+        }
+    }
+
+    if let Some(value) = privacy {
+        current.privacy = value;
+    }
+    if let Some(value) = motion {
+        current.motion = value;
+    }
+    if let Some(value) = port {
+        current.port = value;
+    }
+    if let Some(value) = helper {
+        current.helper = Some(value);
+    }
+    settings::save_settings(&dir, &current)?;
+
+    if let Some(file) = export {
+        let target = export_path(&file, "")?;
+        let text = settings::export(&current, None);
+        std::fs::write(&target, text).map_err(|e| format!("could not write {}: {}", target.display(), e))?;
+        println!("exported: {}", target.display());
+    }
+
+    println!("settings: {}", settings::settings_path(&dir).display());
+    println!("privacy: {}", current.privacy.as_str());
+    println!("motion: {}", if current.motion { "on" } else { "off" });
+    println!("port: {}", if current.port == 0 { "chosen by the system".to_string() } else { current.port.to_string() });
+    println!("helper: {}", current.helper.clone().unwrap_or_else(|| "none named".to_string()));
+    Ok(())
+}
+
+/// An export never lands inside the folder the agent can write to, unless a person insists with a path of their own.
+/// A settings file inside a workspace is a settings file an agent can rewrite.
+fn export_path(given: &str, workspace: &str) -> Result<PathBuf, String> {
+    let target = PathBuf::from(given);
+    if !workspace.is_empty() {
+        let target_absolute = std::path::absolute(&target).map_err(|e| format!("{}: {}", given, e))?;
+        if target_absolute.starts_with(workspace) {
+            return Err(format!(
+                "{} is inside the folder the agent can write to, so an export there could be rewritten by the agent. write it somewhere else.",
+                target.display()
+            ));
+        }
+    }
+    Ok(target)
+}
+
+fn split_list(text: &str) -> Vec<String> {
+    text.split(',').map(|item| item.trim().to_lowercase()).filter(|item| !item.is_empty()).collect()
+}
+
 /// Undo from the terminal, for the person at the keyboard rather than the agent.
-///
-/// The kernel is built admitted on purpose: the human is the session owner, and this command exists so that a
-/// person who is not talking to an agent can still take something back. It goes through the same folder line and
-/// writes the same audit lines as any other undo, because the fact that a human asked does not make a mistake
-/// reversible by itself.
 fn undo_command(args: &[String]) -> Result<(), String> {
     let mut workspace = None;
     let mut index = 0;
@@ -426,16 +675,15 @@ fn undo_command(args: &[String]) -> Result<(), String> {
     paths::ensure(&dir)?;
     let journal = proxtrace_journal::Journal::open(&paths::journal_dir(&dir), proxtrace_journal::DEFAULT_LIMIT)
         .map_err(|reason| format!("there is no journal to read: {}", reason))?;
-    let kernel = Kernel::new(
+    let mut kernel = Kernel::new(
         Jail::new(&root_text, cfg!(windows)),
-        Policy::deny_all().allowing(proxtrace_core::policy::Cap::Write),
-        Chain::new(Box::new(FileSink::open(&paths::audit_dir(&dir)))),
+        proxtrace_core::policy::Policy::deny_all().allowing(proxtrace_core::policy::Cap::Write),
+        Chain::new(Box::new(sink::FileSink::open(&paths::audit_dir(&dir)))),
         Box::new(ThisMachine),
         100,
         journal,
     );
-    let mut kernel = kernel;
-    kernel.set_state(State::Admitted);
+    kernel.set_state(proxtrace_core::session::State::Admitted);
 
     match kernel.undo_last(now_ms()) {
         Ok(undone) => {
@@ -453,87 +701,23 @@ fn undo_command(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn tool_command(args: &[String]) -> Result<(), String> {
-    let mut program = None;
-    let mut workspace = None;
-    let mut describe = false;
-    let mut call = None;
-    let mut timeout = runner::DEFAULT_CALL_MS;
-    let mut values: Vec<String> = Vec::new();
-
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--workspace" => {
-                workspace = args.get(index + 1).cloned();
-                index += 2;
-            }
-            "--timeout" => {
-                timeout = args
-                    .get(index + 1)
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .ok_or("--timeout needs a number of milliseconds")?;
-                index += 2;
-            }
-            "--describe" => {
-                describe = true;
-                index += 1;
-            }
-            "--call" => {
-                call = args.get(index + 1).cloned();
-                index += 2;
-            }
-            other if other.starts_with("--") => return Err(format!("{} is not a flag this command takes", other)),
-            other => {
-                if program.is_none() {
-                    program = Some(other.to_string());
-                } else {
-                    values.push(other.to_string());
-                }
-                index += 1;
-            }
-        }
-    }
-
-    let program = program.ok_or("which tool? give the path to the program as the first argument")?;
-    let workspace = workspace.ok_or("--workspace is required, because a tool is given a folder to work in")?;
-    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
-
-    let mut tool = runner::ToolRunner::start(Path::new(&program), &root, JobLimits::default())
-        .map_err(|reason| format!("{}", reason))?;
-
-    if describe || call.is_none() {
-        let manifest = serde_json::to_string_pretty(tool.manifest()).unwrap_or_default();
-        println!("{}", manifest);
-        return Ok(());
-    }
-
-    let command = call.unwrap();
-    let mut map = serde_json::Map::new();
-    for pair in values {
-        let (name, value) = pair
-            .split_once('=')
-            .ok_or_else(|| format!("{} should be NAME=VALUE", pair))?;
-        // Numbers and true/false go through as themselves, everything else as text, so `limit=5` works without a
-        // quoting ceremony.
-        let parsed = serde_json::from_str::<serde_json::Value>(value)
-            .unwrap_or_else(|_| serde_json::Value::String(value.to_string()));
-        map.insert(name.to_string(), parsed);
-    }
-
-    match tool.call(&command, &map, timeout) {
-        Ok(result) => {
-            println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
-            Ok(())
-        }
-        Err(error) => Err(format!("{}: {}", error.code, error.message)),
-    }
+/// The app's own record of what was installed on this machine and what replaced the program.
+///
+/// It is a chain in its own file rather than part of a session, because it is about this machine: an install happens
+/// before any folder is opened, and an update happens after the folder it was opened for is closed. Keeping it in the
+/// same shape as the session record means the same check works on it, so a line that was edited afterwards is a line
+/// that fails.
+fn ledger(dir: &Path, kind: &str, detail: &str) -> Result<(), String> {
+    let path = paths::audit_dir(dir).join("installs.jsonl");
+    let existing: Vec<String> = std::fs::read_to_string(&path)
+        .map(|text| text.lines().map(|line| line.to_string()).collect())
+        .unwrap_or_default();
+    let (seq, prev) = proxtrace_core::audit::resume_from(&existing);
+    let mut chain = Chain::resuming(Box::new(sink::FileSink::at(&path)?), seq, prev);
+    chain.begin(now_ms(), kind, detail).map(|_| ())
 }
 
 /// The tunnel helper: what is installed, and how one gets installed.
-///
-/// Installing is one order and no shortcuts. The pin is read first, then checked against the key this build
-/// carries, then the download is hashed against the pin. A file that fails either check is not written anywhere.
 fn helper_command(args: &[String]) -> Result<(), String> {
     let dir = paths::app_dir()?;
     match args.first().map(String::as_str) {
@@ -561,7 +745,9 @@ fn helper_command(args: &[String]) -> Result<(), String> {
             "this build cannot sign a pin, which is the point: a release build checks pins rather than making them"
                 .to_string(),
         ),
-        Some(other) => Err(format!("proxtrace helper does not know {}. it takes add, or nothing for the state of it.", other)),
+        Some(other) => {
+            Err(format!("proxtrace helper does not know {}. it takes add, or nothing for the state of it.", other))
+        }
     }
 }
 
@@ -602,18 +788,24 @@ fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
 
     let bytes = source::read(&from)?;
     println!("read: {} bytes from {}", bytes.len(), from);
+    // Recorded before the file is put in place, for the same reason a write is: a record made afterwards proves
+    // something happened, and this one says what the app was about to do.
+    ledger(dir, "helper.install.asked", &format!("{} from {}", claim.version, from))?;
     let installed = install::install(&bytes, &claim, key, dir, now_ms())?;
     println!("installed: {} at {}", installed.version, install::dest(dir).display());
     println!("blake3: {}", installed.blake3_hex);
+    if let Err(reason) = ledger(
+        dir,
+        "helper.install.done",
+        &format!("{} {} at {}", installed.version, installed.blake3_hex, install::dest(dir).display()),
+    ) {
+        println!("record: the install is done and the record of it failed: {}", reason);
+    }
     println!("a helper runs with your rights, the same as any program you install. this check says it is the file we chose, not that it behaves.");
     Ok(())
 }
 
-/// Make a pin for a file, using the development key.
-///
-/// This exists so the install path can be walked end to end before there is a release key, and it is compiled out
-/// of release builds, because a program that can sign its own pins has stopped checking them. The pin it prints is
-/// real json in the real format and the real checks run against it. What it proves is that the machinery works.
+/// Make a pin for a file, using the development key. Compiled out of release builds.
 #[cfg(debug_assertions)]
 fn helper_pin(args: &[String]) -> Result<(), String> {
     use ed25519_dalek::Signer;
@@ -676,6 +868,8 @@ fn update_command(args: &[String]) -> Result<(), String> {
         }
     }
     let from = from.ok_or("--from is required, because an update has to come from somewhere")?;
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
     let key = trust::release_key().ok_or(
         "this build carries no key for downloads, so it cannot vouch for an update. a release build carries one.",
     )?;
@@ -716,14 +910,24 @@ fn update_command(args: &[String]) -> Result<(), String> {
     }
 
     let current = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
+    ledger(&dir, "update.asked", &format!("{} replacing {} from {}", manifest.claim.version, VERSION, from))?;
     let previous = update::swap(&current, &bytes)?;
     println!("replaced: {} now holds {}", current.display(), manifest.claim.version);
-    println!("the version you were running is at {}. it goes away the next time the new one starts.", previous.display());
+    if let Err(reason) = ledger(
+        &dir,
+        "update.done",
+        &format!("{} replaced {}, old one at {}", manifest.claim.version, VERSION, previous.display()),
+    ) {
+        println!("record: the update is done and the record of it failed: {}", reason);
+    }
+    println!(
+        "the version you were running is at {}. it goes away the next time the new one starts.",
+        previous.display()
+    );
     Ok(())
 }
 
-/// The single question. Anything other than yes is no, including an end of input, because a script that never
-/// answers must not replace a program by accident.
+/// The single question. Anything other than yes is no, including an end of input.
 fn answered_yes(version: &str) -> Result<bool, String> {
     print!("replace this program with {}? y or n: ", version);
     let _ = std::io::stdout().flush();
@@ -770,22 +974,118 @@ fn handoff_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The note, printed once per address. The heading is a line of its own so a person scrolling back can find where
-/// the thing to copy begins.
-fn print_handoff(address: &str, tools: &[(String, String)], local_only: bool) {
-    println!("handoff: everything below is for the agent. paste it as it is.");
-    for line in handoff::text(address, tools, local_only).lines() {
-        println!("{}", line);
+fn tool_command(args: &[String]) -> Result<(), String> {
+    let mut program = None;
+    let mut workspace = None;
+    let mut describe = false;
+    let mut trust = false;
+    let mut call = None;
+    let mut timeout = runner::DEFAULT_CALL_MS;
+    let mut values: Vec<String> = Vec::new();
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--workspace" => {
+                workspace = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--timeout" => {
+                timeout = args
+                    .get(index + 1)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or("--timeout needs a number of milliseconds")?;
+                index += 2;
+            }
+            "--describe" => {
+                describe = true;
+                index += 1;
+            }
+            "--trust" => {
+                trust = true;
+                index += 1;
+            }
+            "--call" => {
+                call = args.get(index + 1).cloned();
+                index += 2;
+            }
+            other if other.starts_with("--") => return Err(format!("{} is not a flag this command takes", other)),
+            other => {
+                if program.is_none() {
+                    program = Some(other.to_string());
+                } else {
+                    values.push(other.to_string());
+                }
+                index += 1;
+            }
+        }
+    }
+
+    let program = program.ok_or("which tool? give the path to the program as the first argument")?;
+
+    if trust {
+        return trust_tool(&program);
+    }
+
+    let workspace = workspace.ok_or("--workspace is required, because a tool is given a folder to work in")?;
+    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
+
+    let mut tool = runner::ToolRunner::start(Path::new(&program), &root, JobLimits::default())
+        .map_err(|reason| format!("{}", reason))?;
+
+    if describe || call.is_none() {
+        let manifest = serde_json::to_string_pretty(tool.manifest()).unwrap_or_default();
+        println!("{}", manifest);
+        return Ok(());
+    }
+
+    let command = call.unwrap();
+    let mut map = serde_json::Map::new();
+    for pair in values {
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("{} should be NAME=VALUE", pair))?;
+        let parsed = serde_json::from_str::<serde_json::Value>(value)
+            .unwrap_or_else(|_| serde_json::Value::String(value.to_string()));
+        map.insert(name.to_string(), parsed);
+    }
+
+    match tool.call(&command, &map, timeout) {
+        Ok(result) => {
+            println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+            Ok(())
+        }
+        Err(error) => Err(format!("{}: {}", error.code, error.message)),
     }
 }
 
-fn drain(inbox: &Receiver<Notice>) -> Vec<Notice> {
-    let mut notices = Vec::new();
-    while let Ok(notice) = inbox.try_recv() {
-        notices.push(notice);
-    }
-    notices
+/// Approve one program as a tool, by the hash of its bytes.
+///
+/// The program is started once, with limits, to ask it what it is called: approving a file under a name it does not
+/// answer to would make the list lie. Its bytes are read before it runs, so what is approved is the file that was
+/// there when the person said yes rather than whatever replaced it a moment later.
+fn trust_tool(program: &str) -> Result<(), String> {
+    let path = std::path::absolute(program).map_err(|e| format!("{}: {}", program, e))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{} cannot be read: {}", path.display(), e))?;
+    let digest = proxtrace_tunnel::verify::hash(&bytes);
+    let root = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let tool = runner::ToolRunner::start(&path, &root, JobLimits::default())
+        .map_err(|reason| format!("{} would not start, so it cannot be approved: {}", path.display(), reason))?;
+    let manifest = tool.manifest();
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+    approval::approve(
+        &dir,
+        approval::Approved {
+            name: manifest.name.clone(),
+            path: path.to_string_lossy().to_string(),
+            blake3: digest.clone(),
+            at_ms: now_ms(),
+        },
+    )?;
+    println!("approved: {} as {} at {}", manifest.name, digest, path.display());
+    println!(
+        "this says which file it is, not what it does. it runs with your rights, so read it before you say yes to the next one."
+    );
+    Ok(())
 }
-
-#[allow(dead_code)]
-fn _state_is_named(_: State) {}

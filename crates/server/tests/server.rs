@@ -210,7 +210,7 @@ fn a_request_from_ten_minutes_ago_is_refused() {
 #[test]
 fn a_paused_session_returns_paused_and_reads_nothing() {
     let (mut server, key, base, _root) = server_for("paused", read_write_policy());
-    server.kernel_mut().set_state(State::Paused);
+    server.kernel().set_state(State::Paused);
     let before = server.kernel().ops_seen();
 
     let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");

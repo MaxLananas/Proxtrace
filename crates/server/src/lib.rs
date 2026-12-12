@@ -27,6 +27,7 @@ use serde_json::{json, Map, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The header that carries the protocol version. Required, and checked before anything else can be believed.
@@ -43,7 +44,9 @@ pub const ID_HEADER: &str = "x-px-id";
 pub const PAIR_SESSION: &str = "pair";
 
 pub struct Server {
-    kernel: Kernel,
+    /// Shared with the screen, because a person at the keyboard may take a write back without an agent asking.
+    /// One kernel, one lock, and every entry point goes through it.
+    kernel: Arc<Mutex<Kernel>>,
     room: PairingRoom,
     session_id: String,
     skew_ms: u64,
@@ -72,8 +75,19 @@ impl Server {
         notices: Sender<Notice>,
         tools: Box<dyn ToolHost>,
     ) -> Self {
+        Server::new_shared(Arc::new(Mutex::new(kernel)), room, session_id, notices, tools)
+    }
+
+    /// For an app that keeps its own handle on the kernel, so the screen and the wire share one history.
+    pub fn new_shared(
+        kernel: Arc<Mutex<Kernel>>,
+        room: PairingRoom,
+        session_id: &str,
+        notices: Sender<Notice>,
+        tools: Box<dyn ToolHost>,
+    ) -> Server {
         let admitted = room.paired().is_some();
-        let mut server = Server {
+        let server = Server {
             kernel,
             room,
             session_id: session_id.to_string(),
@@ -84,7 +98,7 @@ impl Server {
         };
         if admitted {
             // A machine paired yesterday is paired today: the kernel comes up in the state the room is in.
-            server.kernel.set_state(proxtrace_core::session::State::Admitted);
+            server.kernel().set_state(proxtrace_core::session::State::Admitted);
         }
         server
     }
@@ -96,15 +110,13 @@ impl Server {
     /// The human's own exit: forget the agent, and drop the kernel back to unpaired.
     pub fn forget_agent(&mut self) {
         self.room.forget();
-        self.kernel.set_state(proxtrace_core::session::State::Unpaired);
+        self.kernel().set_state(proxtrace_core::session::State::Unpaired);
     }
 
-    pub fn kernel(&self) -> &Kernel {
-        &self.kernel
-    }
-
-    pub fn kernel_mut(&mut self) -> &mut Kernel {
-        &mut self.kernel
+    /// The kernel, borrowed. A guard rather than a reference, because the same kernel is reachable from the screen
+    /// and from the wire, and two borrows of one history is exactly the bug this type exists to prevent.
+    pub fn kernel(&self) -> MutexGuard<'_, Kernel> {
+        self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// One request in, one response out. Pure apart from the kernel call, so every test below can drive it
@@ -220,7 +232,7 @@ impl Server {
         }
         match self.room.prove(&code) {
             Ok(agent) => {
-                self.kernel.set_state(proxtrace_core::session::State::Admitted);
+                self.kernel().set_state(proxtrace_core::session::State::Admitted);
                 let _ = self.notices.send(Notice::Paired { name: agent.name.clone(), public: agent.public });
                 json_response(200, "OK", ok(id, now_ms, json!({ "state": "admitted", "name": agent.name })))
             }
@@ -273,11 +285,17 @@ impl Server {
                 if parsed.method != "GET" {
                     return method_only();
                 }
+                // Both facts are read under one lock. Two guards in one expression would be a deadlock, which is
+                // the one mistake a mutex makes silently.
+                let (state, left) = {
+                    let kernel = self.kernel();
+                    (kernel.state().as_str(), kernel.remaining())
+                };
                 let result = json!({
                     "v": PROTOCOL,
                     "session": self.session_id,
-                    "state": self.kernel.state().as_str(),
-                    "left": self.kernel.remaining(),
+                    "state": state,
+                    "left": left,
                 });
                 json_response(200, "OK", ok(id, now_ms, result))
             }
@@ -317,7 +335,7 @@ impl Server {
                 if !post {
                     return method_only();
                 }
-                match self.kernel.undo_last(now_ms) {
+                match self.kernel().undo_last(now_ms) {
                     Ok(undone) => json_response(
                         200,
                         "OK",
@@ -344,7 +362,7 @@ impl Server {
                     return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
                 };
                 let text = string_field(&body, "text").unwrap_or_default();
-                match self.kernel.write(now_ms, &path, text.as_bytes()) {
+                match self.kernel().write(now_ms, &path, text.as_bytes()) {
                     Ok(()) => json_response(200, "OK", ok(id, now_ms, json!({ "path": path, "bytes": text.len() }))),
                     Err(error) => kernel_refusal(error, id, now_ms),
                 }
@@ -400,7 +418,7 @@ impl Server {
         // Every path the tool is about to be given goes through the folder line now, so a tool never has to be
         // trusted to check its own paths.
         for (name, path) in manifest.path_args(entry, &args) {
-            if let Err(error) = self.kernel.admit_path(path) {
+            if let Err(error) = self.kernel().admit_path(path) {
                 let mut refusal = ToolError::new(error.code(), format!("{}: {}: {}", tool, name, path));
                 if let Some(hint) = refusal_hint(&error) {
                     refusal = refusal.hint(hint);
@@ -409,17 +427,17 @@ impl Server {
             }
         }
 
-        if let Err(error) = self.kernel.begin_tool_call(now_ms, &tool, &command, capability(manifest.access)) {
+        if let Err(error) = self.kernel().begin_tool_call(now_ms, &tool, &command, capability(manifest.access)) {
             return kernel_refusal(error, id, now_ms);
         }
 
         match self.tools.call(&tool, &command, &args) {
             Ok(result) => {
-                self.kernel.end_tool_call(now_ms, &tool, "done");
+                self.kernel().end_tool_call(now_ms, &tool, "done");
                 json_response(200, "OK", ok(id, now_ms, result))
             }
             Err(error) => {
-                self.kernel.end_tool_call(now_ms, &tool, "failed");
+                self.kernel().end_tool_call(now_ms, &tool, "failed");
                 tool_error_response(error, now_ms, id)
             }
         }
@@ -438,7 +456,7 @@ impl Server {
         let Some(path) = string_field(&body, "path") else {
             return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
         };
-        match act(&mut self.kernel, &path, now_ms) {
+        match act(&mut self.kernel(), &path, now_ms) {
             Ok(response) => response,
             Err(response) => response,
         }
@@ -578,6 +596,30 @@ pub fn read_request(stream: &mut impl Read) -> Result<Vec<u8>, ParseError> {
             return Err(ParseError::TooLarge);
         }
     }
+}
+
+/// The same loop, for an app that keeps its own handle on the server. One request per connection, and the lock is
+/// taken for exactly as long as a request takes, so the screen never waits behind a scan and a scan never waits
+/// behind a redraw.
+pub fn serve_shared(listener: TcpListener, server: Arc<Mutex<Server>>) -> std::io::Result<()> {
+    for accepted in listener.incoming() {
+        let mut stream = match accepted {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let at = now_ms();
+        let response = match read_request(&mut stream) {
+            Ok(raw) => {
+                let mut guard = server.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.handle(&raw, at)
+            }
+            Err(ParseError::Malformed) => plain(400, "Bad Request", codes::BAD_REQUEST, at),
+            Err(ParseError::TooLarge) => plain(413, "Payload Too Large", codes::TOO_LARGE, at),
+        };
+        let _ = stream.write_all(&response.encode());
+        let _ = stream.flush();
+    }
+    Ok(())
 }
 
 /// Accept until the listener closes. One request per connection, one response, then close.

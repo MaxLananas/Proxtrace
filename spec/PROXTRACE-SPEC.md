@@ -1,7 +1,34 @@
 # Proxtrace — Engineering Specification
 
-**Version** 0.1 (design freeze candidate) · **Protocol** `px1` · **Target** Windows 10 22H2+ / Windows 11, x86_64 + aarch64
-**Status** pre-M0 · **Audience** implementers, reviewers, red team
+**Version** 1.0 · **Protocol** `px1` · **Target** Windows 10 22H2+ / Windows 11, x86_64 (aarch64 unbuilt)
+**Status** as built · **Audience** implementers, reviewers, red team
+
+---
+
+## What this document is, now that it is 1.0
+
+This began as a design for something larger than what was built. It was kept because a specification that gets
+quietly rewritten to match the code is a specification worth nothing: the interesting question is not "what does the
+program do" (the code answers that) but "what was intended, and where did the intention change". So the sections stay
+as they were written, and this table says which of them the shipped program follows. Everything here is a deliberate
+cut, recorded with its reason in [`notes/DECISION-RECORD.md`](../notes/DECISION-RECORD.md); nothing listed as absent
+is half-built.
+
+| Spec says | What 1.0 does |
+|---|---|
+| §8.1 a table of built-in tools (`sys.info`, `fs.watch`, `exec.pwsh`, `reg.*`, `screen.capture`, …) | Four operations only: read, list, write, delete, inside one folder. A tool is a separate program the app talks to over `px1.tool`, not a built-in verb. The rest of the table was cut because each row is an authority this app would then have to defend, and the point of the folder line is that it does not have them. |
+| §8.1 `exec.pwsh` / `exec.cmd` | Not built, and not planned. An agent that can run PowerShell inside the folder can leave the folder; the jail would be decoration. |
+| §8.3 declarative YAML tools, hot reload, `requires` smuggling rules | Replaced by an approval list: a program is approved once, by the hash of its bytes, by a person, and only then does it exist as far as an agent is concerned (`crates/app/src/approval.rs`). A manifest that is code is still code; a hash at least says which code. |
+| §8.3 "first-run gate: a human clicks" | Built, without a click: `proxtrace tool PATH --trust` is the gate, the screen shows what is waiting, and a rebuilt tool needs approving again because the hash changed. |
+| §10 strikes, bans, pause, kill on an IP timeline | A per-session operation budget that refuses rather than counts, and the kill switch: closing the window stops the tunnel and the session with it. An IP is not an identity and a strike counter implies it is. |
+| §11 a TUI with mouse, command palette, approval modals | Four tabs, eight keys, no mouse, no modal. Approval is a thing you do from the command line before the app starts, not a question it asks you while an agent is waiting. |
+| §12 `proxtrace.yaml` with precedence chains | `settings.json` for the machine and `workspaces/<hash>/policy.json` for one folder, both exportable and importable, with a whole-file refusal on any key the build does not know (`crates/app/src/settings.rs`). |
+| §15 distribution with a signed update channel | The build carries no key for downloads, so installs and updates are refused with a reason rather than half-trusted. See D-46 in the decision record: a key whose other half is a laptop is not a trust root. |
+| §9.1 downloading and pinning the tunnel helper | Built and pinned. The pin is signed; without a release key a release build will not install one, which is the same decision as the line above. |
+
+What the spec gets exactly right, and what the code follows to the letter: the folder jail (§7.4), the record before
+the act (§12.2), the pairing code that never travels in a response (§5.4), signed and replay-protected requests
+(§6.3), and the refusal to let a second window exist.
 
 ---
 

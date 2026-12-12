@@ -22,6 +22,7 @@ pub enum RefusalKind {
     AlternateStream,
     TrailingDotOrSpace,
     ComponentTooLong,
+    Ignored,
 }
 
 impl RefusalKind {
@@ -39,6 +40,7 @@ impl RefusalKind {
             RefusalKind::AlternateStream => "px1.jail.alternate_stream",
             RefusalKind::TrailingDotOrSpace => "px1.jail.trailing_dot_or_space",
             RefusalKind::ComponentTooLong => "px1.jail.component_too_long",
+            RefusalKind::Ignored => "px1.jail.ignored",
         }
     }
 }
@@ -76,6 +78,9 @@ impl Admitted {
 pub struct Jail {
     root: String,
     case_insensitive: bool,
+    /// Patterns the workspace policy keeps out of reach. Empty means nothing is kept out, which is the default
+    /// because an ignore list that quietly exists is worse than one that was chosen.
+    ignores: Vec<String>,
 }
 
 impl Jail {
@@ -85,11 +90,59 @@ impl Jail {
         while root.ends_with('\\') || root.ends_with('/') {
             root.pop();
         }
-        Jail { root, case_insensitive }
+        Jail { root, case_insensitive, ignores: Vec::new() }
     }
 
     pub fn root(&self) -> &str {
         &self.root
+    }
+
+    pub fn ignores(&self) -> &[String] {
+        &self.ignores
+    }
+
+    /// The patterns come from the workspace policy, which a human edits. They are matched against the path after it
+    /// has been admitted, so an ignored path is refused with its own code rather than being confused with a path
+    /// that tried to leave the workspace.
+    pub fn with_ignores(mut self, patterns: Vec<String>) -> Self {
+        self.set_ignores(patterns);
+        self
+    }
+
+    /// Replace the patterns on a jail that is already in use. The kernel calls this when a person edits the policy
+    /// while the app is open, which is the only way an ignore list ever changes.
+    pub fn set_ignores(&mut self, patterns: Vec<String>) {
+        let case_insensitive = self.case_insensitive;
+        self.ignores = patterns
+            .into_iter()
+            .map(|pattern| {
+                let mut pattern = pattern.trim().replace('\\', "/");
+                while pattern.ends_with('/') {
+                    pattern.pop();
+                }
+                if pattern.is_empty() {
+                    return String::new();
+                }
+                // A pattern written without a separator means "at any depth", which is what a person means when
+                // they type .git or node_modules. One with a separator is relative to the workspace root, because a
+                // person who writes src/keys means src at the top. The check reads the pattern as written, before
+                // anything is appended to it.
+                let any_depth = !pattern.contains('/');
+                // A folder pattern means the folder and everything under it, said once rather than implied.
+                if !pattern.contains('*') {
+                    pattern.push_str("/**");
+                }
+                if any_depth {
+                    pattern = format!("**/{}", pattern);
+                }
+                if case_insensitive {
+                    pattern.to_lowercase()
+                } else {
+                    pattern
+                }
+            })
+            .filter(|pattern| !pattern.is_empty())
+            .collect();
     }
 
     /// Boundary one, lexical half.
@@ -147,6 +200,19 @@ impl Jail {
         }
 
         let relative = parts.join("\\");
+        let comparable = if self.case_insensitive {
+            relative.replace('\\', "/").to_lowercase()
+        } else {
+            relative.replace('\\', "/")
+        };
+        for pattern in &self.ignores {
+            if matches_pattern(pattern, &comparable) {
+                return Err(Refusal::new(
+                    RefusalKind::Ignored,
+                    "the workspace policy keeps this path out of reach",
+                ));
+            }
+        }
         let joined = if relative.is_empty() {
             self.root.clone()
         } else {
@@ -182,6 +248,41 @@ impl Jail {
             })
             .collect()
     }
+}
+
+/// One glob against one relative path, both with forward slashes.
+///
+/// `**` matches any number of segments, `*` and `?` match inside a segment and never across a separator. That is
+/// the whole language: a bigger one would need a document, and a document is how a rule gets a loophole.
+fn matches_pattern(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let path: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    matches_segments(&pattern, &path)
+}
+
+fn matches_segments(pattern: &[&str], path: &[&str]) -> bool {
+    match pattern.split_first() {
+        None => path.is_empty(),
+        Some((segment, rest)) if *segment == "**" => (0..=path.len()).any(|skip| matches_segments(rest, &path[skip..])),
+        Some((segment, rest)) => match path.split_first() {
+            None => false,
+            Some((first, remaining)) => matches_segment(segment, first) && matches_segments(rest, remaining),
+        },
+    }
+}
+
+fn matches_segment(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    fn walk(pattern: &[char], name: &[char]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some(('*', rest)) => (0..=name.len()).any(|skip| walk(rest, &name[skip..])),
+            Some(('?', rest)) => !name.is_empty() && walk(rest, &name[1..]),
+            Some((wanted, rest)) => name.split_first().is_some_and(|(first, remaining)| first == wanted && walk(rest, remaining)),
+        }
+    }
+    walk(&pattern, &name)
 }
 
 /// Device names, with or without an extension, including the superscript digit forms Windows also reserves.

@@ -1618,3 +1618,105 @@ existing, made better than the job's own comment made it.
   disagree with the declared version without the workflow refusing.
 - It does not prove the binary runs. Nothing on this machine can run a Windows executable, and the first execution
   of `proxtrace.exe` will be the owner's.
+
+---
+
+## Part 24. 1.0.0: the screen, the policy, and four open items closed
+
+10 December 2026. The last two phases are built and the four things left open in Part 22 are closed — three of them by
+building something and one by deciding not to. This part is the last one before the tag.
+
+**O-11 is closed first.** `spec/PROXTRACE-SPEC.md` now opens with a table that says, section by section, what the
+document designed and what the program does instead, and why each difference is a cut rather than an omission. The
+sections themselves are unchanged: a specification edited to match the code after the fact is worth nothing, and the
+interesting part is where the intention moved.
+
+### D-85. The screen is a screen, not a dashboard
+`crates/screen` is a pure renderer with no I/O that the tests can drive at any size, and `crates/app/src/live.rs` is the
+thing it draws. Four tabs, eight keys, one accent. The rules from Part 18 held: every line is built from pieces whose
+widths sum to the window, so nothing can overflow, and the sizes below `MIN_COLUMNS` are refused rather than drawn
+badly.
+
+Two things about it are decisions rather than layout:
+
+- **The window is the session.** `q` stops the tunnel, ends the kernel and prints that it did. An agent alone with a
+  machine nobody is watching is the failure this app exists to prevent, so there is no way to close the window and
+  leave the session running. `proxtrace serve` is the way to run without a window, and it says so on its own first
+  line.
+- **Quitting cannot leave a broken terminal.** Alternate screen and raw mode are restored by a guard, Control-C
+  arrives as a key rather than as a signal, and the input side is switched with `TCSANOW` rather than `TCSAFLUSH` so a
+  key pressed during startup is not thrown away. The output side clears `OPOST`, because a terminal that translates
+  the second byte of a line ending draws a stray return on every row — which is exactly what the first run looked like.
+
+The screen is tested the only way a screen can be: under a pseudo terminal from `script`, pressing keys, and reading
+the frames back (`crates/app/tests/living.rs`). Six tests, and they would be zero if the honest answer had been "it
+compiles".
+
+### D-86. Redaction happens before the hash, not after
+The privacy setting was first written as a wrapper around the sink, which is the obvious place and the wrong one: the
+chain's hash covers the detail, so redacting on the way out leaves every later link pointing at text that is not on
+disk and the file fails its own check. The filter now sits inside `Chain` (`crates/core/src/audit.rs`), applied to the
+detail before `rec` is computed, and a test proves a redacted two-record chain still verifies.
+
+That is worth a line because it is the shape of a bugs class: a security feature applied one layer too late looks like
+it works, and the test that would have caught it is the one that reads the file back and checks the chain.
+
+### D-87. A tool exists only after a person approved that exact file
+The install prompt was the last unbuilt security boundary: a tool runs with your rights, and naming a path on a
+command line is not the same as approving a program. So the app now keeps a list of approved tools with the blake3 of
+the bytes it saw (`crates/app/src/approval.rs`), and:
+
+- A tool that is not on the list is not started. The agent is offered no tools at all, and the line says which file
+  was left out and what to run to allow it.
+- The approval is by **hash, not by path**, so a tool that was rebuilt, edited, or swapped for another program is a
+  different program and has to be approved again. This is the whole difference between this and a PATH entry.
+- Approving starts the program once, under the same limits, to ask what it is called. Approving a file under a name
+  it does not answer to would make the list lie.
+- The output ends with the sentence that matters: *this says which file it is, not what it does.*
+
+### D-88. Installs and updates are on the record now (closes O-14)
+`helper add` and `update` write to `audit/installs.jsonl`, in the same chain shape as a session, in two records:
+`asked` before the file is put in place and `done` after. The chain resumes across runs by reading the last record
+back (`Chain::resuming` and `resume_from`), so two installs a month apart still verify as one file. A refused install
+leaves the `asked` line and no `done` line, which is the correct record of an attempt that did not happen.
+
+It is a separate file rather than part of a session because it is about the machine, not about a folder: an install
+happens before any folder is opened and an update happens after the one it was opened for is closed.
+
+### D-89. There is no release key, and that is the decision (closes O-12, O-13)
+A release build carries no key for downloads, so it refuses to install a helper or apply an update, and says why:
+
+```
+this build carries no key for downloads, so it cannot vouch for a helper. a release build carries one.
+```
+
+The three options were: generate a keypair on this machine and commit the private half (then the trust root is a file
+in a public repository); generate one and throw the private half away (then every install is impossible forever, and
+the binary pretends to have a trust root it cannot use); or carry none and refuse. The third is the only one that
+tells the truth. A key is a person, and there is no person behind this build to be that key.
+
+The consequence is stated rather than hidden: **v1.0.0 installs nothing and updates nothing by itself.** If you want a
+newer version, replace the file. `helper add` and `update` work in development builds against a development key, which
+proves the checking works and proves nothing about who made a file — and the app says so at the moment it does it.
+
+O-13 is closed the same way: an update has no address to check against because a self-updater that phones home is a
+decision about hosting, telemetry, and who can push a binary to your machine. `--from` is a path a person gave, and
+that is the smallest honest version.
+
+### D-90. What 1.0.0 means here
+Eight crates, 304 tests, no warnings, `cargo check --release` clean so the release-only branches compile. Phases 0
+through 6 built. The version number is not a claim about maturity; it is a claim that nothing in this repository is a
+stub, and the open items are closed in this record rather than carried.
+
+Three things are still absent and are meant to be:
+- **No release key**, per D-89, so no installs or updates from a release build.
+- **No Windows execution.** Nothing on this machine runs a Windows executable, so the `.exe` in the release is
+  compiled and zipped and has never been started. That sentence was true at 0.0.1 and is still true.
+- **A tool runs with your full rights.** The approval list says which file it is; the job object bounds its time and
+  its memory; no sandbox was built and none was promised. `README.md` says so in one line, and so does the screen.
+
+### Counting
+304 tests across 8 crates, in this order: 61 in the app's unit tests, 5 that drive the program, 16 edge cases, 8 under
+a pseudo terminal, 6 through a real tool; 43 in the core library with 9 foundation and 10 jail tests beside it; 45 in
+the server; 29 in the screen; 29 in the tunnel; 20 in the platform; 14 in the tools crate including the two in
+`px-find`. Every count in this record is from `cargo test --workspace` on this machine, not from memory.

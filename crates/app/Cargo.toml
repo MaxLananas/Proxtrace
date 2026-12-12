@@ -16,6 +16,7 @@ proxtrace-platform = { path = "../platform" }
 proxtrace-journal = { path = "../journal" }
 proxtrace-server = { path = "../server" }
 proxtrace-tunnel = { path = "../tunnel" }
+proxtrace-screen = { path = "../screen" }
 serde_json = "1"
 # Only the development build signs anything, but a release dependency list cannot be conditional on a profile, so
 # this travels with every build. It is already in the tree for the tunnel crate.

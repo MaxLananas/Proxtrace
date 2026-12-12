@@ -1,0 +1,489 @@
+//! The running session, seen from the person's side.
+//!
+//! One object holds everything that is live: the server, the tunnel, the tail of the record, the pairing code, the
+//! policy in force. Both ways of watching it are built on this. The screen draws it, and `serve` prints it, and
+//! neither of them owns any state of its own, which is why they cannot disagree about what is happening.
+//!
+//! The keys are deliberately few. Everything the app can do to a session from the keyboard is here, and there is no
+//! key that widens anything without saying so on screen afterwards.
+
+use crate::feed::{Line as RecordLine, Tail};
+use crate::handoff;
+use crate::settings::{self, Settings, WorkspacePolicy, ENFORCED};
+use proxtrace_screen::{FeedLine, JournalRow, Key, PolicyRow, RowState, Screen, SettingRow, Tab, View};
+use proxtrace_server::pairing::Notice;
+use proxtrace_server::Server;
+use proxtrace_tunnel::{ProcessLauncher, Supervisor, TunnelEvent};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// How many lines of the record the screen keeps. A session that fills this up is one where the file is the record
+/// and the screen is a window onto it, which is the arrangement the whole app is built around.
+const FEED_LIMIT: usize = 400;
+
+pub struct Live {
+    pub server: Arc<Mutex<Server>>,
+    pub notices: Receiver<Notice>,
+    pub supervisor: Option<Supervisor<ProcessLauncher>>,
+    pub feed: Vec<FeedLine>,
+    pub tail: Tail,
+    pub app_dir: PathBuf,
+    pub workspace: String,
+    pub settings: Settings,
+    pub policy: WorkspacePolicy,
+    pub code: Option<String>,
+    pub address: Option<String>,
+    pub tunnel: String,
+    pub tools: Vec<(String, String)>,
+    pub hint: String,
+    pub tab: Tab,
+    pub selected: usize,
+    /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
+    pub output: Vec<String>,
+    pub done: bool,
+    local: String,
+    handoff_printed: bool,
+}
+
+impl Live {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        server: Arc<Mutex<Server>>,
+        notices: Receiver<Notice>,
+        supervisor: Option<Supervisor<ProcessLauncher>>,
+        app_dir: PathBuf,
+        workspace: String,
+        settings: Settings,
+        policy: WorkspacePolicy,
+        tools: Vec<(String, String)>,
+        audit_path: PathBuf,
+        local: String,
+        started_ms: u64,
+    ) -> Live {
+        // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
+        // nobody waits for an agent that cannot arrive.
+        let local_only = supervisor.is_none();
+        Live {
+            server,
+            notices,
+            supervisor,
+            feed: Vec::new(),
+            tail: Tail::new(audit_path, started_ms),
+            app_dir,
+            workspace,
+            settings,
+            policy,
+            code: None,
+            address: None,
+            tunnel: if local_only { "none".to_string() } else { "starting".to_string() },
+            tools,
+            hint: String::new(),
+            tab: Tab::Session,
+            selected: 0,
+            output: Vec::new(),
+            done: false,
+            local,
+            handoff_printed: false,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Server> {
+        self.server.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Everything that has to happen between two frames: notices from the wire, events from the tunnel, and new
+    /// lines in the record.
+    pub fn pump(&mut self) {
+        self.pump_notices();
+        self.pump_tunnel();
+        self.pump_record();
+    }
+
+    fn pump_notices(&mut self) {
+        while let Ok(notice) = self.notices.try_recv() {
+            match notice {
+                Notice::Asking { name, code } => {
+                    self.code = Some(code.clone());
+                    self.hint = format!("{} is asking. read the code out to it.", name);
+                    self.output.push(format!("pairing: {} is asking. the code is {}", name, code));
+                    self.output
+                        .push("pairing: read that code to the agent you are talking to. nobody is admitted yet.".to_string());
+                }
+                Notice::Refused { name, code } => {
+                    self.hint = format!("{} was refused ({})", name, code);
+                    self.output.push(format!("pairing: {} was refused ({})", name, code));
+                }
+                Notice::Paired { name, public } => {
+                    self.code = None;
+                    self.hint = format!("{} is in", name);
+                    self.output.push(format!("paired: {}", name));
+                    self.output.push("session: admitted".to_string());
+                    match crate::paths::save_paired(&self.app_dir, &name, &public) {
+                        Ok(()) => self
+                            .output
+                            .push(format!("pairing: remembered, so {} comes back next time", name)),
+                        Err(reason) => self.output.push(format!("pairing: {}", reason)),
+                    }
+                }
+            }
+        }
+    }
+
+    fn pump_tunnel(&mut self) {
+        let now = proxtrace_server::now_ms();
+        let Some(supervisor) = self.supervisor.as_mut() else { return };
+        for event in supervisor.poll(now) {
+            match event {
+                TunnelEvent::Address { url, .. } => {
+                    self.tunnel = url.clone();
+                    self.address = Some(url.clone());
+                    self.output.push(format!("tunnel: {}", url));
+                    // A new address is a new address, so the note is printed again rather than edited. The session
+                    // itself survives: the pairing is the agent's key, not the address.
+                    self.handoff_printed = true;
+                    self.output
+                        .push("handoff: everything below is for the agent. paste it as it is.".to_string());
+                    for line in handoff::text(&url, &self.tools, false).lines() {
+                        self.output.push(line.to_string());
+                    }
+                }
+                TunnelEvent::Exited { code } => {
+                    self.tunnel = "down".to_string();
+                    self.output.push(format!("tunnel: helper stopped, code {:?}", code));
+                }
+                TunnelEvent::RestartScheduled { attempt, in_ms } => {
+                    self.tunnel = format!("restart {} in {}s", attempt, in_ms / 1000);
+                    self.output.push(format!("tunnel: restart {} in {} ms", attempt, in_ms));
+                }
+                TunnelEvent::GaveUp { reason } => {
+                    self.tunnel = "gave up".to_string();
+                    self.hint = format!("the tunnel gave up: {}", reason);
+                    self.output.push(format!("tunnel: gave up, {}", reason));
+                }
+                TunnelEvent::Stopped => {
+                    self.tunnel = "stopped".to_string();
+                    self.output.push("tunnel: stopped".to_string());
+                }
+            }
+        }
+    }
+
+    fn pump_record(&mut self) {
+        for RecordLine { at_ms, kind, detail } in self.tail.read() {
+            self.feed.push(FeedLine { at: self.tail.elapsed(at_ms), kind, detail });
+        }
+        if self.feed.len() > FEED_LIMIT {
+            let extra = self.feed.len() - FEED_LIMIT;
+            self.feed.drain(..extra);
+        }
+    }
+
+    /// The note for the agent, for the printed mode. The screen shows the address instead and the note is written
+    /// by hand from it.
+    pub fn print_handoff_if_idle(&mut self) {
+        if self.handoff_printed || self.supervisor.is_some() {
+            return;
+        }
+        self.handoff_printed = true;
+        let address = self.local.clone();
+        self.output.push("handoff: everything below is for the agent. paste it as it is.".to_string());
+        for line in handoff::text(&address, &self.tools, true).lines() {
+            self.output.push(line.to_string());
+        }
+    }
+
+    pub fn undo(&mut self) {
+        let now = proxtrace_server::now_ms();
+        let outcome = {
+            let server = self.lock();
+            let mut kernel = server.kernel();
+            kernel.undo_last(now)
+        };
+        match outcome {
+            Ok(undone) => {
+                self.hint = if undone.removed {
+                    format!("took back the creation of {}", undone.path)
+                } else {
+                    format!("put {} back as it was", undone.path)
+                };
+            }
+            Err(proxtrace_core::kernel::KernelError::NothingToUndo) => {
+                self.hint = "there is nothing left to take back".to_string();
+            }
+            Err(error) => self.hint = format!("{}: nothing was taken back", error.code()),
+        }
+    }
+
+    /// Turn one capability on or off, save it, and put it into force. A policy that only existed on disk would be a
+    /// setting that looks applied and is not.
+    pub fn set_capability(&mut self, capability: &str, on: bool) {
+        self.policy.set(capability, on);
+        match settings::save_policy(&self.app_dir, &self.workspace, &self.policy) {
+            Ok(()) => self.hint = format!("{} is now {}", capability, if on { "allowed" } else { "not allowed" }),
+            Err(reason) => {
+                self.hint = format!("{} was not saved: {}", capability, reason);
+                return;
+            }
+        }
+        let kernel_policy = self.policy.to_kernel();
+        let ignores = self.policy.ignore.clone();
+        let server = self.lock();
+        let mut kernel = server.kernel();
+        kernel.set_policy(kernel_policy);
+        kernel.set_ignores(ignores);
+    }
+
+    pub fn toggle_setting(&mut self, name: &str) {
+        match name {
+            "motion" => {
+                self.settings.motion = !self.settings.motion;
+                self.hint = format!("motion is {}", if self.settings.motion { "on" } else { "off" });
+            }
+            "privacy" => {
+                self.settings.privacy = match self.settings.privacy {
+                    settings::Privacy::Full => settings::Privacy::Redacted,
+                    settings::Privacy::Redacted => settings::Privacy::Full,
+                };
+                self.hint = format!(
+                    "privacy is {}. it applies to the next line written, not to the ones already there.",
+                    self.settings.privacy.as_str()
+                );
+            }
+            _ => return,
+        }
+        if let Err(reason) = settings::save_settings(&self.app_dir, &self.settings) {
+            self.hint = format!("not saved: {}", reason);
+        }
+    }
+
+    pub fn forget_agent(&mut self) {
+        self.lock().forget_agent();
+        self.code = None;
+        self.hint = "forgotten. the next agent has to pair from the beginning.".to_string();
+    }
+
+    /// Start the app with a policy read from disk. Called once, before anything is served.
+    pub fn apply_policy(&self) {
+        let server = self.lock();
+        let mut kernel = server.kernel();
+        kernel.set_policy(self.policy.to_kernel());
+        kernel.set_ignores(self.policy.ignore.clone());
+    }
+
+    /// Say something once, on the line the screen keeps for what a person should read next, and in the printed mode
+    /// as a line of its own. Used for the things the app knows before anything has happened.
+    pub fn say(&mut self, text: &str) {
+        self.hint = text.to_string();
+        self.output.push(text.to_string());
+    }
+
+    /// Stop the tunnel. Called when the window closes, so nothing outlives the session a person was watching.
+    pub fn stop(&mut self) {
+        if let Some(supervisor) = self.supervisor.as_mut() {
+            let _ = supervisor.stop();
+        }
+        self.supervisor = None;
+    }
+
+    pub fn take_output(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.output)
+    }
+
+    fn now(&self) -> u64 {
+        proxtrace_server::now_ms()
+    }
+}
+
+impl Screen for Live {
+    fn view(&self) -> View {
+        let (state, agent, ops, remaining, journal, limit) = {
+            let server = self.lock();
+            let kernel = server.kernel();
+            let agent = server.room().paired().map(|paired| paired.name.clone());
+            let journal = kernel.journal();
+            (
+                kernel.state().as_str().to_string(),
+                agent,
+                kernel.ops_seen().to_string(),
+                kernel.remaining().to_string(),
+                journal.entries().to_vec(),
+                journal.limit(),
+            )
+        };
+
+        let now = self.now();
+        let rows: Vec<JournalRow> = journal
+            .iter()
+            .rev()
+            .map(|entry| JournalRow {
+                path: entry.path.clone(),
+                state: if entry.undone { RowState::Undone } else { RowState::Live },
+                size: format!("{} B", entry.size()),
+                age: self.tail.age(entry.at_ms, now),
+            })
+            .collect();
+        let live = journal.iter().filter(|entry| !entry.undone).count();
+
+        let policy = ENFORCED
+            .iter()
+            .map(|(name, _)| {
+                let allowed = self.policy.allows(name);
+                PolicyRow {
+                    cap: name.to_string(),
+                    decision: if allowed { "allow" } else { "deny" }.to_string(),
+                    restrictive: !allowed,
+                }
+            })
+            .collect();
+
+        let settings_rows = vec![
+            SettingRow {
+                name: "privacy".to_string(),
+                value: self.settings.privacy.as_str().to_string(),
+                note: "what the record is allowed to keep".to_string(),
+            },
+            SettingRow {
+                name: "motion".to_string(),
+                value: if self.settings.motion { "on" } else { "off" }.to_string(),
+                note: "text may move when it does not fit".to_string(),
+            },
+            SettingRow {
+                name: "address".to_string(),
+                value: self.address.clone().unwrap_or_else(|| self.local.clone()),
+                note: if self.address.is_some() { "public" } else { "this machine only" }.to_string(),
+            },
+            SettingRow {
+                name: "folder".to_string(),
+                value: self.workspace.clone(),
+                note: String::new(),
+            },
+            SettingRow {
+                name: "tools".to_string(),
+                value: if self.tools.is_empty() {
+                    "none".to_string()
+                } else {
+                    self.tools.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>().join(", ")
+                },
+                note: String::new(),
+            },
+        ];
+
+        View {
+            workspace: self.workspace.clone(),
+            state,
+            agent,
+            address: self.address.clone(),
+            tunnel: self.tunnel.clone(),
+            code: self.code.clone(),
+            ops,
+            budget: remaining,
+            feed: self.feed.clone(),
+            journal: rows,
+            journal_room: format!("{} of {} writes can be taken back", live, limit),
+            policy,
+            ignores: self.policy.ignore.clone(),
+            settings: settings_rows,
+            tools: self.tools.clone(),
+            tab: self.tab,
+            selected: self.selected,
+            hint: self.hint.clone(),
+            motion: self.settings.motion,
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        match key {
+            Key::Character('q') | Key::Interrupt => self.done = true,
+            Key::Tab | Key::Right => {
+                self.tab = self.tab.next();
+                self.selected = 0;
+            }
+            Key::BackTab | Key::Left => {
+                self.tab = self.tab.previous();
+                self.selected = 0;
+            }
+            Key::Character('1') => {
+                self.tab = Tab::Session;
+                self.selected = 0;
+            }
+            Key::Character('2') => {
+                self.tab = Tab::Journal;
+                self.selected = 0;
+            }
+            Key::Character('3') => {
+                self.tab = Tab::Policy;
+                self.selected = 0;
+            }
+            Key::Character('4') => {
+                self.tab = Tab::Settings;
+                self.selected = 0;
+            }
+            Key::Up => {
+                self.selected = self.selected.saturating_sub(1);
+            }
+            Key::Down => {
+                let count = self.view().row_count();
+                if count > 0 && self.selected + 1 < count {
+                    self.selected += 1;
+                }
+            }
+            Key::Character('u') => self.undo(),
+            Key::Character('w') if self.tab == Tab::Policy => {
+                let on = !self.policy.allows("write");
+                self.set_capability("write", on);
+            }
+            Key::Character('r') if self.tab == Tab::Policy => {
+                let on = !self.policy.allows("read");
+                self.set_capability("read", on);
+            }
+            Key::Character('f') => self.forget_agent(),
+            Key::Character('m') if self.tab == Tab::Settings => self.toggle_setting("motion"),
+            Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
+            _ => {}
+        }
+    }
+
+    fn tick(&mut self) {
+        self.pump();
+    }
+
+    fn done(&self) -> bool {
+        self.done
+    }
+}
+
+/// How often the session is pumped. Ten times a second is fast enough that a key feels immediate and slow enough
+/// that a laptop fan does not notice.
+pub fn tick_period() -> Duration {
+    Duration::from_millis(100)
+}
+
+/// A short account of where things are, for a person opening the app for the first time.
+pub fn first_run_lines(workspace: &str) -> Vec<String> {
+    vec![
+        format!("this is the first run for {}", workspace),
+        "the folder is opened to one agent at a time, and nothing runs until an agent pairs.".to_string(),
+        "press 3 for the policy, 2 for what can be taken back, 1 for what is happening.".to_string(),
+        "q quits, and quitting stops the tunnel and the agent with it.".to_string(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_run_lines_do_not_promise_anything_that_is_not_there() {
+        let lines = first_run_lines("C:\\work");
+        assert!(lines[0].contains("C:\\work"));
+        assert!(lines.iter().any(|line| line.contains("pair")));
+        assert!(lines.iter().any(|line| line.contains("q quits")));
+    }
+
+    #[test]
+    fn the_tick_period_is_the_one_the_record_describes() {
+        assert_eq!(tick_period(), Duration::from_millis(100));
+    }
+}
