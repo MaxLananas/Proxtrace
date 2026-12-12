@@ -226,12 +226,28 @@ No code until the cause is known, at the owner's instruction.
    not being written, or is being written per-workspace and read machine-wide, or is keyed by a hash that changed
    between 1.8.3 and 1.8.5.
 
-**To settle it, two facts from the machine** (either answer decides which of the two bugs it is):
+**Answered 2026-12-13, so it is case 1 — the list is right and it is not a list of folders.**
 
-- The two folder names under `Documents\Proxtrace\`.
-- Whether `%APPDATA%\proxtrace\opened.json` (or `workspaces\` under it) names them — and its modification time.
+The folders in `Documents\Proxtrace` are `abc`, `test` and `yest`. The new one, `yest`, displays. `opened.json` reads:
 
-Nothing is changed on the machine to find out, and nothing is changed until the answer names the cause.
+```json
+{"last":"…\\Documents\\Proxtrace\\yest","opened":[{"at_ms":1797106518865,"path":"…\\Documents\\Proxtrace\\yest","times":1}],"schema":1}
+```
+
+One entry, one folder, `times: 1` — so `abc` and `test` have never been opened through the window, and the launcher is
+showing exactly what it remembers. Nothing is broken and nothing is being lost: **`o` on the launcher already opens any
+folder by path** (`Launcher::open_by_picking`), which is how `abc` and `test` get onto the list.
+
+**So the bug is discoverability, not memory.** A person who has made two folders by hand, or with `proxtrace init` in a
+terminal, sees a list of one and concludes the app cannot see them. Two candidate fixes, neither built:
+
+1. **Say what the list is.** One line under the heading: *"folders this machine has opened. `o` opens any other by
+   path."* Cheapest, and honest about what the list means.
+2. **Show the neighbours.** When the folder open last has a parent with other folders in it, list them greyed under a
+   heading *"also in Documents\Proxtrace, never opened here"*, and opening one adds it. More useful, and it puts the
+   folders a person actually made in front of them instead of behind a key they have to know. Costs a directory read and
+   a decision about what counts as a workspace — today there is no marker file, so any folder would qualify, which is
+   probably wrong (an agent working in a random folder would see a list of everything next to it).
 
 ---
 
@@ -313,7 +329,13 @@ holding `http://127.0.0.1:…` for an agent on another machine is worse than an 
 The hook is where `self.code = Some(...)` is set in `pump_notices`, and again wherever `self.address` is replaced while
 a code is pending.
 
-**The question before code:** which of the three?
+**Decided 2026-12-13: all three lines, automatically** (shape 1). The owner was shown the tradeoff above and chose it,
+which is their call to make — it is their machine and their agent. Recorded here so the code is not later "corrected"
+back to shape 2 by somebody reading `handoff.rs` and concluding the copy was an oversight: it was not, it was decided.
+
+What that means when it is built: the clipboard holds the address, the code and the session id the moment an agent starts
+asking, and the handoff note (`c`) keeps its own rule — the long note still has no code in it, because the person who
+pastes *that* one is pasting into a conversation that may be logged.
 
 ---
 
