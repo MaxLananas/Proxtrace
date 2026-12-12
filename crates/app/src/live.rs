@@ -49,6 +49,15 @@ pub struct Live {
     pub tool_rows: Vec<proxtrace_screen::ToolRow>,
     /// Whether there is a tunnel helper, and a fetch of one while it is running.
     pub helper: Helper,
+    /// What the jail keeps out: the person's policy list with the folder's own `.harnessignore` merged into it. This
+    /// is the list the kernel is given, so the two can never drift apart.
+    pub ignoring: Vec<String>,
+    /// What the folder's ignore file said, so the Policy tab can show that it was read.
+    pub folder_ignores: crate::workspace_ignore::FromFile,
+    /// One line about the folders lent to this session, in the words the policy tab uses.
+    pub lent_note: String,
+    /// The lent folders as read, so the kernel can be given exactly what the line above describes.
+    pub lent: crate::lend::Parsed,
     fetching: Option<std::sync::mpsc::Receiver<Progress>>,
     /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
     pub output: Vec<String>,
@@ -95,16 +104,31 @@ impl Live {
             reported: None,
             tool_rows: Vec::new(),
             helper: Helper::None,
+            ignoring: Vec::new(),
+            folder_ignores: crate::workspace_ignore::FromFile::default(),
+            lent_note: String::new(),
+            lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
             fetching: None,
             output: Vec::new(),
             done: false,
             local,
             handoff_printed: false,
         };
+        live.refresh_ignores();
         // The tools tab has something to show before a key is pressed. Cheap: no program is started for this.
         live.rescan_tools();
         live.helper = fetch::status(&live.app_dir);
         live
+    }
+
+    /// Re-read the folder's ignore file and rebuild the one list the jail uses. Called at the start and whenever the
+    /// person changes the policy, so a file added to the folder mid-session takes effect without a restart.
+    pub fn refresh_ignores(&mut self) {
+        self.folder_ignores = crate::workspace_ignore::read(std::path::Path::new(&self.workspace));
+        self.ignoring = crate::workspace_ignore::merge(&self.policy.ignore, &self.folder_ignores);
+        let lent = crate::lend::parse(&self.policy.lend, &self.workspace);
+        self.lent_note = lent.summary();
+        self.lent = lent;
     }
 
     fn lock(&self) -> MutexGuard<'_, Server> {
@@ -129,6 +153,12 @@ impl Live {
                     self.output.push(format!("pairing: {} is asking. the code is {}", name, code));
                     self.output
                         .push("pairing: read that code to the agent you are talking to. nobody is admitted yet.".to_string());
+                    // Somebody asking is the one event worth interrupting a person for: nothing else happens until a
+                    // human answers. The sound is made only if the machine has been quiet for a while, and what
+                    // happened is written down as well, because a person who is deaf in one ear and away from the
+                    // desk should not have to guess whether anything was said.
+                    let said = proxtrace_platform::notice::tell();
+                    self.output.push(format!("pairing: {}", said));
                 }
                 Notice::Refused { name, code } => {
                     self.hint = format!("{} was refused ({})", name, code);
@@ -247,11 +277,13 @@ impl Live {
             }
         }
         let kernel_policy = self.policy.to_kernel();
-        let ignores = self.policy.ignore.clone();
+        self.refresh_ignores();
+        let ignores = self.ignoring.clone();
         let server = self.lock();
         let mut kernel = server.kernel();
         kernel.set_policy(kernel_policy);
         kernel.set_ignores(ignores);
+        kernel.set_lent(self.lent.lent.clone());
     }
 
     pub fn toggle_setting(&mut self, name: &str) {
@@ -425,7 +457,8 @@ impl Live {
         let server = self.lock();
         let mut kernel = server.kernel();
         kernel.set_policy(self.policy.to_kernel());
-        kernel.set_ignores(self.policy.ignore.clone());
+        kernel.set_ignores(self.ignoring.clone());
+        kernel.set_lent(self.lent.lent.clone());
     }
 
     /// Say something once, on the line the screen keeps for what a person should read next, and in the printed mode
@@ -553,7 +586,9 @@ impl Screen for Live {
             journal: rows,
             journal_room: format!("{} of {} writes can be taken back", live, limit),
             policy,
-            ignores: self.policy.ignore.clone(),
+            ignores: self.ignoring.clone(),
+            folder_ignore_note: self.folder_ignores.summary(),
+            lent_note: self.lent_note.clone(),
             settings: settings_rows,
             tool_rows: self.tool_rows.clone(),
             tools: self.tools.clone(),

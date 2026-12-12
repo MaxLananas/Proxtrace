@@ -234,6 +234,12 @@ fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height:
     if row + 1 < top + height {
         frame.set(row + 1, &format!("{}kept out: {}{}", DIM, ignores, RESET));
     }
+    if !view.folder_ignore_note.is_empty() && row + 2 < top + height {
+        frame.set(row + 2, &format!("{}{}{}", DIM, view.folder_ignore_note, RESET));
+    }
+    if !view.lent_note.is_empty() && row + 3 < top + height {
+        frame.set(row + 3, &format!("{}{}{}", DIM, view.lent_note, RESET));
+    }
 }
 
 /// The tools tab: what an agent can call, and what in the folder is waiting for a decision. Built-in tools first,

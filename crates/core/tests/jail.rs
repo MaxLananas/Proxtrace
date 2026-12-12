@@ -182,3 +182,71 @@ fn an_empty_pattern_is_not_a_rule_that_refuses_everything() {
     j.set_ignores(vec!["".to_string(), "  ".to_string(), "/".to_string()]);
     assert!(j.admit("anything.txt").is_ok());
 }
+
+/// A lent folder is outside the workspace, so every case here is one where the lexical half is being asked to open a
+/// door that does not lead inside the root. The name the agent types is `@name`, and nothing else reaches it.
+fn with_a_lent_folder() -> Jail {
+    jail().with_lent(vec![proxtrace_core::jail::Lent {
+        name: "invoices".to_string(),
+        root: "D:\\paperwork\\invoices".to_string(),
+    }])
+}
+
+#[test]
+fn a_lent_folder_is_reachable_under_its_name_and_lands_where_it_says() {
+    let j = with_a_lent_folder();
+    let admitted = j.admit("@invoices/march.pdf").expect("a lent path was refused");
+    assert_eq!(admitted.joined, "D:\\paperwork\\invoices\\march.pdf");
+    assert_eq!(admitted.relative, "@invoices\\march.pdf");
+    assert_eq!(admitted.lent.as_deref(), Some("invoices"));
+
+    // The folder itself can be listed, which is what an agent does first.
+    let top = j.admit("@invoices").expect("the lent root itself was refused");
+    assert_eq!(top.joined, "D:\\paperwork\\invoices");
+    assert!(top.is_root());
+
+    // Case does not matter on Windows, and it does not matter here either.
+    assert!(j.admit("@Invoices/march.pdf").is_ok());
+}
+
+#[test]
+fn a_lent_folder_cannot_be_used_to_climb_out_of_itself_or_into_anything_else() {
+    let j = with_a_lent_folder();
+    for (path, kind) in [
+        ("@invoices/../../etc/passwd", RefusalKind::ParentEscape),
+        ("@invoices/directory/../../..", RefusalKind::ParentEscape),
+        ("@invoices/C:\\Windows\\win.ini", RefusalKind::DriveLetter),
+        ("@invoices//Windows", RefusalKind::Rooted),
+        ("@invoices/CON", RefusalKind::ReservedName),
+        ("@invoices/file.txt:stream", RefusalKind::AlternateStream),
+        ("@other/march.pdf", RefusalKind::UnknownLend),
+        ("@", RefusalKind::UnknownLend),
+    ] {
+        assert_eq!(j.admit(path).unwrap_err().code(), kind.code(), "{}", path);
+    }
+}
+
+#[test]
+fn without_a_lend_the_at_sign_names_nothing_and_an_at_sign_later_is_ordinary() {
+    let plain = jail();
+    assert_eq!(plain.admit("@invoices/march.pdf").unwrap_err().code(), "px1.jail.unknown_lend");
+    // Inside the workspace, an at sign in the middle of a name is just a character.
+    assert!(plain.admit("notes/@home.txt").is_ok());
+}
+
+#[test]
+fn the_workspace_ignore_list_does_not_reach_into_a_lent_folder() {
+    // The list is written in workspace terms (src/keys, node_modules), so applying it to somebody else's folder would
+    // hide a file nobody asked to hide.
+    let j = with_a_lent_folder().with_ignores(vec!["src".to_string()]);
+    assert!(j.admit("@invoices/src/readme.txt").is_ok());
+}
+
+#[test]
+fn the_real_path_check_accepts_the_workspace_and_the_lent_folder_and_nothing_else() {
+    let j = with_a_lent_folder();
+    assert!(j.contains_final("C:\\Users\\owner\\proxtrace-workspace\\src\\main.rs"));
+    assert!(j.contains_final("D:\\paperwork\\invoices\\march.pdf"));
+    assert!(!j.contains_final("D:\\paperwork\\other\\march.pdf"));
+    assert!(!j.contains_final("C:\\Users\\owner\\elsewhere\\x"));
+}

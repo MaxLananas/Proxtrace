@@ -325,6 +325,40 @@ impl Server {
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
             }
+            "/px1/fs/search" => {
+                if !post {
+                    return method_only();
+                }
+                let body: Value = match serde_json::from_slice(&parsed.body) {
+                    Ok(v) => v,
+                    Err(_) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                };
+                let Some(needle) = string_field(&body, "needle") else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                // No path means the top of the workspace, which is what an agent searching "the project" means.
+                let path = string_field(&body, "path").unwrap_or_default();
+                match self.kernel().search(now_ms, &path, &needle) {
+                    Ok(found) => json_response(
+                        200,
+                        "OK",
+                        ok(
+                            id,
+                            now_ms,
+                            json!({
+                                "hits": found.hits.iter().map(|hit| json!({
+                                    "path": hit.path,
+                                    "line": hit.line,
+                                    "text": hit.text,
+                                })).collect::<Vec<_>>(),
+                                "files": found.files_looked_at,
+                                "stopped_early": found.stopped_early,
+                            }),
+                        ),
+                    ),
+                    Err(error) => kernel_refusal(error, id, now_ms),
+                }
+            }
             "/px1/fs/stat" => {
                 if !post {
                     return method_only();
@@ -408,6 +442,9 @@ impl Server {
                     .collect::<serde_json::Map<String, Value>>();
                 let tools = self.tool_list();
                 let builtin = proxtrace_core::caps::builtin_tools();
+                // Folders outside the workspace a person lent, by the names the agent may type. The list is what the
+                // jail enforces, and the folder behind each one is deliberately not named here.
+                let lent = kernel.lent_names();
                 drop(kernel);
                 json_response(
                     200,
@@ -424,6 +461,7 @@ impl Server {
                             "caps": caps,
                             "builtin": builtin,
                             "tools": tools,
+                            "lent": lent,
                         }),
                     ),
                 )
@@ -628,7 +666,7 @@ fn string_field(body: &Value, name: &str) -> Option<String> {
 fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
     let status = match &error {
         KernelError::NotAdmitted | KernelError::Paused => 403,
-        KernelError::Jail(_) | KernelError::OutsideRoot => 403,
+        KernelError::Jail(_) | KernelError::OutsideRoot | KernelError::LentReadOnly => 403,
         KernelError::Denied(_) | KernelError::NeedsApproval(_) => 403,
         KernelError::BudgetExhausted => 429,
         KernelError::Audit(_) => 503,
@@ -639,6 +677,8 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         // The request was well formed and describes something that is not there, or is there four times. That is a
         // conflict the agent can fix by itself, which is why it is not a 500.
         KernelError::Ambiguous(_) => 409,
+        // The request was well formed and asked for nothing. That is the agent's to fix.
+        KernelError::EmptyNeedle => 400,
         KernelError::Platform(_) => 500,
     };
     let reason = match status {

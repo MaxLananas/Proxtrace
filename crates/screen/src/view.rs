@@ -168,6 +168,10 @@ pub struct View {
     pub journal_room: String,
     pub policy: Vec<PolicyRow>,
     pub ignores: Vec<String>,
+    /// One line about the folder's own ignore file, so a person can see it was read and what it contributed.
+    pub folder_ignore_note: String,
+    /// One line about the folders lent to this session.
+    pub lent_note: String,
     pub settings: Vec<SettingRow>,
     pub tool_rows: Vec<ToolRow>,
     pub tools: Vec<(String, String)>,
@@ -195,6 +199,8 @@ impl Default for View {
             journal_room: String::new(),
             policy: Vec::new(),
             ignores: Vec::new(),
+            folder_ignore_note: String::new(),
+            lent_note: String::new(),
             settings: Vec::new(),
             tool_rows: Vec::new(),
             tools: Vec::new(),

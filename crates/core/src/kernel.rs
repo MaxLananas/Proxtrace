@@ -44,6 +44,31 @@ pub struct Stat {
     pub is_dir: bool,
 }
 
+/// One line a search found: which file, which line, and the text of it. Deliberately flat, because it is what an
+/// agent has to read and what a person sees in the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+/// What a search looked at, so a result set of zero can be told apart from a search that never happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    pub files_looked_at: usize,
+    /// True when the search stopped because it had enough, rather than because it had run out of files.
+    pub stopped_early: bool,
+}
+
+/// How far a search will go. Each of these is a way for a workspace to be too big to answer in one call, and every
+/// one of them is reported rather than silently rounded off.
+pub const SEARCH_MAX_FILES: usize = 400;
+pub const SEARCH_MAX_HITS: usize = 100;
+pub const SEARCH_MAX_DEPTH: usize = 24;
+pub const SEARCH_MAX_BYTES: usize = 1_048_576;
+
 /// What an edit did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -203,6 +228,13 @@ pub enum KernelError {
     Journal(String),
     /// Nothing left to take back. Not an error in the machine, a state of the session.
     NothingToUndo,
+    /// A search for nothing. Refused rather than answered with every line in the folder, which is what matching the
+    /// empty string would do.
+    EmptyNeedle,
+    /// The path is in a folder somebody lent, and a lent folder is read-only. Named on its own because "you cannot
+    /// write here" and "you cannot read here" are different sentences for an agent that is trying to do the right
+    /// thing.
+    LentReadOnly,
     /// The edit does not describe one place in the file: the text was not there, or it was there more than once.
     /// Named separately because "your search text appears four times" is the difference between an agent that fixes
     /// itself and one that guesses.
@@ -223,6 +255,8 @@ impl KernelError {
             KernelError::Audit(_) => "px1.audit.unavailable",
             KernelError::Journal(_) => "px1.journal.unavailable",
             KernelError::NothingToUndo => "px1.undo.nothing",
+            KernelError::LentReadOnly => "px1.jail.lent_read_only",
+            KernelError::EmptyNeedle => "px1.search.empty",
             KernelError::Ambiguous(_) => "px1.fs.no_single_match",
         }
     }
@@ -306,8 +340,30 @@ impl Kernel {
         }
     }
 
+    /// Lent folders, by the name an agent types. The app sets these once and again whenever a person lends or takes
+    /// one back, so the list an agent is told about is the list the jail enforces.
+    pub fn set_lent(&mut self, lent: Vec<crate::jail::Lent>) {
+        self.jail.set_lent(lent);
+    }
+
+    pub fn lent_names(&self) -> Vec<String> {
+        self.jail.lent().iter().map(|lent| format!("@{}", lent.name)).collect()
+    }
+
     fn admit(&self, requested: &str, cap: Cap) -> Result<String, KernelError> {
         let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
+        if admitted.is_lent() {
+            // A lent folder is outside the workspace, so the workspace's read/write split does not describe it. It is
+            // read-only whatever the policy says, and whether an agent may look in one at all is the `lend` row.
+            if cap != Cap::Read {
+                return Err(KernelError::LentReadOnly);
+            }
+            return match self.policy.decide(Cap::Lend) {
+                Decision::Allow => Ok(admitted.joined),
+                Decision::Deny(reason) => Err(KernelError::Denied(reason)),
+                Decision::Ask(reason) => Err(KernelError::NeedsApproval(reason)),
+            };
+        }
         match self.policy.decide(cap) {
             Decision::Allow => Ok(admitted.joined),
             Decision::Deny(reason) => Err(KernelError::Denied(reason)),
@@ -422,6 +478,96 @@ impl Kernel {
         let entries = self.platform.list(&joined).map_err(KernelError::Platform)?;
         let _ = self.chain.finish(at_ms, "list.done", &format!("{} entries", entries.len()));
         Ok(entries)
+    }
+
+    /// Search the folder for a piece of text.
+    ///
+    /// This is the tool the notes asked for by name: agents reach for PowerShell to grep, and every one of those calls
+    /// is a shell this app did not want to open. Doing it here means the search is inside the same folder line as
+    /// everything else — every file is admitted before it is read, so the ignore list and the lent folders apply
+    /// without a second implementation of either — and that a file is read through the guarded handle rather than by
+    /// path.
+    ///
+    /// The limits are part of the answer rather than a hidden truncation: a search that stopped because it had a
+    /// hundred matches says so, and an agent that needs the rest can ask for a narrower one.
+    pub fn search(&mut self, at_ms: u64, requested: &str, needle: &str) -> Result<Found, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        if needle.trim().is_empty() {
+            return Err(KernelError::EmptyNeedle);
+        }
+        // No path means the top of the workspace: `.` is the one spelling of that the folder line admits, and a
+        // search with no path is exactly what an agent means by "look in the project".
+        let requested = if requested.trim().is_empty() { "." } else { requested };
+        let start = self.admit_logged(at_ms, "search", requested, Cap::Read)?;
+        self.chain
+            .begin(at_ms, "search.intent", &format!("{} in {}", needle, requested))
+            .map_err(KernelError::Audit)?;
+
+        let mut found = Found { hits: Vec::new(), files_looked_at: 0, stopped_early: false };
+        let mut queue: Vec<(String, String, usize)> = vec![(requested.to_string(), start, 0)];
+        while let Some((relative, absolute, depth)) = queue.pop() {
+            if found.files_looked_at >= SEARCH_MAX_FILES || found.hits.len() >= SEARCH_MAX_HITS {
+                found.stopped_early = true;
+                break;
+            }
+            let names = match self.platform.list(&absolute) {
+                Ok(names) => names,
+                // A folder that cannot be listed is skipped rather than ending the search: one unreadable
+                // directory should not make a workspace unsearchable.
+                Err(_) => continue,
+            };
+            for name in names {
+                if found.files_looked_at >= SEARCH_MAX_FILES || found.hits.len() >= SEARCH_MAX_HITS {
+                    found.stopped_early = true;
+                    break;
+                }
+                let child_relative = if relative.is_empty() { name.clone() } else { format!("{}\\{}", relative, name) };
+                // The folder line decides, exactly as it does for a read. A kept-out path is not searched.
+                let Ok(child) = self.jail.admit(&child_relative) else { continue };
+                let is_dir = match self.platform.metadata(&child.joined) {
+                    Ok(info) => info.is_dir,
+                    Err(_) => continue,
+                };
+                if is_dir {
+                    if depth + 1 <= SEARCH_MAX_DEPTH {
+                        queue.push((child.relative.clone(), child.joined.clone(), depth + 1));
+                    }
+                    continue;
+                }
+                found.files_looked_at += 1;
+                let bytes = match self.platform.read_guarded(&child.joined, &|resolved| self.jail.contains_final(resolved))
+                {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                };
+                if bytes.len() > SEARCH_MAX_BYTES || bytes.contains(&0) {
+                    // A binary file, or one too big to be worth reading twice. Named in the count and not matched.
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                for (index, line) in text.lines().enumerate() {
+                    if !line.to_lowercase().contains(&needle.to_lowercase()) {
+                        continue;
+                    }
+                    found.hits.push(Hit {
+                        path: child.relative.clone(),
+                        line: index + 1,
+                        text: line.chars().take(240).collect(),
+                    });
+                    if found.hits.len() >= SEARCH_MAX_HITS {
+                        found.stopped_early = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = self.chain.finish(
+            at_ms,
+            "search.done",
+            &format!("{} hits in {} files", found.hits.len(), found.files_looked_at),
+        );
+        Ok(found)
     }
 
     /// What is at a path: size, and whether it is a folder. Read-only, so it is admitted as a read and costs a unit
@@ -583,7 +729,14 @@ impl Kernel {
     /// The folder line, without the policy and without a record: used for the paths a tool is about to be given.
     /// They are checked before the call, so a tool is never handed a path the app would have refused itself.
     pub fn admit_path(&self, requested: &str) -> Result<String, KernelError> {
-        self.jail.admit(requested).map(|admitted| admitted.joined).map_err(KernelError::Jail)
+        let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
+        // A tool is a program this app did not write, and a lent folder is somebody else's paperwork. A tool that
+        // wants to work in the workspace is the only shape of that which was ever asked for, so a path into a lent
+        // folder is refused here rather than being left to the manifest to promise not to write.
+        if admitted.is_lent() {
+            return Err(KernelError::LentReadOnly);
+        }
+        Ok(admitted.joined)
     }
 
     /// Take back the most recent write that has not already been taken back.

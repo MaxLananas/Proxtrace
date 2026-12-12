@@ -923,3 +923,55 @@ fn sys_info_says_what_the_machine_is_and_nothing_about_the_person_on_it() {
     assert_eq!(keys.len(), 5, "{:?}", keys);
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// The search tool, over the wire. The point of it existing is that an agent does not have to open a shell to find a
+/// line, so the test is about the answer being usable: which file, which line, and the text.
+#[test]
+fn a_search_finds_a_line_and_says_which_file_it_was_in() {
+    let (mut server, key, base, _root) = server_for("search", read_write_policy());
+    let raw = envelope(
+        &key,
+        "POST",
+        "/px1/fs/search",
+        br#"{"path":"","needle":"hello"}"#,
+        NOW,
+        "n1",
+    );
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200);
+    let body = body_of(&response);
+    let hits = body["result"]["hits"].as_array().expect("hits");
+    assert_eq!(hits.len(), 1, "{}", body);
+    assert_eq!(hits[0]["path"], "hello.txt");
+    assert_eq!(hits[0]["line"], 1);
+    assert_eq!(hits[0]["text"], "hello from the workspace");
+    assert_eq!(body["result"]["stopped_early"], false);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_search_for_nothing_is_refused_rather_than_answered_with_the_whole_folder() {
+    let (mut server, key, base, _root) = server_for("search-empty", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/search", br#"{"path":"","needle":"  "}"#, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 400);
+    assert_eq!(body_of(&response)["error"]["code"], "px1.search.empty");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_search_does_not_reach_a_file_the_policy_keeps_out() {
+    let (mut server, key, base, root) = server_for("search-ignored", read_write_policy());
+    // The same words in two files, one of them kept out. Only one may come back.
+    std::fs::write(std::path::Path::new(&root).join("keep.txt"), b"the same words").unwrap();
+    std::fs::write(std::path::Path::new(&root).join("kept-out.txt"), b"the same words").unwrap();
+    server.kernel().set_ignores(vec!["kept-out.txt".to_string()]);
+
+    let raw = envelope(&key, "POST", "/px1/fs/search", br#"{"path":"","needle":"same words"}"#, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200);
+    let hits = body_of(&response)["result"]["hits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(hits.len(), 1, "{:?}", hits);
+    assert_eq!(hits[0]["path"], "keep.txt");
+    std::fs::remove_dir_all(&base).ok();
+}

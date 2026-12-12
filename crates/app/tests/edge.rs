@@ -848,3 +848,136 @@ fn a_tool_whose_bytes_changed_is_no_longer_approved() {
     let outcome = run(&app, &["tools"]);
     assert!(outcome.said("changed since approval"), "{}", outcome.everything());
 }
+
+/// A policy is kept per folder, under a folder named by the hash of the workspace path, so the test reads whichever
+/// one was written rather than recomputing the name.
+fn the_policy_file(app_dir: &Path) -> PathBuf {
+    let spaces = app_dir.join("workspaces");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&spaces).expect("the app wrote no policy folder") {
+        let entry = entry.unwrap();
+        let candidate = entry.path().join("policy.json");
+        if candidate.is_file() {
+            found.push(candidate);
+        }
+    }
+    assert_eq!(found.len(), 1, "expected one policy file, found {:?}", found);
+    found.remove(0)
+}
+
+#[test]
+fn a_folder_outside_the_workspace_is_lent_by_one_command_and_taken_back_by_one_command() {
+    let dir = scratch("lend");
+    let app = dir.join("app");
+    let workspace = dir.join("work");
+    let papers = dir.join("papers");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(papers.join("2024")).unwrap();
+    std::fs::create_dir_all(workspace.join("inside")).unwrap();
+    let workspace = workspace.to_string_lossy().to_string();
+    let papers = papers.to_string_lossy().to_string();
+
+    let lent = run(&app, &["lend", &papers, "paperwork", "--workspace", &workspace]);
+    assert_eq!(lent.code, 0, "{}", lent.everything());
+    assert!(lent.out.contains("lent as @paperwork"), "{}", lent.out);
+    assert!(lent.out.contains("read only"), "{}", lent.out);
+
+    // The list is in the policy file, so it survives the program: this is the whole point of writing it down.
+    let policy = std::fs::read_to_string(the_policy_file(&app)).unwrap();
+    assert!(policy.contains("paperwork"), "{}", policy);
+
+    // The same name twice is refused rather than pointed at a second folder.
+    let again = run(&app, &["lend", &papers, "paperwork", "--workspace", &workspace]);
+    assert_ne!(again.code, 0);
+    assert!(again.said("already lent"), "{}", again.everything());
+
+    // A folder inside the workspace does not need lending, and is refused with the reason rather than by silence.
+    let inside = run(&app, &["lend", &format!("{}/inside", workspace), "--workspace", &workspace]);
+    assert_ne!(inside.code, 0);
+    assert!(inside.said("already open"), "{}", inside.everything());
+
+    let back = run(&app, &["unlend", "@paperwork", "--workspace", &workspace]);
+    assert_eq!(back.code, 0, "{}", back.everything());
+    assert!(back.out.contains("taken back"), "{}", back.out);
+    // Only the line went away; the folder is untouched.
+    assert!(papers.is_empty() || Path::new(&papers).join("2024").is_dir());
+    let policy = std::fs::read_to_string(the_policy_file(&app)).unwrap();
+    assert!(!policy.contains("paperwork"), "{}", policy);
+
+    // Taking back the same one twice says nothing is there rather than pretending.
+    let twice = run(&app, &["unlend", "paperwork", "--workspace", &workspace]);
+    assert_ne!(twice.code, 0);
+    assert!(twice.said("nothing is lent as"), "{}", twice.everything());
+}
+
+#[test]
+fn the_window_and_the_command_line_agree_that_nothing_is_lent_by_default() {
+    let dir = scratch("lend-default");
+    let app = dir.join("app");
+    let workspace = dir.join("work");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = workspace.to_string_lossy().to_string();
+    let policy = run(&app, &["policy", "--workspace", &workspace]);
+    assert_eq!(policy.code, 0, "{}", policy.everything());
+    assert!(policy.out.contains("lent: nothing"), "{}", policy.out);
+    // And lending is not on either, so a lent folder would still be out of reach until a person turns it on.
+    assert!(!policy.out.contains("lent: ") || !policy.out.contains(", lend"), "{}", policy.out);
+}
+
+/// The fingerprint of the development key this build carries, as `proxtrace key` prints it.
+const DEV_FINGERPRINT: &str = "3EF0 8959";
+
+#[test]
+fn an_update_signed_by_a_key_this_machine_never_saw_is_refused_with_both_fingerprints() {
+    let app = scratch("keychange");
+    let payload = b"a newer program";
+    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
+    manifest["payload"] = serde_json::json!("next.bin");
+    let path = write_pin(&app, "update.json", &manifest);
+    std::fs::write(app.join("next.bin"), payload).unwrap();
+
+    // This machine last accepted a different key, so this manifest is signed by somebody else as far as it knows.
+    std::fs::write(
+        app.join("keys.json"),
+        serde_json::json!({ "schema": 1, "release": "9C11 0022", "history": ["9C11 0022"] }).to_string(),
+    )
+    .unwrap();
+
+    let refused = run(&app, &["update", "--from", path.to_str().unwrap(), "--check"]);
+    assert_eq!(refused.code, 1, "{}", refused.everything());
+    assert!(refused.said("signed by a different key"), "{}", refused.everything());
+    assert!(refused.said("9C11 0022"), "{}", refused.everything());
+    assert!(refused.said(DEV_FINGERPRINT), "{}", refused.everything());
+    // A refusal is not a lower grade of update: it did not fall back to checking the hash and calling it a day.
+    assert!(!refused.said("matching the signed update"), "{}", refused.everything());
+
+    // Saying so on purpose is the way through, and it is one command with the fingerprint typed into it.
+    let trusted = run(&app, &["key", "trust", "3ef08959", "--yes"]);
+    assert_eq!(trusted.code, 0, "{}", trusted.everything());
+    assert!(trusted.said("accepted by hand"), "{}", trusted.everything());
+
+    let accepted = run(&app, &["update", "--from", path.to_str().unwrap(), "--check"]);
+    assert_eq!(accepted.code, 0, "{}", accepted.everything());
+    assert!(accepted.said("checked only"), "{}", accepted.everything());
+}
+
+#[test]
+fn a_key_change_is_not_accepted_by_a_command_that_only_reads() {
+    let app = scratch("keyread");
+    let before = run(&app, &["key"]);
+    assert_eq!(before.code, 0, "{}", before.everything());
+    assert!(before.said("release key:"), "{}", before.everything());
+    assert!(before.said("nothing yet"), "{}", before.everything());
+
+    // Without --yes it explains and stops. Nothing is written, so the next answer is the same as the first.
+    let might = run(&app, &["key", "trust", "9C11 0022"]);
+    assert_eq!(might.code, 0, "{}", might.everything());
+    assert!(might.said("add --yes"), "{}", might.everything());
+    let after = run(&app, &["key"]);
+    assert!(after.said("nothing yet"), "{}", after.everything());
+
+    // A fingerprint that is not one is refused rather than pinned.
+    let nonsense = run(&app, &["key", "trust", "hello", "--yes"]);
+    assert_ne!(nonsense.code, 0, "{}", nonsense.everything());
+    assert!(nonsense.said("is not a fingerprint"), "{}", nonsense.everything());
+}

@@ -768,7 +768,7 @@ death** (§13.3–13.4) and has a dedicated reviewer checklist in `CONTRIBUTING.
 
 ## 08. Tools
 
-### 8.1 Built-in surface (as built, 1.3.0)
+### 8.1 Built-in surface (as built, 1.4.0)
 
 This table is the wire as it exists, not as it was planned. The original v1 list is kept at the end of the section as
 the map of what is still missing, because a specification that quietly forgets half its surface is how a product ends
@@ -778,6 +778,7 @@ up with an agent calling endpoints that answer 404.
 |---|---|---|
 | `POST /px1/fs/list` | read | names in a folder inside the workspace |
 | `POST /px1/fs/read` | read | bytes as text, or base64 when the file is not text |
+| `POST /px1/fs/search` | read | find a needle in the folder or one part of it: file, line number and text, with the limits in the answer |
 | `POST /px1/fs/stat` | read | size and kind, without pulling the file through the session |
 | `POST /px1/fs/write` | write | replace a file whole, journalled first |
 | `POST /px1/fs/edit` | write | replace one piece of text, refusing unless it appears exactly as often as asked |
@@ -794,8 +795,68 @@ both directions: text that is not there changes nothing, and text that appears f
 changes nothing and says how many times it was found. An agent that meant one place and hit four is the exact failure
 this endpoint exists to prevent, and the refusal is a 409 with `px1.fs.no_single_match` so the agent can fix itself.
 
+`fs.search` is the one the notes asked for by name. Every agent that wants to find a line reaches for `grep`, and on
+Windows that means PowerShell, which is a shell this app does not want to open. So the search is a tool: it walks the
+folder through the same folder line as every read (an ignored path is not searched, a lent folder is, read-only), reads
+each file through the guarded handle rather than by path, skips anything over 1 MiB or containing a zero byte, and comes
+back with `path`, `line` and `text`. The limits are in the answer rather than hidden in a truncation: at most 400 files
+looked at, 100 hits, 24 folders deep, and `stopped_early: true` says the search ran out of room rather than out of
+matches. A needle of nothing but spaces is refused with `px1.search.empty`, because matching the empty string would
+return the folder.
+
 `GET /px1/self` is how an agent finds out what it can do instead of guessing. It is also the same catalogue the
 window's Tools tab draws, from one list in `crates/core/src/caps.rs`, so the screen and the wire cannot disagree.
+
+### 8.2b Folders lent from outside the workspace (added in 1.4.0)
+
+The notes wanted a `.harnessallow`: a file where a person lists a folder the agent may also reach. The instinct is
+right and the placement is the problem — the workspace is writable by the agent, so a file in it that grants access is
+a permission slip the prisoner can sign. The resolution:
+
+- **The list is not in the workspace.** It is `lend` in the folder's own `policy.json`, in the app's directory, edited
+  by `proxtrace lend PATH [ASNAME] --workspace DIR` and taken back by `proxtrace unlend NAME --workspace DIR`. The
+  Policy tab shows it.
+- **A lent folder has a name**, because a path is a terrible thing to type: `@paperwork/march.pdf`, `@invoices` for the
+  folder itself. A leading `@` names a lent folder and nothing else; an `@` anywhere else is an ordinary character.
+- **It is read only.** `fs.write`, `fs.edit`, `fs.mkdir`, `fs.delete` and `undo` into a lent path are refused with
+  `px1.jail.lent_read_only`, whatever the policy says. A tool's path arguments are refused the same way, because a tool
+  is a program this app did not write.
+- **Using one is its own capability.** `lend` is a policy row and is off by default, so lending a folder and letting an
+  agent read it are two decisions rather than one.
+- **The same folder line applies.** `..` still climbs nowhere, drive letters and device names are still refused, and the
+  real-path check accepts a resolved path only if it is inside the workspace or inside a folder that was lent.
+- **A folder inside the workspace cannot be lent.** It is already open, with the person's ignore list on it, and a second
+  way in that is read-only but not ignored is one way in too many.
+- **A line that cannot be read lends nothing**, and says which line: relative, missing, not a folder, a name with a
+  separator in it, a name already used, or more than eight folders.
+
+`%APPDATA%\Proxtrace` holds the list, so it survives a restart; nothing is ever written inside a lent folder.
+
+### 8.2c The keys, and a change of key (added in 1.4.0)
+
+Two keys, and the split is the point: a **release key** signs a manifest, a **root key** would sign a new release key.
+One key that can both sign releases and bless its successor is one key, and a build machine with it on disk could mint
+its own replacement.
+
+Key continuity is the rule the notes called the highest value forty lines in the updater. The fingerprint of the key
+that signed the last accepted update is pinned in `%APPDATA%\Proxtrace\keys.json`, not in the workspace. An update
+signed by any other key is refused **before the version is compared**, with both fingerprints named:
+
+> this update is signed by a different key (9C11 0022 rather than 4F2C 9AB1). accept it only if you checked the new one
+> on the project's own channel, then run proxtrace key trust 9C11 0022 --yes
+
+`proxtrace key` prints the release key, the root key (none in this build), what this machine last accepted and the
+history of every fingerprint it has ever accepted. `key trust ... --yes` is the only way through, it needs the
+fingerprint typed, and it writes a line to the record. A change of key is never something that happens to a person.
+
+### 8.2d One sound, for one event (added in 1.4.0)
+
+An agent asking to pair is the only event worth interrupting somebody for, because nothing happens until a human
+answers. So: `MessageBeep(MB_ICONWARNING)`, and only when `GetLastInputInfo` says the machine has been quiet for ninety
+seconds — a beep at somebody already typing into the window is noise. On a system that will not say how long it has been
+quiet (a service, a headless session) nothing is played, because an unknown has never been a reason to make a noise. The
+window also writes down what happened, so a person who could not hear it can still see it. There is no toast, no tray
+icon and no notification centre: each of those is a thing to configure and then be annoyed by.
 
 **Not built, and named here so nobody assumes otherwise:** `fs.watch`, `fs.move`, `proc.list`, `proc.kill`,
 `env.get`, `clip.read`/`clip.write`, `net.dial`, `screen.capture`, `reg.read`/`reg.write`, `exec.pwsh`, `exec.cmd`,

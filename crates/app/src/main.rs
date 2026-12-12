@@ -22,8 +22,10 @@ mod feed;
 mod fetch;
 mod handoff;
 mod install;
+mod keys;
 mod live;
 mod launch;
+mod lend;
 mod paths;
 mod release;
 mod removal;
@@ -36,6 +38,7 @@ mod toolbox;
 mod toolbox_folder;
 mod trust;
 mod update;
+mod workspace_ignore;
 
 use live::Live;
 use proxtrace_core::audit::Chain;
@@ -100,11 +103,29 @@ proxtrace uninstall [--yes]
     the approvals, the per-folder policies — and then the program itself. The folders you opened to
     agents are not touched and are not this program's to delete.
 
+proxtrace key
+    Say which keys this build carries, as fingerprints you can read out loud, and which one this machine last
+    accepted an update from. An update signed by a different key is refused with both fingerprints named, because a
+    key change is the one thing that can turn a newer version into somebody else's program.
+
+proxtrace key trust FINGERPRINT --yes
+    Accept a new release key on purpose, after checking it on the project's own channel. This is the only way a
+    change of key is ever accepted, and it says so in the record.
+
 proxtrace forget
     Drop the agent that was admitted, so the next one has to pair again.
 
 proxtrace undo --workspace DIR
     Take back the most recent write to that folder, using the journal the app keeps.
+
+proxtrace lend PATH [ASNAME] --workspace DIR
+    Hand one folder outside the workspace to the agent, read only, under a name it can type: @ASNAME.
+    The list is kept in that workspace's policy, so it survives a restart, and a folder lent this way is
+    still only reachable while the lend row is allowed. Nothing is written inside it, ever, and unlend
+    takes it back without touching a file.
+
+proxtrace unlend NAME --workspace DIR
+    Take a lent folder back. The folder itself is not touched.
 
 proxtrace tools
     Say which tools a session can call: the ones built into the program, and the programs in this app's tools
@@ -183,6 +204,9 @@ fn main() {
         Some("undo") => finish(undo_command(&args[1..])),
         Some("tool") => finish(tool_command(&args[1..])),
         Some("tools") => finish(tools_command()),
+        Some("key") => finish(key_command(&args[1..])),
+        Some("lend") => finish(lend_command(&args[1..])),
+        Some("unlend") => finish(unlend_command(&args[1..])),
         Some("helper") => finish(helper_command(&args[1..])),
         Some("update") => finish(update_command(&args[1..])),
         Some("handoff") => finish(handoff_command(&args[1..])),
@@ -379,8 +403,15 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     let journal = proxtrace_journal::Journal::open(&paths::journal_dir(&dir), proxtrace_journal::DEFAULT_LIMIT)
         .map_err(|reason| format!("writes would not be reversible, so none are allowed: {}", reason))?;
 
+    // The folder's own ignore file is read here, into the jail, and merged with the person's list rather than used
+    // instead of it: the file can add hiding, never remove it.
+    let from_folder = workspace_ignore::read(&root);
+    let ignoring = workspace_ignore::merge(&policy.ignore, &from_folder);
+    // Folders a person lent are read here, once, and the ones that cannot be read fail closed: a line that names a
+    // folder which is not there lends nothing, and the window says which line it was.
+    let lent = lend::parse(&policy.lend, &root_text);
     let kernel = Kernel::new(
-        Jail::new(&root_text, cfg!(windows)).with_ignores(policy.ignore.clone()),
+        Jail::new(&root_text, cfg!(windows)).with_ignores(ignoring.clone()).with_lent(lent.lent.clone()),
         policy.to_kernel(),
         chain,
         Box::new(ThisMachine),
@@ -537,6 +568,9 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         now_ms(),
     );
     live.apply_policy();
+    for line in &lent.refused {
+        live.say(&format!("not lent: {}", line));
+    }
     if let Some(program) = unapproved.first() {
         live.say(&format!(
             "{} is not approved, so no tool is offered to the agent. proxtrace tool {} --trust allows that exact file.",
@@ -870,6 +904,173 @@ fn uninstall_command(args: &[String]) -> Result<(), String> {
         }
         Err(reason) => Err(reason),
     }
+}
+
+/// Which keys this build carries, and which one this machine last accepted an update from.
+///
+/// `key trust` is the whole of key continuity from the person's side: nothing else accepts a change, and an update
+/// signed by an unfamiliar key is refused rather than offered. The command exists because there has to be a way
+/// through, and it should be one deliberate act with a fingerprint typed into it.
+fn key_command(args: &[String]) -> Result<(), String> {
+    let dir = paths::app_dir()?;
+    let seen = keys::load(&dir);
+    let mut index = 0;
+    let mut trust = None;
+    let mut say_yes = false;
+    while index < args.len() {
+        match args[index].as_str() {
+            "trust" => {
+                trust = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--yes" => {
+                say_yes = true;
+                index += 1;
+            }
+            other => return Err(format!("{} is not a flag this command takes", other)),
+        }
+    }
+
+    let release = trust::release_key().map(|key| keys::fingerprint(&key));
+    let root = trust::root_key().map(|key| keys::fingerprint(&key));
+    println!("release key: {}", release.clone().unwrap_or_else(|| "none in this build".to_string()));
+    println!(
+        "root key:    {}",
+        root.unwrap_or_else(|| "none in this build, so a key change is accepted by hand only".to_string())
+    );
+    println!(
+        "this machine last accepted: {}",
+        seen.fingerprint.clone().unwrap_or_else(|| "nothing yet".to_string())
+    );
+    if seen.history.len() > 1 {
+        println!("keys this machine has accepted: {}", seen.history.join(", "));
+    }
+
+    let Some(wanted) = trust else {
+        println!("{}", trust::note());
+        return Ok(());
+    };
+    let wanted = tidy_fingerprint(&wanted);
+    if !is_fingerprint(&wanted) {
+        return Err(format!("{} is not a fingerprint. they look like 4F2C 9AB1", wanted));
+    }
+    if seen.fingerprint.as_deref() == Some(wanted.as_str()) {
+        println!("{} is already the key this machine accepts. nothing changed.", wanted);
+        return Ok(());
+    }
+    if !say_yes {
+        println!(
+            "this would make {} the key this machine accepts for updates, in place of {}.",
+            wanted,
+            seen.fingerprint.clone().unwrap_or_else(|| "nothing".to_string())
+        );
+        println!("only do that if you checked it on the project's own channel. add --yes to do it.");
+        return Ok(());
+    }
+    keys::remember(&dir, &wanted)?;
+    let line = format!(
+        "{} accepted by hand, replacing {}",
+        wanted,
+        seen.fingerprint.clone().unwrap_or_else(|| "nothing".to_string())
+    );
+    println!("{}", line);
+    match ledger(&dir, "update.key.trusted", &line) {
+        Ok(()) => println!("the record says so."),
+        Err(reason) => println!("the record of it failed: {}", reason),
+    }
+    Ok(())
+}
+
+/// `4f2c9ab1` and `4F2C 9AB1` are the same key, and a person typing from a phone screen should not be refused over a
+/// space.
+fn tidy_fingerprint(text: &str) -> String {
+    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+    if compact.len() == 8 {
+        format!("{} {}", &compact[..4], &compact[4..])
+    } else {
+        text.trim().to_uppercase()
+    }
+}
+
+fn is_fingerprint(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    compact.len() == 8 && compact.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Hand one folder outside the workspace to the agent, read only.
+///
+/// `--workspace` is required and is not guessed, because a lend belongs to a folder: two folders opened on the same
+/// machine keep two lists, and a lend that silently went to the wrong one would be a folder opened to an agent by
+/// accident.
+fn lend_command(args: &[String]) -> Result<(), String> {
+    let mut workspace = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match (args[index].as_str(), args.get(index + 1).cloned()) {
+            ("--workspace", Some(v)) => {
+                workspace = Some(v);
+                index += 2;
+            }
+            (flag, _) if flag.starts_with("--") => return Err(format!("{} is not a flag this command takes", flag)),
+            (value, _) => {
+                positional.push(value.to_string());
+                index += 1;
+            }
+        }
+    }
+    let workspace = workspace.ok_or("--workspace is required, because a lend belongs to a folder")?;
+    let mut positional = positional.into_iter();
+    let path = positional.next().ok_or("lend takes the folder to lend")?;
+    let name = positional.next().unwrap_or_default();
+    if positional.next().is_some() {
+        return Err("lend takes one folder and one name".to_string());
+    }
+    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
+    let root_text = root.to_string_lossy().to_string();
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+    let mut policy = settings::load_policy(&dir, &root_text)?.unwrap_or_else(WorkspacePolicy::first_session);
+    policy.lend = lend::add(&policy.lend, &name, &path, &root_text)?;
+    settings::save_policy(&dir, &root_text, &policy)?;
+    let parsed = lend::parse(&policy.lend, &root_text);
+    let lent = parsed.lent.last().map(|lent| lent.name.clone()).unwrap_or_default();
+    println!("lent as @{}: read only, and only while the lend row is allowed", lent);
+    for line in &parsed.refused {
+        println!("not lent: {}", line);
+    }
+    println!("the running app picks this up the next time it opens.");
+    Ok(())
+}
+
+fn unlend_command(args: &[String]) -> Result<(), String> {
+    let mut workspace = None;
+    let mut name = None;
+    let mut index = 0;
+    while index < args.len() {
+        match (args[index].as_str(), args.get(index + 1).cloned()) {
+            ("--workspace", Some(v)) => {
+                workspace = Some(v);
+                index += 2;
+            }
+            (flag, _) if flag.starts_with("--") => return Err(format!("{} is not a flag this command takes", flag)),
+            (value, _) => {
+                name = Some(value.to_string());
+                index += 1;
+            }
+        }
+    }
+    let workspace = workspace.ok_or("--workspace is required, because a lend belongs to a folder")?;
+    let name = name.ok_or("unlend takes the name it was lent under")?;
+    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
+    let root_text = root.to_string_lossy().to_string();
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+    let mut policy = settings::load_policy(&dir, &root_text)?.unwrap_or_else(WorkspacePolicy::first_session);
+    policy.lend = lend::remove(&policy.lend, &name)?;
+    settings::save_policy(&dir, &root_text, &policy)?;
+    println!("taken back: @{}. the folder was not touched.", name.trim_start_matches('@'));
+    Ok(())
 }
 
 /// What a folder allows.
@@ -1322,6 +1523,13 @@ fn update_from_manifest(from: &str, dir: &Path, current: &Path, check_only: bool
     let text = String::from_utf8(source::read(from)?)
         .map_err(|_| format!("{} is not a text file, so it is not an update", from))?;
     let manifest = update::parse(&text)?;
+    // Key continuity, before the version is even compared: an update signed by a key this machine has never seen is
+    // not a newer version of anything, it is a different publisher.
+    let now = keys::fingerprint(&key);
+    let continuity = keys::compare(dir, &key);
+    if let keys::Continuity::Changed { from, to } = &continuity {
+        return Err(keys::changed_sentence(from, to));
+    }
     match update::check(&manifest, key, VERSION)? {
         update::Decision::UpToDate => {
             println!("version: {} is what you have, so there is nothing to do.", VERSION);
@@ -1354,6 +1562,16 @@ fn update_from_manifest(from: &str, dir: &Path, current: &Path, check_only: bool
         return Ok(());
     }
     let previous = update::swap(current, &bytes)?;
+    // The key that signed this is now the pin, written before the record so a machine that crashes between the two
+    // still knows what it just accepted.
+    if let Err(reason) = keys::remember(dir, &now) {
+        println!("keys: the update is done and the pin could not be written: {}", reason);
+    }
+    ledger(
+        dir,
+        "update.key",
+        &format!("{} accepted for {}", now, manifest.claim.version),
+    )?;
     ledger(dir, "update.asked", &format!("{} replacing {} from {}", manifest.claim.version, VERSION, from))?;
     println!("replaced: {} now holds {}", current.display(), manifest.claim.version);
     if let Err(reason) = ledger(

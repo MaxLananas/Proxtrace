@@ -2140,3 +2140,137 @@ on the tools folder (found but not started, rebuilt, gone, approval removed, not
 invariants that fail if the list names something the server does not answer); two on the window's helper line; two run
 as the program for the `tools` command; and the living test now presses `4` and checks the built-in tools are on
 screen.
+
+---
+
+# Part 32 — the rest of the raw notes (1.4.0)
+
+The owner's ask was one line: *build the rest of the raw notes now.* Part 31 ended with a list of what the notes asked
+for and the build did not do, and three of those items were marked "deliberately not built". This part is what happened
+when each of them was revisited, plus the two the notes asked for by name and one more tool.
+
+### D-110. Censoring the person out of the record (closes D-109, first bullet)
+
+The note was `C:/Users/user123` → `C:/Users/<censored>`, with "it covers more than that" after it. It is now a second
+pass in `sink::redact`, ahead of the credential pass, and it does three things rather than one:
+
+- path segments after `\Users\`, `/Users/` and `/home/` become `<user>`, so the path keeps its shape;
+- the account name and the machine name (`USERNAME`/`USER`, `COMPUTERNAME`/`HOSTNAME`) become `<user>` **as whole
+  words only**, so a machine called `toolbox` does not turn `box` into `<user>`;
+- nothing else changes: a value that looked like a secret was already replaced, and no key was ever written down.
+
+Two things this cost, written down because both were found by tests rather than by thinking. The order matters — names
+before places — because replacing the place first swallows the rest of the path into `<user>`. And the pass must run
+**once**: an earlier version had it called twice and the second pass rewrote `<user>` into `<<user>>`. Both have tests
+with exact-equality assertions rather than `contains`, for the same reason: `contains` cannot tell a redaction from a
+redaction of a redaction.
+
+### D-111. `.harnessignore` is built, and it can only subtract (reverses D-109, second bullet)
+
+R-14 said a guard the agent can edit is not a guard, and that is still true. It was read as an argument against the
+file; it is really an argument about what the file is allowed to mean.
+
+So `.harnessignore` exists, beside the folder's policy, and its only power is to hide more:
+
+- a pattern hides exactly what a pattern in the policy hides, and the two lists are merged, never substituted — the file
+  cannot un-hide what a person kept out;
+- a negation (`!pattern`) is refused and reported, because re-including is the escalation;
+- unreadable lines are reported rather than silently dropped, and a file that is a folder or cannot be read lends
+  nothing and says so;
+- it is applied in the jail, so it holds for reads, lists, search and tool path arguments at once, rather than only for
+  the search tool;
+- the Policy tab shows how many patterns came from the file.
+
+There is still no `.harnessallow`, and now for a smaller reason: a file that can only take things away is safe to read
+from the workspace, and a file that can grant things is not. Granting is D-112.
+
+### D-112. Lending a folder is a person's act, not a file's (closes D-109, third bullet)
+
+The notes wanted an allow-list. It is built, and the design is where the whole question is:
+
+- **the list is in the app's folder**, in the folder's own `policy.json`, and is edited by `proxtrace lend`/`unlend` and
+  shown on the Policy tab. Nothing in the workspace can add an entry, ever.
+- **a lent folder has a name**, `@paperwork`, with the rest of the path after it. A leading `@` names a lent folder and
+  nothing else; an `@` anywhere else is an ordinary character in an ordinary name. The alternative — absolute paths in
+  the paths an agent types — would have made every existing lexical check do double duty.
+- **it is read only, structurally.** The kernel refuses a write, edit, mkdir, delete or undo into a lent path with
+  `px1.jail.lent_read_only` before the policy is even consulted. A tool's path arguments are refused the same way,
+  because a tool is a program this app did not write.
+- **using one is a capability of its own.** `lend` is a row on the Policy tab and is off by default, so lending a folder
+  and letting an agent look in it are two decisions.
+- **the folder line still applies.** `..` climbs nowhere, a drive letter is refused, two separators after the name are a
+  rooted path in disguise, and the real-path check accepts a resolved path only inside the workspace or a lent folder.
+- **a folder inside the workspace cannot be lent.** It is already open, with the person's ignore list on it; a second
+  way in that is read-only but *not* ignored is one way in too many.
+
+Every one of those has a test — nine in the jail, four in the kernel, one through the command line — and the kernel ones
+assert that a write into the workspace in the same session still succeeds, so a refusal can never be a policy failure in
+disguise.
+
+### D-113. Two keys, and a change of key is a person's decision (supersedes D-89's last line)
+
+D-89 said there is no release key and that was the decision. It is still true of the shipped binary — `RELEASE_KEY` is
+`None` outside a debug build — but the machinery that makes a key *worth* having is now here, and it is two keys:
+
+- the **release key** signs a manifest;
+- the **root key** would sign a new release key.
+
+They are separate because one key that can both sign releases and bless its successor is one key: a stolen build machine
+could mint its own replacement and then sign anything. `root_key()` is `None` in both builds today; the type exists so
+the split cannot be quietly undone.
+
+Key continuity, which the notes called the highest value forty lines in the updater, is in `crates/app/src/keys.rs`:
+
+- the fingerprint of the key that signed the last accepted update is pinned in the app's folder, not the workspace;
+- a manifest signed by any other key is refused **before the version is compared**, with both fingerprints in one
+  sentence and one command to go on;
+- `proxtrace key` prints the release key, the root key, the pin, and every fingerprint this machine has ever accepted;
+- `proxtrace key trust FINGERPRINT --yes` is the only way through, it needs the fingerprint typed, and it writes a
+  `update.key.trusted` line to the record;
+- a pin file that was edited by hand reads as nothing rather than as a crash, because forgetting is a state the app can
+  say out loud and a panic is not.
+
+The honest gap: with no root key there is no signed rotation, so the person typing the fingerprint is the only check.
+When a root key exists, the same file grows one field and the person's confirmation becomes the second of two required
+signatures rather than the only one. That is written in the module, in the spec (§8.2c) and here, because a gap that is
+only in the code is a gap that becomes a surprise.
+
+### D-114. One sound, for the one event that deserves it
+
+An agent asking to pair is the only moment where nothing else can happen until a human answers, so it is the only moment
+that makes a sound. `MessageBeep(MB_ICONWARNING)` — not the default bell, which is the same sound as an error dialog and
+therefore a sound people learn to ignore.
+
+Whether to make it is `GetLastInputInfo`, which says how long since the last keyboard or mouse input **anywhere on the
+machine**. A person reading in another window gets told; a person typing into this one does not get beeped at. On a
+system that will not answer (a service, a headless session) nothing is played: an unknown has never been a reason to
+make a noise. The window also writes down what happened, so somebody who cannot hear it can still see it.
+
+`LASTINPUTINFO.cbSize` has to be set before the call or the answer is the tick of the boot, which would read as "nobody
+has touched this machine in three days" and beep at somebody sitting right there. That is the kind of detail that is
+obvious in hindsight and invisible in a diff, so it is a comment in the code and a line here.
+
+D-52's tiers — which events, per-event choice, do-not-disturb — remain unbuilt. This is one sound, and the shortest
+version of the thing the notes asked for that is not a notification centre.
+
+### D-115. `fs.search`, because every agent greps
+
+The notes said agents should not reach for PowerShell for simple things and listed what to ship instead: search the
+workspace, search a file, search a directory, surgical edit. `fs.edit` was the last one; this release adds `fs.search`,
+which covers the first three.
+
+It is a tool rather than a helper because that is what keeps it honest: it walks the folder through the same folder line
+as every read, so the ignore list and the lent folders apply with no second implementation of either, and it reads each
+file through the guarded handle rather than by path. Binary files (a zero byte) and files over 1 MiB are skipped. A
+needle of nothing but spaces is refused with `px1.search.empty`, because matching the empty string returns the folder.
+
+Its limits are in the answer rather than hidden: 400 files, 100 hits, 24 folders deep, and `stopped_early` says whether
+the search ran out of room or out of matches. An agent that needs the rest asks a narrower question.
+
+### Counting
+
+414 tests, one of them opt-in. No warnings, `-D warnings` on every build. New this release: seven on redaction (two of
+them the order and the double-pass traps), six on the folder's ignore file (one of which deletes the file and watches the
+path come back), nine on lending in the jail, four in the kernel, two flags of `lend`/`unlend` and a policy round trip
+through the program, five on the key pin, four on the sound, and six on search — three in the kernel's shape, three over
+the wire, one of which puts the same words in a kept-out file and asserts only one comes back.

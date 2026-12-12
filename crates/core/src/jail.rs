@@ -23,6 +23,8 @@ pub enum RefusalKind {
     TrailingDotOrSpace,
     ComponentTooLong,
     Ignored,
+    /// A path asked for a lent folder that nobody lent, or that has since been taken back.
+    UnknownLend,
 }
 
 impl RefusalKind {
@@ -41,6 +43,7 @@ impl RefusalKind {
             RefusalKind::TrailingDotOrSpace => "px1.jail.trailing_dot_or_space",
             RefusalKind::ComponentTooLong => "px1.jail.component_too_long",
             RefusalKind::Ignored => "px1.jail.ignored",
+            RefusalKind::UnknownLend => "px1.jail.unknown_lend",
         }
     }
 }
@@ -63,16 +66,39 @@ impl Refusal {
 /// A path that has passed the lexical half and is expressed inside the workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Admitted {
-    /// Normalised, backslash separated, relative to the root. Empty means the root itself.
+    /// Normalised, backslash separated, relative to the root. Empty means the root itself. For a lent path this is
+    /// written as `@name\rest`, because that is what the agent asked for and the record should read back the same.
     pub relative: String,
     /// What the platform is given.
     pub joined: String,
+    /// The name of the lent folder this path came from, if it came from one. A lent folder is read-only and lives
+    /// outside the workspace, so the kernel needs to know which of the two it is holding before it writes anything.
+    pub lent: Option<String>,
 }
 
 impl Admitted {
+    /// Whether this path is the folder itself rather than something inside it. For a lent folder that is `@name`,
+    /// which is the same idea with a different name on it.
     pub fn is_root(&self) -> bool {
-        self.relative.is_empty()
+        self.relative.is_empty() || self.lent.as_ref().is_some_and(|name| self.relative == format!("@{}", name))
     }
+
+    /// Whether this path is in a folder somebody lent rather than in the workspace itself.
+    pub fn is_lent(&self) -> bool {
+        self.lent.is_some()
+    }
+}
+
+/// A folder outside the workspace that a person lent to this session, under a name the agent can type.
+///
+/// This is what the notes called `.harnessallow`, done the only way it can be safe: a file inside the workspace
+/// cannot grant anything, because the agent can write that file. A person lends, at the window or on the command
+/// line, and the list is kept in the app's own folder. A lend is read-only, so handing over the folder of invoices
+/// to be read cannot also mean letting an agent delete one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lent {
+    pub name: String,
+    pub root: String,
 }
 
 pub struct Jail {
@@ -81,6 +107,8 @@ pub struct Jail {
     /// Patterns the workspace policy keeps out of reach. Empty means nothing is kept out, which is the default
     /// because an ignore list that quietly exists is worse than one that was chosen.
     ignores: Vec<String>,
+    /// Folders outside the workspace a person lent, each under a name. Empty is the normal state.
+    lent: Vec<Lent>,
 }
 
 impl Jail {
@@ -90,7 +118,32 @@ impl Jail {
         while root.ends_with('\\') || root.ends_with('/') {
             root.pop();
         }
-        Jail { root, case_insensitive, ignores: Vec::new() }
+        Jail { root, case_insensitive, ignores: Vec::new(), lent: Vec::new() }
+    }
+
+    /// Lend folders to this session. Called once at startup and again whenever the person lends or takes one back,
+    /// so a list edited in the window takes effect on the next call rather than on the next run.
+    pub fn with_lent(mut self, lent: Vec<Lent>) -> Self {
+        self.set_lent(lent);
+        self
+    }
+
+    pub fn set_lent(&mut self, lent: Vec<Lent>) {
+        self.lent = lent
+            .into_iter()
+            .filter(|entry| !entry.name.trim().is_empty() && !entry.root.trim().is_empty())
+            .map(|entry| {
+                let mut root = entry.root.trim().replace('/', "\\");
+                while root.ends_with('\\') {
+                    root.pop();
+                }
+                Lent { name: entry.name.trim().to_string(), root }
+            })
+            .collect();
+    }
+
+    pub fn lent(&self) -> &[Lent] {
+        &self.lent
     }
 
     pub fn root(&self) -> &str {
@@ -146,7 +199,60 @@ impl Jail {
     }
 
     /// Boundary one, lexical half.
+    ///
+    /// A leading `@` names a lent folder and nothing else, so `@invoices/march.pdf` is a file somebody handed over
+    /// and `@elsewhere/x` is a refusal. Anywhere else an `@` is an ordinary character in an ordinary name.
     pub fn admit(&self, requested: &str) -> Result<Admitted, Refusal> {
+        if let Some(rest) = requested.strip_prefix('@') {
+            return self.admit_lent(rest);
+        }
+        let relative = self.lexical(requested, true)?;
+        let joined = self.join(&self.root, &relative);
+        Ok(Admitted { relative, joined, lent: None })
+    }
+
+    fn admit_lent(&self, rest: &str) -> Result<Admitted, Refusal> {
+        let cut = rest.find(|c| c == '\\' || c == '/').unwrap_or(rest.len());
+        let (name, tail) = rest.split_at(cut);
+        if name.is_empty() {
+            return Err(Refusal::new(RefusalKind::UnknownLend, "no folder is lent under an empty name"));
+        }
+        let entry = self
+            .lent
+            .iter()
+            .find(|entry| {
+                if self.case_insensitive {
+                    entry.name.eq_ignore_ascii_case(name)
+                } else {
+                    entry.name == name
+                }
+            })
+            .ok_or_else(|| Refusal::new(RefusalKind::UnknownLend, format!("nothing is lent as {}", name)))?;
+        // One separator after the name is a typed slip and is dropped; two are a rooted path in disguise and are
+        // refused the same way an absolute path is refused everywhere else.
+        let stripped = tail.trim_start_matches(|c| c == '\\' || c == '/');
+        if tail.len() - stripped.len() > 1 {
+            return Err(Refusal::new(RefusalKind::Rooted, "paths are relative to the lent folder"));
+        }
+        let tail = stripped.trim_end_matches(|c| c == '\\' || c == '/');
+        // The rest of the path goes through exactly the same checks as a workspace path: no parent escapes, no drive
+        // letters, no device names. The ignore list is not applied, because it is written in workspace terms and a
+        // person who lent a folder has already said which folder it is. An empty rest is the folder itself.
+        let relative = if tail.is_empty() { String::new() } else { self.lexical(tail, false)? };
+        let joined = self.join(&entry.root, &relative);
+        let shown = if relative.is_empty() { format!("@{}", entry.name) } else { format!("@{}\\{}", entry.name, relative) };
+        Ok(Admitted { relative: shown, joined, lent: Some(entry.name.clone()) })
+    }
+
+    fn join(&self, root: &str, relative: &str) -> String {
+        if relative.is_empty() {
+            root.to_string()
+        } else {
+            format!("{}\\{}", root, relative)
+        }
+    }
+
+    fn lexical(&self, requested: &str, check_ignores: bool) -> Result<String, Refusal> {
         if requested.is_empty() {
             return Err(Refusal::new(RefusalKind::Empty, "the path is empty"));
         }
@@ -205,30 +311,31 @@ impl Jail {
         } else {
             relative.replace('\\', "/")
         };
-        for pattern in &self.ignores {
-            if matches_pattern(pattern, &comparable) {
-                return Err(Refusal::new(
-                    RefusalKind::Ignored,
-                    "the workspace policy keeps this path out of reach",
-                ));
+        if check_ignores {
+            for pattern in &self.ignores {
+                if matches_pattern(pattern, &comparable) {
+                    return Err(Refusal::new(
+                        RefusalKind::Ignored,
+                        "the workspace policy keeps this path out of reach",
+                    ));
+                }
             }
         }
-        let joined = if relative.is_empty() {
-            self.root.clone()
-        } else {
-            format!("{}\\{}", self.root, relative)
-        };
-        Ok(Admitted { relative, joined })
+        Ok(relative)
     }
 
-    /// Boundary one, real half. The platform reports where a file actually ended up and we check it again.
+    /// Boundary one, real half. The platform reports where a file actually ended up and we check it again. A path
+    /// that resolved inside a lent folder is inside the boundary too, and a path inside any other folder is not.
     pub fn contains_final(&self, final_absolute: &str) -> bool {
-        let root = self.components(&self.root);
         let target = self.components(final_absolute);
-        if target.len() < root.len() {
-            return false;
-        }
-        root.iter().zip(target.iter()).all(|(a, b)| a == b)
+        let mut roots: Vec<Vec<String>> = vec![self.components(&self.root)];
+        roots.extend(self.lent.iter().map(|entry| self.components(&entry.root)));
+        roots.iter().any(|root| {
+            if target.len() < root.len() {
+                return false;
+            }
+            root.iter().zip(target.iter()).all(|(a, b)| a == b)
+        })
     }
 
     fn components(&self, path: &str) -> Vec<String> {

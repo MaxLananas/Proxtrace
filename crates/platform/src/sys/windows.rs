@@ -457,6 +457,35 @@ pub fn window_intruders(roots: &[u32]) -> Result<Vec<(u32, String)>, PlatformErr
     Ok(crate::tree::intruders(&tree, &visible_windows()?))
 }
 
+/// Milliseconds since the last keyboard or mouse input anywhere on this machine. `None` when the system will not say,
+/// which is the case on a session with no interactive desktop: a service, a scheduled task, a headless build agent.
+///
+/// The wrapper is `LASTINPUTINFO`, whose first field must be set to its own size before the call. Getting that wrong
+/// returns the tick of the boot rather than the tick of the last input, which would read as "nobody has touched this
+/// machine in three days" and beep at a person who is sitting right there.
+pub fn last_input_ms() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    let ok = unsafe { GetLastInputInfo(&mut info) };
+    if ok == 0 {
+        return None;
+    }
+    let now = unsafe { GetTickCount() };
+    // A tick count is 32 bits and wraps after 49 days. Wrapping subtraction is the correct arithmetic here and the
+    // result is what the person would guess: a few thousand milliseconds, not a number near four billion.
+    Some(now.wrapping_sub(info.dwTime) as u64)
+}
+
+/// The warning sound, which is the one Windows keeps separate from an error dialog's bell.
+pub fn warning_beep() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBeep, MB_ICONWARNING};
+    unsafe { MessageBeep(MB_ICONWARNING) != 0 }
+}
+
 /// Constants, exposed so a test can prove the right creation flags are chosen without spawning anything.
 pub fn creation_flags_used() -> u32 {
     CREATE_NO_WINDOW

@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.3.0. All six phases are built, 373 tests pass with no warnings and one more is opt-in, and the app runs.
+1.4.0. All six phases are built, 414 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -116,8 +116,8 @@ making a new one, and comes back to that list when a session ends. A folder name
 list, so the window and the flags never disagree about which folders exist. Without a terminal it prints the shortest
 command and exits.
 
-**Ten tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.stat`, `fs.write`, `fs.edit`,
-`fs.mkdir`, `fs.delete`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,
+**Eleven tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
+`fs.edit`, `fs.mkdir`, `fs.delete`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,
 and journalled when it destroys something. `fs.edit` is the surgical one: it refuses unless the text it is told to
 replace appears exactly as often as it was told, because an agent that meant one place and hit four is the failure
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
@@ -129,9 +129,37 @@ settings tab, download Cloudflare's release for the platform, hash it, show the 
 nothing outside the machine can reach it, so the window says that in the warning colour and offers the key rather than
 leaving it to a command nobody knows about.
 
-**Does not exist yet, on purpose.** Most of the tool surface the specification lists beyond the ten above: process control, the clipboard, the registry,
-`net.dial`, screenshots, a filesystem watcher, and shell execution. There are no notifications or do-not-disturb
-either — the pairing code is drawn in the window, which is the one event that has to reach a person. A release key, so
+**Your name is not in the record.** With privacy set to `redacted` — the default — every line that reaches the disk is
+passed through two rules before it is written: `C:\Users\owner` becomes `C:\Users\<user>`, `/home/owner` becomes
+`/home/<user>`, and the account name and the machine name become `<user>` wherever they appear as whole words. A path
+keeps its shape, because a path's shape is what a person reads the record to find. Nothing else changes: a value that
+looked like a secret was already replaced, and a key was never written down.
+
+**A `.harnessignore` in the folder, which can only take things away.** The workspace may hold a `.env` an agent should
+not see, so a file with one pattern per line keeps paths out of reach, exactly like `.gitignore` for paths that are not
+secrets. It is read beside the folder's policy and merged with it, never instead of it, and a negation (`!pattern`) is
+refused and reported: the agent can write inside the workspace, so this file must not be able to grant anything. What it
+hides, it hides everywhere — reads, lists, search and tool arguments — because it is applied in the folder line rather
+than in one tool.
+
+**Folders outside the workspace, lent one at a time, read only.** `proxtrace lend D:\paperwork --workspace DIR` hands
+a folder to the agent under a name it can type, `@paperwork`, kept in the folder's policy so it survives a restart. A
+lent folder is never writable, the `lend` policy row is off by default, and `proxtrace unlend paperwork` takes it back
+without touching a file. The list lives in the app's folder and not in the workspace, because a guard the agent can edit
+is not a guard.
+
+**A change of key is never silent.** Two keys ship: one signs a manifest, the other would sign a new one. The
+fingerprint of the key that signed the last accepted update is pinned on this machine, and an update signed by any other
+key is refused before the version is even compared, with both fingerprints named and one command to accept the change
+on purpose: `proxtrace key trust 9C11 0022 --yes`. `proxtrace key` prints all of it.
+
+**One sound, when an agent asks to pair.** Because that is the only event where nothing happens until a person answers.
+It plays only if the machine has been quiet for ninety seconds, so it does not beep at somebody already looking at the
+window, and the window writes down what happened either way. No toasts, no tray icon, no notification centre.
+
+**Does not exist yet, on purpose.** Most of the tool surface the specification lists beyond the eleven above: process control, the clipboard, the registry,
+`net.dial`, screenshots, a filesystem watcher, and shell execution. There is one sound and
+nothing finer grained than it: no do-not-disturb tiers, no per-event choice. A release key, so
 an update that arrives with a signed manifest is refused
 (`notes/DECISION-RECORD.md`, D-89, D-93 and D-99); the plain road below checks a published hash instead and says
 that this is not a signature. A sandbox: a tool you approve runs with

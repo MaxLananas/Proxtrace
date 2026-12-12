@@ -30,6 +30,17 @@ pub const DEV_PUBLIC: [u8; 32] = [
 #[cfg(not(debug_assertions))]
 pub const RELEASE_KEY: Option<[u8; 32]> = None;
 
+/// The second key, the one that would sign a new release key rather than a release.
+///
+/// It is a separate key on purpose and it is not the same type of thing: the release key signs manifests and lives
+/// next to whatever builds them, and this one is for the single act of naming a successor. Keeping them apart means the
+/// machine that signs releases cannot bless its own replacement, which is the difference between one key being stolen
+/// and the update path being taken over.
+///
+/// `None` in both kinds of build today. There is no rotation to verify until there is a root key, and a development
+/// build has nothing to rotate either.
+pub const ROOT_KEY: Option<[u8; 32]> = None;
+
 /// The key a build checks downloads against, if it has one.
 #[cfg(debug_assertions)]
 pub fn release_key() -> Option<[u8; 32]> {
@@ -39,6 +50,18 @@ pub fn release_key() -> Option<[u8; 32]> {
 #[cfg(not(debug_assertions))]
 pub fn release_key() -> Option<[u8; 32]> {
     RELEASE_KEY
+}
+
+/// The public half of a development root key, when there is one. Nothing reads it yet: it exists so the `key`
+/// command can say "two keys, one of them real" instead of leaving a person to guess how many there are.
+#[cfg(debug_assertions)]
+pub fn root_key() -> Option<[u8; 32]> {
+    ROOT_KEY
+}
+
+#[cfg(not(debug_assertions))]
+pub fn root_key() -> Option<[u8; 32]> {
+    ROOT_KEY
 }
 
 /// One line for the operator, so a development build never looks like a release build, and so nobody believes a
