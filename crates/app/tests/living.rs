@@ -374,3 +374,13 @@ fn a_tool_that_was_approved_runs_and_the_approval_is_by_hash_of_the_file() {
     let refused = serve_for_a_moment(&base, &base.join("ws"), &program);
     assert!(refused.contains("has not been approved"), "a changed file was still trusted:\n{}", refused);
 }
+
+#[test]
+fn the_program_says_which_version_it_is() {
+    // The version is not decoration. A release build carries no download key, so it cannot update itself, and the
+    // only way to know what you are running is for it to answer this.
+    let out = Command::new(proxtrace()).arg("--version").output().expect("runs");
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(said.trim(), format!("proxtrace {}", env!("CARGO_PKG_VERSION")));
+}

@@ -68,6 +68,9 @@ proxtrace settings [--privacy full|redacted] [--motion on|off] [--port N] [--hel
                    [--export FILE] [--import FILE]
     What this machine is set to. An export holds no secrets, so it is safe to share.
 
+proxtrace --version
+    Say which version this file is. Worth having in a build that will not update itself.
+
 proxtrace forget
     Drop the agent that was admitted, so the next one has to pair again.
 
@@ -110,10 +113,19 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(String::as_str);
-    // Asking for help is the one flag that is not a way into the screen.
-    if matches!(first, Some("--help") | Some("-h")) {
-        println!("{}", USAGE);
-        return;
+    // Asking what this program is, and which version of it this is, are the two flags that are not a way into the
+    // screen. The version matters more than usual here: a release build refuses to update itself, so the only way a
+    // person can find out what they are running is if the program says so.
+    match first {
+        Some("--help") | Some("-h") => {
+            println!("{}", USAGE);
+            return;
+        }
+        Some("--version") | Some("-V") => {
+            println!("proxtrace {}", VERSION);
+            return;
+        }
+        _ => {}
     }
     let code = match first {
         // A flag first means the screen: `proxtrace --workspace DIR` is the way in for a person.

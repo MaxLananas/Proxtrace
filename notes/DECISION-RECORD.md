@@ -1720,3 +1720,39 @@ Three things are still absent and are meant to be:
 a pseudo terminal, 6 through a real tool; 43 in the core library with 9 foundation and 10 jail tests beside it; 45 in
 the server; 29 in the screen; 29 in the tunnel; 20 in the platform; 14 in the tools crate including the two in
 `px-find`. Every count in this record is from `cargo test --workspace` on this machine, not from memory.
+
+---
+
+## Part 25. 1.0.1: the binary could not say what it was
+
+12 December 2026. `v1.0.0` was published, and the first thing done with it was the checking any release deserves: the
+zip was downloaded, the hash compared, the members listed, and the bytes searched for what should be in them.
+`proxtrace.exe` did not contain the string `1.0.0` anywhere.
+
+### D-91. A release build answered every question except the one it could not ask
+The cause is a good property of the compiler doing its job on a good property of the design. In a release build
+`trust::release_key()` is a constant `None`, so `update` and `helper add` return at their first line, so everything
+after that line is unreachable, so the optimiser deletes it — including the only two places `VERSION` was ever
+printed. The debug binary has the string; the release one does not.
+
+The consequence is specific and worth stating plainly: **1.0.0 ships a program that refuses to update itself and cannot
+tell you which version it is.** Both halves of that are the same decision (D-89) meeting in the wrong place. The
+refusal is right. The silence is not: if the file cannot replace itself, the version on the file is the only thing
+that tells you what you have.
+
+**Fixed** by `proxtrace --version`, printed from the one place `VERSION` now has a reachable use, with a test that
+compares the output against `CARGO_PKG_VERSION` rather than against a literal, so the test does not have to be edited
+every time the version moves.
+
+### D-92. This is a patch release rather than a moved tag
+The other option was to delete `v1.0.0`, its tag and its release, rebuild and republish the same number. That would
+have been tidier to look at and worse in every other way: anyone who downloaded the first zip would hold a file whose
+version number no longer identifies it, and this project's whole argument is that a record which can be quietly
+rewritten is not a record.
+
+So `v1.0.0` stands as published, with this part describing what is wrong with it. `v1.0.1` is the same program plus
+`--version`, and it is the one to download.
+
+### Counting
+305 tests. One new line of behaviour, one new test, and one defect found by looking at the artefact instead of at the
+source.

@@ -80,7 +80,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.0.0. All six phases are built, 304 tests pass with no warnings, and the app runs.
+1.0.1. All six phases are built, 305 tests pass with no warnings, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -101,6 +101,10 @@ is compiled by CI and has never been started, because the machine this was built
 Rust 1.85.1 or newer, pinned by `rust-toolchain.toml`.
 
 ```
+proxtrace --version     # the version is in the binary, which matters in a build that will not update itself
+```
+
+```
 cargo test --workspace
 cargo build --workspace --all-targets    # a warning is a failure
 cargo run -p proxtrace-app -- --help
@@ -110,7 +114,7 @@ The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built o
 `.github/workflows/release.yml` and attached to the release with a hash beside them. That hash is proof the file
 did not change in transit and it is not a signature, because there is no release key:
 
-> **1.0.0 will not install a tunnel helper or apply an update.** A release build carries no key for downloads, so it
+> **1.0.1 will not install a tunnel helper or apply an update.** A release build carries no key for downloads, so it
 > refuses both with a reason rather than half-trusting a file. If you want a newer version, replace the binary.
 
 ## Name
