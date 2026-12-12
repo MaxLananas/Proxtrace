@@ -143,6 +143,10 @@ impl Handle for ProcessChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the two tests that drive a real shell use these, and those tests are Unix only because the shell they
+    // start is /bin/sh. Without the gate this module fails to compile on Windows, which is what the Windows job in
+    // ci.yml is for.
+    #[cfg(unix)]
     use crate::supervisor::{Supervisor, TunnelEvent};
 
     /// One real child, because the whole point of this module is the wiring. The helper is replaced by a shell that
