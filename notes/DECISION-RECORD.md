@@ -1967,3 +1967,32 @@ report (the promise, a record that must not leak, a report with no path in it, t
 machine or account name); five run as the program, for writing a report, a flag it does not take, an uninstall answered
 no, an uninstall answered yes with a workspace to compare, and `register` on a platform with no such list; two for the
 installed-apps entry — every argument list complete, and what uninstall would delete measured rather than guessed.
+
+## Part 29. 1.1.1: a double-click leaves a message instead of a flash
+
+12 December 2026, and the report was one sentence long: "weird double clicking just flashes it."
+
+### D-102. The program says what it is, and then waits for the person who is still reading
+The behaviour was correct and useless. With no arguments the program printed the usage and exited with 0, which is
+the right answer for a command and the wrong experience for somebody who just clicked an icon: a console program's
+window closes the instant it exits, so 400 lines of usage flashed past in one frame.
+
+Two changes, and the second is the one that matters:
+
+1. With no arguments the first thing printed is now what the program is and what it needs — a folder, and the shortest
+   command that names one — before the usage rather than instead of it.
+2. If a terminal is attached, it prints `press enter to close this window.` and reads one line before exiting.
+
+The condition is `stdin.is_terminal()`, which separates the two audiences exactly: a person clicking, typing, or
+running it from a shell that has a keyboard has a terminal, and a script, a scheduled task or a pipe does not. Nothing
+that has work to do is ever held open, and no other command changed: `--help`, `serve`, `update` and the rest exit when
+they are done.
+
+Two tests, and one of them had to borrow a terminal. The first runs the program with no arguments and its input
+closed and asserts the usage arrives and `press enter` does not, which is the script case. The second makes a real
+terminal with `script -qec`, sends one newline, and asserts the prompt appeared and the program then left by itself —
+and if `script(1)` is not installed it says so and stops, rather than failing for a reason that is not about this
+program.
+
+### Counting
+338 tests, one of them opt-in. No warnings.

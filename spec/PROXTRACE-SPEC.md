@@ -1216,6 +1216,11 @@ that were opened to agents are not touched**, because they were never the app's:
 nothing more. Deleting the folder that holds a policy file is not deleting the folder the policy was for, and a
 test copies a workspace, uninstalls with `--yes`, and checks the workspace byte for byte.
 
+**Started with no arguments** — a double-click — the program prints what it is, the shortest command that opens a
+folder, and the usage, and then waits for the enter key before the window closes. A console window closes the
+instant the program exits, so without that wait a double-click is a flash. With no terminal attached it prints the
+same thing and exits: nothing that has work to do gets held open.
+
 **`proxtrace register`** adds the current user's `Uninstall` entry so Proxtrace appears in Settings → Apps with an
 uninstall button that runs `proxtrace uninstall`. It is only ever done when asked. A program that writes itself
 into the system on first run is the thing §3.3 says this one is not.

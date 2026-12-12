@@ -167,8 +167,24 @@ fn main() {
         Some("helper") => finish(helper_command(&args[1..])),
         Some("update") => finish(update_command(&args[1..])),
         Some("handoff") => finish(handoff_command(&args[1..])),
-        Some("--help") | Some("-h") | None => {
+        Some("--help") | Some("-h") => {
             println!("{}", USAGE);
+            0
+        }
+        // No arguments at all is what a double-click looks like. A console program that exits closes its window, so
+        // the usage would be gone before it could be read: this is the difference between a flash and an answer.
+        None => {
+            println!("proxtrace {}", VERSION);
+            println!();
+            println!("this is a command, not a window that opens by clicking it. it has to be told which folder to");
+            println!("open to an agent, and with no arguments there is nothing to show.");
+            println!();
+            println!("    proxtrace.exe --workspace C:\\path\\to\\a\\folder");
+            println!();
+            println!("everything else it can do is below.");
+            println!();
+            println!("{}", USAGE);
+            wait_before_closing();
             0
         }
         Some(other) => {
@@ -178,6 +194,20 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+/// Hold the window open when there is somebody to read it. Called only when the program was started with no
+/// arguments, which nothing does except a person: a script that runs this program gives it something to do, or gets
+/// its answer and leaves.
+fn wait_before_closing() {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return;
+    }
+    print!("press enter to close this window. ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
 }
 
 fn finish(outcome: Result<(), String>) -> i32 {

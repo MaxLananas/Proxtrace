@@ -743,3 +743,50 @@ fn registering_for_the_installed_apps_list_says_when_there_is_no_such_list() {
         assert!(outcome.said("windows list"), "{}", outcome.everything());
     }
 }
+
+/// Started with no arguments — which is what a double-click is — the program has to say what it is and what to do,
+/// and it must not hang when nobody is there to read it.
+#[test]
+fn with_no_arguments_it_says_what_it_needs_and_does_not_wait_for_nobody() {
+    let app = scratch("noargs");
+    let outcome = run(&app, &[]);
+    assert_eq!(outcome.code, 0, "{}", outcome.everything());
+    assert!(outcome.said("this is a command"), "{}", outcome.everything());
+    assert!(outcome.said("--workspace C:\\path\\to\\a\\folder"), "{}", outcome.everything());
+    // The usage is still all there, because that is the answer to "what can this do".
+    assert!(outcome.said("proxtrace uninstall"), "{}", outcome.everything());
+    assert!(!outcome.said("press enter"), "it waited with nobody watching:\n{}", outcome.everything());
+}
+
+/// And with a terminal attached it waits, so a double-click leaves something on screen instead of a flash.
+#[test]
+#[cfg(unix)]
+fn with_no_arguments_and_a_terminal_it_waits_before_the_window_closes() {
+    // `script` is what gives a child a terminal here. Where it is not installed, the test says so and stops rather
+    // than failing for a reason that has nothing to do with the program.
+    if Command::new("script").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("skipped: there is no script(1) on this machine to make a terminal with");
+        return;
+    }
+    let app = scratch("noargstty");
+    let output = Command::new("script")
+        .arg("-qec")
+        .arg(env!("CARGO_BIN_EXE_proxtrace"))
+        .arg("/dev/null")
+        .env("PROXTRACE_APP_DIR", &app)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            // The enter key, so the wait ends and the test does not sit there.
+            child.stdin.take().unwrap().write_all(b"\n").unwrap();
+            child.wait_with_output()
+        })
+        .expect("the app did not start");
+    let said = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(said.contains("press enter to close this window"), "the window would have flashed:\n{}", said);
+    assert!(said.contains("this is a command"), "{}", said);
+    // It waited for the key and then left, rather than waiting for the window to be closed by hand.
+    assert!(output.status.success(), "{}", said);
+}
