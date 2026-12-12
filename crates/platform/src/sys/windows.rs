@@ -489,6 +489,62 @@ pub fn warning_beep() -> bool {
     unsafe { MessageBeep(MB_ICONWARNING) != 0 }
 }
 
+/// Put text on the clipboard. Used by the window, to hand over the note a person is about to paste; never by a tool.
+///
+/// Two things make this fiddly and both are handled rather than hoped for. The clipboard is a shared, single-owner
+/// resource, so `OpenClipboard` fails whenever another program is using it and a few retries are the difference between
+/// "copied" and "copied, unless you had something else open". And the memory handed to `SetClipboardData` becomes the
+/// system's: it must be allocated with `GlobalAlloc` and must **not** be freed by us afterwards, or the clipboard ends
+/// up owning a pointer that has already been returned.
+pub fn clipboard_set(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+
+    // Windows clipboard text is UTF-16 and null terminated, in bytes, and the count includes the terminator.
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    units.push(0);
+    let bytes = units.len() * 2;
+
+    let mut opened = false;
+    for attempt in 0..10 {
+        let ok = unsafe { OpenClipboard(std::ptr::null_mut::<std::ffi::c_void>() as HWND) };
+        if ok != 0 {
+            opened = true;
+            break;
+        }
+        // Ten attempts over about half a second: something else is holding it, and it is about to let go.
+        std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1) as u64));
+    }
+    if !opened {
+        return false;
+    }
+
+    let copied = unsafe {
+        let emptied = EmptyClipboard();
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if emptied == 0 || handle.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let target = GlobalLock(handle) as *mut u16;
+        if target.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(units.as_ptr(), target, units.len());
+        GlobalUnlock(handle);
+        // The system owns the memory from here. Freeing it would leave the clipboard pointing at nothing.
+        let given = SetClipboardData(CF_UNICODETEXT as u32, handle);
+        CloseClipboard();
+        !given.is_null()
+    };
+    copied
+}
+
 /// Constants, exposed so a test can prove the right creation flags are chosen without spawning anything.
 pub fn creation_flags_used() -> u32 {
     CREATE_NO_WINDOW

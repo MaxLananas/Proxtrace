@@ -2523,3 +2523,85 @@ is present but wrong would be worse than one that is absent.
 446 tests still, plus the assertion above rather than a new test. The client is not part of the build: it lives in
 `agent/` as a tool for testing the wire from the outside, and it is the only thing in this repository that is not
 Rust.
+
+# Part 36 — the window catches up with the command line (1.7.0)
+
+The owner's list, in their words: port everything that is missing in the TUI from the commands; make the ignored and
+allowed lists editable in the workspace policy, with read and write per path and a folder covering everything inside
+it; and copy the hand-over prompt automatically when a session starts, using the reconnect wording where that is what
+it is. Then: "anything we haven't discussed, import it in the main tui."
+
+### D-128. The session id was a fact only a terminal could tell you
+
+Found by being an agent rather than by reading the code (Part 35). The admission now returns the session id, and the
+window shows it: `Session ses_…` on the Session tab, and while somebody is asking, one block with the address, the code
+and the session id together, because those three are what a person hands over. It is the one fact an agent cannot
+derive — `boot_nonce` is secret by design (§6.5) — so a window that did not show it could only be used by an agent that
+had also been given a terminal.
+
+### D-129. The note is copied; the code is not
+
+The owner asked for the prompt to be copied automatically so they only paste. It is, and the note comes in two
+varieties: a new session, and a reconnect for a folder that has admitted an agent before, where the sentence that
+matters is that the address and the session id are new and the old signature is refused.
+
+The pairing code stays out of it, and this is the one place I did not simply do what was asked, so the reasoning is
+written down. A note carrying the code can be forwarded whole without anybody reading anything, which turns the human
+act of admission into a clipboard. The code is twelve characters and single use; it is on the screen next to the
+address in the same block. If the owner would rather have it in the note, it is one line in `handoff.rs` — but the
+admission gesture should be a person's, and this is what keeps it one.
+
+`proxtrace_platform::clipboard::set_text` is Windows only and reports `false` elsewhere. The window says which happened
+rather than assuming. Writing the clipboard from the app is not the same thing as `clip.write` for an agent: the
+caller here is the person's own window, on one event, with one fixed string that is on the screen to be read first.
+
+### D-130. A grant is a path, and the most specific one wins
+
+`allow` is the folder-wide switch and stays that. `grants` is new: a path and a read flag and a write flag, covering
+everything under it. **The most specific grant wins, and where none covers a path the folder-wide rows decide.** That
+one rule is what makes both directions work — a folder with writing off can have one folder opened, and a folder with
+writing on can have one folder made read-only — and it was chosen over the two alternatives deliberately:
+
+- *Grants only ever add.* Simpler, and then "make this folder read-only" cannot be expressed at all, which is half of
+  what the owner asked for.
+- *Deny wins per path.* Then every grant needs a matching deny to be useful, and a policy becomes two lists that have
+  to agree.
+
+Deleting follows writing, because a file somebody may not write is not one they may erase and a second flag would be a
+second way to say the same thing and get it wrong. Paths are normalised before they are compared, and a path that
+climbs out with `..` matches no grant at all — the jail refuses it a moment later, and both answers are taken after the
+jail has said what the path is, so they cannot disagree about the same spelling.
+
+### D-131. The Policy tab is one list under one cursor
+
+The rows, the paths and the kept-out patterns are edited by the same keys in the same place: `R`/`W` on a path, `G` to
+add one, `I` to keep a pattern out, `X` to take the row away, `r`/`w` for the folder-wide rows, and a line being typed
+owns every key until it is committed or abandoned. Each change is saved *and* applied in one place, because the bug this
+release is a sequel to (D-116) was a row that was saved and then dropped on the way to the kernel.
+
+A grant on a path that does not exist is refused rather than stored: it would read as protection that is protecting
+nothing. The command line has the same rule.
+
+### D-132. The rest of the command line, in the window
+
+`K` accepts a release key by fingerprint (the typing is the confirmation, and it is the only act in the program that can
+turn a newer version into somebody else's program), `X` exports settings and this folder's policy to the app's own
+folder, `I` imports through the same rules — unknown key refuses the whole file, and an import that would widen anything
+is reported as less safe — `R` registers the program, `U` uninstalls after the word has been typed. `F` forgets the
+agent, which existed already.
+
+The footer now lists the keys that do something on the tab in front of you, because the previous guide listed the same
+four keys on all five tabs and was therefore read on none of them.
+
+What is deliberately *not* ported: `proxtrace serve` (it is the window, printed), `--call` for running a tool by hand
+(the Tools tab already starts one to describe it, and a by-hand call is a developer's tool rather than a person's), and
+the helper pin check, which still speaks only on the command line. Each of those is named here so nobody assumes the
+port is complete in the sense of exhaustive.
+
+### Counting
+
+463 tests, one of them opt-in. No warnings, `-D warnings` on every build. New this release: eight on path grants (five
+on the pure decision, three at the kernel through a real jail and a fake machine), four on grants in the policy file
+(a trip through the file and into the kernel, a grant with no path refused, an import that widens reported, a
+tightening kept quiet), one on the policy tab's rows and cursor, one on the reconnect note, one on the session id being
+on the screen at all, and one on the clipboard answering without panicking on a machine that has none.

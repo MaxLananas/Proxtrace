@@ -27,6 +27,64 @@ use std::time::Duration;
 /// and the screen is a window onto it, which is the arrangement the whole app is built around.
 const FEED_LIMIT: usize = 400;
 
+/// What a line being typed on the Policy tab will become.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typing {
+    /// A path inside the folder, with the read and write it will start with.
+    Grant { text: String, read: bool, write: bool },
+    /// A pattern to keep out of the agent's reach.
+    KeptOut(String),
+    /// A release key's fingerprint, typed out in full because a key change is one deliberate act.
+    Fingerprint(String),
+    /// A file to import a policy or a machine's settings from.
+    ImportPath(String),
+    /// The word that has to be typed before everything this program keeps is deleted.
+    Uninstall(String),
+}
+
+impl Typing {
+    /// The line the bottom of the window shows while something is being typed, cursor and all.
+    pub fn line(&self) -> String {
+        match self {
+            Typing::Grant { text, read, write } => format!(
+                "a path inside the folder: {}_   ({}  enter to add, escape to cancel)",
+                text,
+                said(*read, *write)
+            ),
+            Typing::KeptOut(text) => format!("a pattern to keep out: {}_   (enter to add, escape to cancel)", text),
+            Typing::Fingerprint(text) => format!(
+                "the fingerprint of the key to accept: {}_   (enter to accept it, escape to leave things alone)",
+                text
+            ),
+            Typing::ImportPath(text) => {
+                format!("a file to import from: {}_   (enter to read it, escape to cancel)", text)
+            }
+            Typing::Uninstall(text) => format!(
+                "type uninstall and press enter to delete everything this program keeps: {}_   (escape keeps it)",
+                text
+            ),
+        }
+    }
+}
+
+/// Which row of the Policy tab the cursor is on, since the tab is one list of three kinds of thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyRowRef {
+    Capability(&'static str),
+    Grant(usize),
+    KeptOut(usize),
+}
+
+/// `read and write`, `read`, `write`, or the awkward truth.
+fn said(read: bool, write: bool) -> &'static str {
+    match (read, write) {
+        (true, true) => "read and write",
+        (true, false) => "read only",
+        (false, true) => "write only",
+        (false, false) => "nothing at all",
+    }
+}
+
 pub struct Live {
     pub server: Arc<Mutex<Server>>,
     pub notices: Receiver<Notice>,
@@ -35,6 +93,9 @@ pub struct Live {
     pub tail: Tail,
     pub app_dir: PathBuf,
     pub workspace: String,
+    /// The session id from the server: every request an agent makes after pairing is signed with it, so the window has
+    /// to be able to show it. It is the one fact an agent cannot work out for itself.
+    pub session: String,
     pub settings: Settings,
     pub policy: WorkspacePolicy,
     pub code: Option<String>,
@@ -58,6 +119,11 @@ pub struct Live {
     pub folder_ignores: crate::workspace_ignore::FromFile,
     /// One line about the folders lent to this session, in the words the policy tab uses.
     pub lent_note: String,
+    /// The note last handed over: on the clipboard, in the record, and available again on `c`.
+    pub handoff_note: String,
+    /// A line being typed on the Policy tab: which list it will go into, and what has been typed so far. `None` when
+    /// nothing is being typed, which is most of the time.
+    pub typing: Option<Typing>,
     /// The lent folders as read, so the kernel can be given exactly what the line above describes.
     pub lent: crate::lend::Parsed,
     fetching: Option<std::sync::mpsc::Receiver<Progress>>,
@@ -76,6 +142,7 @@ impl Live {
         supervisor: Option<Supervisor<ProcessLauncher>>,
         app_dir: PathBuf,
         workspace: String,
+        session: String,
         settings: Settings,
         policy: WorkspacePolicy,
         tools: Vec<(String, String)>,
@@ -94,6 +161,7 @@ impl Live {
             tail: Tail::new(audit_path, started_ms),
             app_dir,
             workspace,
+            session,
             settings,
             policy,
             code: None,
@@ -109,6 +177,8 @@ impl Live {
             ignoring: Vec::new(),
             folder_ignores: crate::workspace_ignore::FromFile::default(),
             lent_note: String::new(),
+            handoff_note: String::new(),
+            typing: None,
             lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
             fetching: None,
             output: Vec::new(),
@@ -140,12 +210,57 @@ impl Live {
     /// Everything that has to happen between two frames: notices from the wire, events from the tunnel, and new
     /// lines in the record.
     pub fn pump(&mut self) {
-        // A hint is a moment, not a mode: after a few seconds the keys come back to the line.
-        self.hint.age();
+        // A hint is a moment, not a mode: after a few seconds the keys come back to the line. Unless somebody is
+        // typing, in which case the line is theirs and it stays until they finish.
+        if self.typing.is_none() {
+            self.hint.age();
+        }
         self.poll_helper();
         self.pump_notices();
         self.pump_tunnel();
         self.pump_record();
+    }
+
+    /// Make the note for whoever is about to be let in, print it, and put it where a person can paste it.
+    ///
+    /// Two notes: an agent that has never been here needs the shape of the whole thing, and a folder that has admitted
+    /// an agent before is a reconnect — the endpoint is the same and the session id is not, which is the one sentence
+    /// that matters to somebody whose last signature has just stopped verifying.
+    fn hand_over(&mut self) {
+        let address = match &self.address {
+            Some(address) => address.clone(),
+            None => self.local.clone(),
+        };
+        let local_only = self.supervisor.is_none();
+        let returning = crate::paths::load_paired(&self.app_dir).map(|(name, _)| name);
+        self.handoff_note = match &returning {
+            Some(name) => handoff::again(&address, &self.tools, local_only, name),
+            None => handoff::text(&address, &self.tools, local_only),
+        };
+
+        // The app copies it; the person pastes. This is the window doing something for the person in front of it, not
+        // a capability an agent has: `clip.write` is still not built and still does not answer.
+        let copied = proxtrace_platform::clipboard::set_text(&self.handoff_note);
+        self.output.push(if copied {
+            format!(
+                "handoff: the note is on the clipboard{}. paste it to the agent, then read it the code when it asks.",
+                if returning.is_some() { ", the reconnect one" } else { "" }
+            )
+        } else {
+            format!(
+                "handoff: the note is below{}. nothing could be copied on this machine, so select it and copy it by hand.",
+                if returning.is_some() { ", the reconnect one" } else { "" }
+            )
+        });
+        self.hint.set(if copied {
+            "the note is on the clipboard. paste it to the agent; it will ask you for the code."
+        } else {
+            "the note is on the screen below; it could not be copied. select it and copy it."
+        });
+        self.output.push("handoff: everything below is for the agent. paste it as it is.".to_string());
+        for line in self.handoff_note.lines() {
+            self.output.push(line.to_string());
+        }
     }
 
     /// What a tool started from this window may use. Read from the machine's settings every time rather than kept as a
@@ -206,14 +321,10 @@ impl Live {
                     self.tunnel = url.clone();
                     self.address = Some(url.clone());
                     self.output.push(format!("tunnel: {}", url));
-                    // A new address is a new address, so the note is printed again rather than edited. The session
-                    // itself survives: the pairing is the agent's key, not the address.
+                    // A new address is a new address, so the note is made again rather than edited. The session itself
+                    // survives: the pairing is the agent's key, not the address.
                     self.handoff_printed = true;
-                    self.output
-                        .push("handoff: everything below is for the agent. paste it as it is.".to_string());
-                    for line in handoff::text(&url, &self.tools, false).lines() {
-                        self.output.push(line.to_string());
-                    }
+                    self.hand_over();
                 }
                 TunnelEvent::Exited { code } => {
                     self.tunnel = "down".to_string();
@@ -286,21 +397,307 @@ impl Live {
     /// setting that looks applied and is not.
     pub fn set_capability(&mut self, capability: &str, on: bool) {
         self.policy.set(capability, on);
-        match settings::save_policy(&self.app_dir, &self.workspace, &self.policy) {
-            Ok(()) => self.hint.set(format!("{} is now {}", capability, if on { "allowed" } else { "not allowed" })),
+        self.save_and_apply_policy();
+        if self.hint.text().starts_with("not saved") {
+            return;
+        }
+        self.hint.set(format!("{} is now {}", capability, if on { "allowed" } else { "not allowed" }));
+    }
+
+    /// Save the policy and put it into force. One function, because a policy that is only saved is a policy that looks
+    /// applied and is not.
+    fn save_and_apply_policy(&mut self) {
+        if let Err(reason) = settings::save_policy(&self.app_dir, &self.workspace, &self.policy) {
+            self.hint.set(format!("not saved: {}", reason));
+            return;
+        }
+        self.refresh_ignores();
+        self.apply_policy();
+    }
+
+    /// Put a path inside the folder into the policy, or change what may be done in it. A folder covers everything
+    /// under it, which is what the kernel enforces and what the row means.
+    pub fn grant(&mut self, path: &str, read: bool, write: bool) {
+        let path = path.trim().trim_matches(['/', '\\']).to_string();
+        if path.is_empty() {
+            self.hint.set("a grant needs a path inside the folder");
+            return;
+        }
+        // The path has to be there, because a grant on nothing describes nothing and would read as protection that
+        // is not protecting anything.
+        if !Path::new(&self.workspace).join(&path).exists() {
+            self.hint.set(format!("{} is not in this folder, so a grant on it would describe nothing", path));
+            return;
+        }
+        match self.policy.grants.iter_mut().find(|held| held.path == path) {
+            Some(held) => {
+                held.read = read;
+                held.write = write;
+            }
+            None => self.policy.grants.push(settings::PathGrant { path: path.clone(), read, write }),
+        }
+        self.save_and_apply_policy();
+        self.hint.set(format!("{} is {} inside this folder", path, said(read, write)));
+    }
+
+    /// Take a path grant away. The rows above decide again, which is the whole reason a grant is not a restriction.
+    pub fn take_grant_back(&mut self, path: &str) {
+        self.policy.grants.retain(|held| held.path != path);
+        self.save_and_apply_policy();
+        self.hint.set(format!("{} is decided by the rows above again", path));
+    }
+
+    /// Keep a pattern out of the agent's reach, or stop keeping it out.
+    pub fn ignore(&mut self, pattern: &str, keep_out: bool) {
+        let pattern = pattern.trim().to_string();
+        if pattern.is_empty() {
+            self.hint.set("a pattern is not an empty line");
+            return;
+        }
+        self.policy.ignore.retain(|held| held != &pattern);
+        if keep_out {
+            self.policy.ignore.push(pattern.clone());
+        }
+        self.save_and_apply_policy();
+        self.hint.set(if keep_out {
+            format!("{} is kept out, and written down as kept out", pattern)
+        } else {
+            format!("{} is not kept out any more", pattern)
+        });
+    }
+
+    /// Accept a new release key by hand, having typed its fingerprint out. The typing is the confirmation: this is
+    /// the one act in the program that can turn a newer version into somebody else's program, and it should cost more
+    /// than a keypress.
+    fn accept_key(&mut self, typed: &str) {
+        let wanted = crate::keys::tidy(typed);
+        if !crate::keys::is_fingerprint(&wanted) {
+            self.hint.set(format!("{} is not a fingerprint. they look like 4F2C 9AB1", wanted));
+            return;
+        }
+        let seen = crate::keys::load(&self.app_dir);
+        if seen.fingerprint.as_deref() == Some(wanted.as_str()) {
+            self.hint.set(format!("{} is already the one this machine accepts. nothing changed.", wanted));
+            return;
+        }
+        match crate::keys::remember(&self.app_dir, &wanted) {
+            Ok(()) => {
+                let replaced = seen.fingerprint.unwrap_or_else(|| "nothing".to_string());
+                self.hint.set(format!("{} is now the key this machine accepts, in place of {}", wanted, replaced));
+                self.output.push(format!("keys: {} accepted by hand, replacing {}", wanted, replaced));
+            }
+            Err(reason) => self.hint.set(format!("not saved: {}", reason)),
+        }
+    }
+
+    /// Read a policy or a machine's settings out of a file. The rules are the ones the command line uses, including the
+    /// one that matters most: a file with an unknown key is refused whole rather than half applied.
+    fn import(&mut self, file: &str) {
+        let path = std::path::Path::new(file);
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
             Err(reason) => {
-                self.hint.set(format!("{} was not saved: {}", capability, reason));
+                self.hint.set(format!("{} could not be read: {}", file, reason));
                 return;
             }
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            self.hint.set(format!("{} is not text", file));
+            return;
+        };
+        let report = match settings::import(&text, &self.settings, Some(&self.policy)) {
+            Ok(report) => report,
+            Err(reason) => {
+                self.hint.set(format!("nothing was imported: {}", reason));
+                return;
+            }
+        };
+        let mut applied = Vec::new();
+        if let Some(settings_now) = report.settings {
+            self.settings = settings_now;
+            if let Err(reason) = settings::save_settings(&self.app_dir, &self.settings) {
+                self.hint.set(format!("the settings were read and not saved: {}", reason));
+                return;
+            }
+            applied.push("the machine's settings".to_string());
         }
-        let kernel_policy = self.policy.to_kernel();
-        self.refresh_ignores();
-        let ignores = self.ignoring.clone();
-        let server = self.lock();
-        let mut kernel = server.kernel();
-        kernel.set_policy(kernel_policy);
-        kernel.set_ignores(ignores);
-        kernel.set_lent(self.lent.lent.clone());
+        if let Some(policy) = report.policy {
+            self.policy = policy;
+            self.save_and_apply_policy();
+            applied.push("this folder's policy".to_string());
+        }
+        for line in &report.kept_mine {
+            self.output.push(format!("import: kept mine: {}", line));
+        }
+        for line in &report.less_safe {
+            self.output.push(format!("import: less safe: {}", line));
+        }
+        self.hint.set(if applied.is_empty() {
+            "that file had nothing in it this build could apply".to_string()
+        } else {
+            format!("imported {}. the record says what changed.", applied.join(" and "))
+        });
+        self.output.push(format!(
+            "import: {} (less safe: {}, kept mine: {})",
+            file,
+            report.less_safe.len(),
+            report.kept_mine.len()
+        ));
+    }
+
+    /// Write this machine's settings and this folder's policy to one file, in the app's own folder so an agent that can
+    /// write the workspace cannot read or change it.
+    fn export(&mut self) {
+        let text = settings::export(&self.settings, Some(&self.policy));
+        let name = format!("export-{}.json", proxtrace_server::now_ms());
+        let path = self.app_dir.join(&name);
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                self.hint.set(format!("written: {}. it holds no secrets, so it is safe to keep or share.", path.display()));
+                self.output.push(format!("export: {}", path.display()));
+            }
+            Err(reason) => self.hint.set(format!("the file was not written: {}", reason)),
+        }
+    }
+
+    /// Delete everything this program keeps, after the word has been typed. The window cannot draw after this, because
+    /// the record it is reading is part of what goes; that is said on the line before it happens.
+    fn uninstall(&mut self, typed: &str) {
+        if typed.trim().to_lowercase() != "uninstall" {
+            self.hint.set("that is not the word, so nothing was deleted");
+            return;
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(reason) => {
+                self.hint.set(format!("this program cannot find itself: {}", reason));
+                return;
+            }
+        };
+        self.stop();
+        match crate::removal::remove(&self.app_dir, &exe) {
+            Ok(aside) => {
+                self.output.push(format!("uninstall: everything this program keeps is gone. {}", aside.display()));
+                self.done = true;
+            }
+            Err(reason) => {
+                self.hint.set(format!(
+                    "some of it could not be deleted ({}). run `proxtrace uninstall --yes` once this window is closed.",
+                    reason
+                ));
+            }
+        }
+    }
+
+    /// Flip read or write on the path the cursor is on. Only a path has these; the rows above are the folder-wide
+    /// switch and are flipped with `r` and `w`.
+    fn toggle_grant_flag(&mut self, reading: bool) {
+        let Some(PolicyRowRef::Grant(index)) = self.policy_row() else {
+            self.hint.set("put the cursor on a path first: up and down move, and `g` adds one");
+            return;
+        };
+        let (path, read, write) = {
+            let held = &mut self.policy.grants[index];
+            if reading {
+                held.read = !held.read;
+            } else {
+                held.write = !held.write;
+            }
+            (held.path.clone(), held.read, held.write)
+        };
+        self.grant(&path, read, write);
+    }
+
+    /// A key while a line is being typed. Enter commits it, escape abandons it, and everything else is text.
+    fn type_key(&mut self, key: Key) {
+        let Some(typing) = self.typing.clone() else { return };
+        match key {
+            Key::Interrupt => {
+                self.typing = None;
+                self.hint.set("nothing was added");
+            }
+            Key::Enter => {
+                self.typing = None;
+                match typing {
+                    Typing::Grant { text, read, write } => self.grant(&text, read, write),
+                    Typing::KeptOut(text) => self.ignore(&text, true),
+                    Typing::Fingerprint(text) => self.accept_key(&text),
+                    Typing::ImportPath(text) => self.import(&text),
+                    Typing::Uninstall(text) => self.uninstall(&text),
+                }
+            }
+            Key::Backspace => {
+                let shorter = match &typing {
+                    Typing::Grant { text, .. } => Typing::Grant {
+                        text: text.chars().rev().skip(1).collect::<String>().chars().rev().collect(),
+                        read: match typing {
+                            Typing::Grant { read, .. } => read,
+                            _ => true,
+                        },
+                        write: match typing {
+                            Typing::Grant { write, .. } => write,
+                            _ => true,
+                        },
+                    },
+                    Typing::KeptOut(text) => {
+                        Typing::KeptOut(text.chars().rev().skip(1).collect::<String>().chars().rev().collect())
+                    }
+                    Typing::Fingerprint(text) => {
+                        Typing::Fingerprint(text.chars().rev().skip(1).collect::<String>().chars().rev().collect())
+                    }
+                    Typing::ImportPath(text) => {
+                        Typing::ImportPath(text.chars().rev().skip(1).collect::<String>().chars().rev().collect())
+                    }
+                    Typing::Uninstall(text) => {
+                        Typing::Uninstall(text.chars().rev().skip(1).collect::<String>().chars().rev().collect())
+                    }
+                };
+                self.typing = Some(shorter);
+            }
+            Key::Character(c) => {
+                let longer = match typing {
+                    Typing::Grant { mut text, read, write } => {
+                        text.push(c);
+                        Typing::Grant { text, read, write }
+                    }
+                    Typing::KeptOut(mut text) => {
+                        text.push(c);
+                        Typing::KeptOut(text)
+                    }
+                    Typing::Fingerprint(mut text) => {
+                        text.push(c);
+                        Typing::Fingerprint(text)
+                    }
+                    Typing::ImportPath(mut text) => {
+                        text.push(c);
+                        Typing::ImportPath(text)
+                    }
+                    Typing::Uninstall(mut text) => {
+                        text.push(c);
+                        Typing::Uninstall(text)
+                    }
+                };
+                self.typing = Some(longer);
+            }
+            _ => {}
+        }
+    }
+
+    /// The row the cursor is on, in the Policy tab's one long list: a capability, a path, or a pattern.
+    pub fn policy_row(&self) -> Option<PolicyRowRef> {
+        let caps = settings::ENFORCED.len();
+        if self.selected < caps {
+            return Some(PolicyRowRef::Capability(settings::ENFORCED[self.selected].0));
+        }
+        let grants = self.selected - caps;
+        if grants < self.policy.grants.len() {
+            return Some(PolicyRowRef::Grant(grants));
+        }
+        let ignores = grants - self.policy.grants.len();
+        if ignores < self.ignoring.len() {
+            return Some(PolicyRowRef::KeptOut(ignores));
+        }
+        None
     }
 
     pub fn toggle_setting(&mut self, name: &str) {
@@ -570,6 +967,11 @@ impl Screen for Live {
                 note: "an agent asking may make one, if the machine has been quiet".to_string(),
             },
             SettingRow {
+                name: "Session".to_string(),
+                value: self.session.clone(),
+                note: "every request after pairing is signed with it".to_string(),
+            },
+            SettingRow {
                 name: "Address".to_string(),
                 value: self.address.clone().unwrap_or_else(|| self.local.clone()),
                 note: if self.address.is_some() { "public" } else { "this machine only" }.to_string(),
@@ -594,6 +996,20 @@ impl Screen for Live {
                 note: "it holds nothing about you, and you send it".to_string(),
             },
             SettingRow {
+                name: "Release key".to_string(),
+                value: crate::trust::release_key()
+                    .map(|key| crate::keys::fingerprint(&key))
+                    .unwrap_or_else(|| "none in this build".to_string()),
+                note: "the key an update has to be signed by".to_string(),
+            },
+            SettingRow {
+                name: "Accepted key".to_string(),
+                value: crate::keys::load(&self.app_dir)
+                    .fingerprint
+                    .unwrap_or_else(|| "nothing yet".to_string()),
+                note: "k types another fingerprint, and a key change is the one act worth typing out".to_string(),
+            },
+            SettingRow {
                 name: "Tools".to_string(),
                 value: if self.tools.is_empty() {
                     "none".to_string()
@@ -607,6 +1023,7 @@ impl Screen for Live {
         View {
             // Shown without the verbatim prefix; keyed by the path exactly as it is.
             workspace: crate::paths::shown_text(&self.workspace),
+            session: self.session.clone(),
             state,
             agent,
             address: self.address.clone(),
@@ -618,7 +1035,18 @@ impl Screen for Live {
             journal: rows,
             journal_room: format!("{} of {} writes can be taken back", live, limit),
             policy,
-            ignores: self.ignoring.clone(),
+            grants: self
+                .policy
+                .grants
+                .iter()
+                .map(|grant| proxtrace_screen::GrantRow {
+                    path: grant.path.clone(),
+                    read: grant.read,
+                    write: grant.write,
+                    note: String::new(),
+                })
+                .collect(),
+            ignores: self.policy.ignore.clone(),
             folder_ignore_note: self.folder_ignores.summary(),
             lent_note: self.lent_note.clone(),
             settings: settings_rows,
@@ -627,12 +1055,22 @@ impl Screen for Live {
             limits: self.settings.limits.sentence(),
             tab: self.tab,
             selected: self.selected,
-            hint: self.hint.text().to_string(),
+            // A line being typed takes the bottom of the window, because it is the only thing the next keypress
+            // is about.
+            hint: match &self.typing {
+                Some(typing) => typing.line(),
+                None => self.hint.text().to_string(),
+            },
             motion: self.settings.motion,
         }
     }
 
     fn key(&mut self, key: Key) {
+        // While a line is being typed every key belongs to it: a `q` in a path is a letter, not "quit".
+        if self.typing.is_some() {
+            self.type_key(key);
+            return;
+        }
         match key {
             Key::Character('q') | Key::Interrupt => self.done = true,
             Key::Tab | Key::Right => {
@@ -679,6 +1117,19 @@ impl Screen for Live {
                     self.selected += 1;
                 }
             }
+            Key::Character('c') => {
+                if self.handoff_note.is_empty() {
+                    self.hand_over();
+                } else {
+                    let copied = proxtrace_platform::clipboard::set_text(&self.handoff_note);
+                    self.hint.set(if copied {
+                        "copied again. the note has not changed since it was made."
+                    } else {
+                        "nothing could be copied on this machine; select the note and copy it by hand."
+                    });
+                    self.output.push("handoff: the note was copied again".to_string());
+                }
+            }
             Key::Character('u') => self.undo(),
             Key::Character('w') if self.tab == Tab::Policy => {
                 let on = !self.policy.allows("write");
@@ -688,12 +1139,50 @@ impl Screen for Live {
                 let on = !self.policy.allows("read");
                 self.set_capability("read", on);
             }
+            Key::Character('g') if self.tab == Tab::Policy => {
+                self.typing = Some(Typing::Grant { text: String::new(), read: true, write: true });
+            }
+            Key::Character('i') if self.tab == Tab::Policy => {
+                self.typing = Some(Typing::KeptOut(String::new()));
+            }
+            Key::Character('R') if self.tab == Tab::Policy => self.toggle_grant_flag(true),
+            Key::Character('W') if self.tab == Tab::Policy => self.toggle_grant_flag(false),
+            Key::Character('x') if self.tab == Tab::Policy => match self.policy_row() {
+                Some(PolicyRowRef::Grant(index)) => {
+                    let path = self.policy.grants[index].path.clone();
+                    self.take_grant_back(&path);
+                }
+                Some(PolicyRowRef::KeptOut(index)) => {
+                    let pattern = self.policy.ignore[index].clone();
+                    self.ignore(&pattern, false);
+                }
+                _ => self.hint.set("that row is not a path or a pattern, so there is nothing to take away"),
+            },
             Key::Character('f') => self.forget_agent(),
             Key::Character('m') if self.tab == Tab::Settings => self.toggle_setting("motion"),
             Key::Character('s') if self.tab == Tab::Settings => self.toggle_setting("sound"),
             Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
             Key::Character('e') if self.tab == Tab::Settings => self.write_report(),
             Key::Character('h') if self.tab == Tab::Settings => self.fetch_helper(),
+            // Everything the command line can do to this machine, without leaving the window: the keys, a file in or
+            // out, the entry in installed apps, and the end of it all.
+            Key::Character('k') if self.tab == Tab::Settings => {
+                self.typing = Some(Typing::Fingerprint(String::new()));
+            }
+            Key::Character('x') if self.tab == Tab::Settings => self.export(),
+            Key::Character('i') if self.tab == Tab::Settings => {
+                self.typing = Some(Typing::ImportPath(String::new()));
+            }
+            Key::Character('r') if self.tab == Tab::Settings => match std::env::current_exe() {
+                Ok(exe) => match crate::removal::register(&exe, crate::VERSION) {
+                    Ok(()) => self.hint.set("it is in installed apps now, with an uninstall button."),
+                    Err(reason) => self.hint.set(format!("not registered: {}", reason)),
+                },
+                Err(reason) => self.hint.set(format!("this program cannot find itself: {}", reason)),
+            },
+            Key::Character('U') if self.tab == Tab::Settings => {
+                self.typing = Some(Typing::Uninstall(String::new()));
+            }
             Key::Character('a') if self.tab == Tab::Tools => self.approve_selected_tool(),
             Key::Character('x') if self.tab == Tab::Tools => self.forget_selected_tool(),
             Key::Character('r') if self.tab == Tab::Tools => {

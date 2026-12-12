@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.6.0. All six phases are built, 446 tests pass with no warnings and one more is opt-in, and the app runs.
+1.7.0. All six phases are built, 463 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -135,6 +135,21 @@ exactly as they were, because those are not for reading. The line at the bottom 
 seconds and then the keys return to it, which is what it is for: it used to be replaced by the last thing that happened
 and never came back. And a workspace path on the screen no longer starts with `\\?\`: the prefix is what
 `canonicalize` answers on Windows, it is correct, and it is not worth reading.
+
+**The window no longer defers to the command line.** The session id is on the Session tab — with the address and the
+code beside it while an agent is asking — because it is the one fact an agent cannot work out for itself and, until
+1.7.0, it existed only in the output of `proxtrace serve`. When an address arrives the app puts the hand-over note on
+the clipboard for you, and picks the **reconnect** wording if this folder has admitted an agent before. On the settings
+tab: `k` accepts a release key by its fingerprint, `x` exports the machine's settings and this folder's policy to one
+file, `i` reads one back, `r` registers the program, `u` deletes everything it keeps. The clipboard is the app acting
+for the person in front of it; `clip.read`/`clip.write` are still not built and still do not answer for an agent.
+
+**The policy is a list you can edit, and a folder can have its own rules.** `allow` still says what may be done in the
+folder; new `grants` say what may be done in one path inside it, and a grant on a folder covers everything under it.
+The most specific grant wins, so `docs` can be read-only while the rest of the folder is writable, and `src` can be
+writable while the rest of the folder is not. Deleting follows writing. On the Policy tab the capability rows, the
+paths and the kept-out patterns are one list under one cursor: `R`/`W` flip a path, `G` adds one, `I` keeps a pattern
+out, `X` removes the row under the cursor.
 
 **Thirteen tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
 `fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,

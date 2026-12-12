@@ -372,7 +372,10 @@ impl Kernel {
                 Decision::Ask(reason) => Err(KernelError::NeedsApproval(reason)),
             };
         }
-        match self.policy.decide(cap) {
+        // The path decides as well as the row: a grant on a folder is the whole point of having them, and the jail has
+        // already told us what the path is once it is spelled out — so the decision is taken on the path the platform
+        // will actually be given rather than on what the caller typed.
+        match self.policy.decide_path(cap, &admitted.relative) {
             Decision::Allow => Ok(admitted.joined),
             Decision::Deny(reason) => Err(KernelError::Denied(reason)),
             Decision::Ask(reason) => Err(KernelError::NeedsApproval(reason)),

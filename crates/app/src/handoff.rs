@@ -7,15 +7,45 @@
 //! Two things are deliberately absent. There is no pairing code, because the code is read out by a human and a note
 //! with a code in it can be forwarded. There is no key, because the agent brings its own and the app never has the
 //! private half.
+//!
+//! Two notes rather than one, because the reader is in one of two situations. [`text`] is for an agent that has never
+//! been here: it needs the whole shape of the thing. [`again`] is for a machine this folder has already admitted, and
+//! there the important sentence is a different one — the address may have changed, and the session id changed with it,
+//! so a signature made for the last one is refused. Telling a returning agent the full protocol again wastes the one
+//! thing it does not have; telling a new agent "you were here before" would be a lie.
 
 /// What a person should hand over once an address exists.
 ///
 /// `local_only` is not a detail: an address on loopback is reachable from this machine and from nowhere else, and a
 /// note that said otherwise would have someone waiting for an agent that can never arrive.
 pub fn text(address: &str, tools: &[(String, String)], local_only: bool) -> String {
+    body(address, tools, local_only, None)
+}
+
+/// The note for a machine this folder has admitted before: the same endpoint, and the one fact that has changed.
+pub fn again(address: &str, tools: &[(String, String)], local_only: bool, name: &str) -> String {
+    body(address, tools, local_only, Some(name))
+}
+
+fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: Option<&str>) -> String {
     let mut out = String::new();
-    out.push_str("Proxtrace is open on one folder on this machine.\n\n");
-    out.push_str(&format!("Address: {}\n", address));
+    match returning {
+        Some(name) => {
+            out.push_str(&format!(
+                "Proxtrace is open again on the folder {} was working in before.\n\n",
+                name
+            ));
+            out.push_str(&format!("Address: {}\n", address));
+            out.push_str(
+                "This is a new session, so the session id is new: a signature made for the last one is refused, \n\
+                 and the way in is the same as the first time — one person, one code.\n\n",
+            );
+        }
+        None => {
+            out.push_str("Proxtrace is open on one folder on this machine.\n\n");
+            out.push_str(&format!("Address: {}\n", address));
+        }
+    }
     if local_only {
         out.push_str(
             "This address is this machine only. Nothing outside it can reach that address, so only run something here.\n",
@@ -69,6 +99,16 @@ mod tests {
 
     fn tools() -> Vec<(String, String)> {
         vec![("px-find".to_string(), "find files by name".to_string())]
+    }
+
+    #[test]
+    fn a_returning_agent_is_told_what_changed_rather_than_the_whole_thing_again() {
+        let note = again("https://quiet-rain.trycloudflare.com", &tools(), false, "laptop");
+        assert!(note.contains("laptop"));
+        assert!(note.contains("session id is new"), "{}", note);
+        assert!(note.contains("POST /px1/pair/begin"), "the way in was not named: {}", note);
+        // And it does not claim a new folder, because it is not one.
+        assert!(!note.contains("Proxtrace is open on one folder on this machine."), "{}", note);
     }
 
     #[test]

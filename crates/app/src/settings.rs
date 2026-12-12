@@ -189,6 +189,29 @@ impl Default for Settings {
     }
 }
 
+/// One path inside a folder, with its own read and write.
+///
+/// The file says `{"path":"docs","read":true,"write":false}`, and the window shows it as `docs   read` with the write
+/// column empty. A folder covers everything inside it, which is the only reading anyone means by "the agent may write
+/// in src".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathGrant {
+    pub path: String,
+    pub read: bool,
+    pub write: bool,
+}
+
+impl PathGrant {
+    pub fn said(&self) -> String {
+        match (self.read, self.write) {
+            (true, true) => "read and write".to_string(),
+            (true, false) => "read".to_string(),
+            (false, true) => "write".to_string(),
+            (false, false) => "nothing, which is what ignoring it would say".to_string(),
+        }
+    }
+}
+
 /// What one folder is allowed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspacePolicy {
@@ -199,13 +222,21 @@ pub struct WorkspacePolicy {
     pub ignore: Vec<String>,
     /// Folders outside the workspace lent to the agent for this session. Absolute paths, confirmed by a human.
     pub lend: Vec<String>,
+    /// Paths inside the workspace with their own read and write. The most specific one wins; where none covers a path,
+    /// the rows above decide.
+    pub grants: Vec<PathGrant>,
 }
 
 impl WorkspacePolicy {
     /// The first session: read, and write, because an agent that cannot write cannot be tested by the person who
     /// opened the folder. Nothing else is on.
     pub fn first_session() -> Self {
-        WorkspacePolicy { allow: vec!["read".to_string(), "write".to_string()], ignore: Vec::new(), lend: Vec::new() }
+        WorkspacePolicy {
+            allow: vec!["read".to_string(), "write".to_string()],
+            ignore: Vec::new(),
+            lend: Vec::new(),
+            grants: Vec::new(),
+        }
     }
 
     pub fn allows(&self, capability: &str) -> bool {
@@ -232,6 +263,17 @@ impl WorkspacePolicy {
                 policy = policy.allowing(cap);
             }
         }
+        // Paths are carried as they were typed, cleaned of leading and trailing separators, because a grant on
+        // `./docs/` and one on `docs` are the same grant and the file should not be able to hold two of them.
+        policy.grants = self
+            .grants
+            .iter()
+            .map(|grant| proxtrace_core::policy::Grant {
+                path: grant.path.trim().trim_matches(['/', '\\']).to_string(),
+                read: grant.read,
+                write: grant.write,
+            })
+            .collect();
         policy
     }
 }
@@ -324,7 +366,7 @@ pub fn load_policy(app_dir: &Path, workspace: &str) -> Result<Option<WorkspacePo
     };
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
-    check_keys(&value, &["schema", "workspace", "allow", "ignore", "lend"], "policy")?;
+    check_keys(&value, &["schema", "workspace", "allow", "ignore", "lend", "grants"], "policy")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!("{} is a version this build does not read", path.display()));
     }
@@ -338,6 +380,13 @@ pub fn save_policy(app_dir: &Path, workspace: &str, policy: &WorkspacePolicy) ->
         "allow": policy.allow,
         "ignore": policy.ignore,
         "lend": policy.lend,
+        // Tidied on the way out as well as on the way in, so the file a person opens says `docs` rather than `./docs/`
+        // and two spellings of one folder cannot both live in it.
+        "grants": policy.grants.iter().map(|grant| serde_json::json!({
+            "path": grant.path.trim().trim_matches(['/', '\\']),
+            "read": grant.read,
+            "write": grant.write,
+        })).collect::<Vec<_>>(),
     });
     write_json(&policy_path(app_dir, workspace), &value)
 }
@@ -355,7 +404,28 @@ fn policy_from_value(value: &serde_json::Value) -> Result<WorkspacePolicy, Strin
             Some(_) => Err(format!("{} should be a list of names", name)),
         }
     };
-    Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, lend: list("lend")? })
+    let grants = match value.get("grants") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let path = item
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|v| v.trim().trim_matches(['/', '\\']).to_string())
+                    .filter(|v| !v.is_empty())
+                    .ok_or("a grant needs a path, and one of them has none")?;
+                out.push(PathGrant {
+                    path,
+                    read: item.get("read").and_then(|v| v.as_bool()).unwrap_or(false),
+                    write: item.get("write").and_then(|v| v.as_bool()).unwrap_or(false),
+                });
+            }
+            out
+        }
+        Some(_) => return Err("grants should be a list of paths".to_string()),
+    };
+    Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, lend: list("lend")?, grants })
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
@@ -398,6 +468,11 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
             "allow": policy.allow,
             "ignore": policy.ignore,
             "lend": policy.lend,
+            "grants": policy.grants.iter().map(|grant| serde_json::json!({
+                "path": grant.path,
+                "read": grant.read,
+                "write": grant.write,
+            })).collect::<Vec<_>>(),
         });
     }
     serde_json::to_string_pretty(&value).unwrap_or_default()
@@ -483,7 +558,7 @@ pub fn import(
     }
 
     if let Some(policy) = value.get("policy") {
-        check_keys(policy, &["allow", "ignore", "lend"], "policy")?;
+        check_keys(policy, &["allow", "ignore", "lend", "grants"], "policy")?;
         let imported = policy_from_value(policy)?;
         let before = current_policy.cloned().unwrap_or_default();
 
@@ -503,11 +578,28 @@ pub fn import(
                 imported.lend.len()
             ));
         }
+        // A grant that gives more than this folder gives now is said out loud, because a policy is a restriction and
+        // the interesting direction of an import is the one that removes one.
+        for grant in &imported.grants {
+            let existing = before.grants.iter().find(|held| held.path == grant.path);
+            let wider = match existing {
+                None => grant.read || grant.write,
+                Some(held) => (grant.read && !held.read) || (grant.write && !held.write),
+            };
+            if wider {
+                report.less_safe.push(format!(
+                    "policy: {} would be {} where it was not",
+                    grant.path,
+                    grant.said()
+                ));
+            }
+        }
         report.policy = Some(WorkspacePolicy {
             allow: imported.allow,
             ignore: imported.ignore,
             // Lent folders are paths on a machine. A path from another machine is not a folder on this one.
             lend: before.lend,
+            grants: imported.grants,
         });
     }
 
@@ -575,6 +667,66 @@ mod tests {
         assert!(load_settings(&dir).unwrap().sound);
         std::fs::write(settings_path(&dir), r#"{"schema":1,"privacy":"full"}"#).unwrap();
         assert!(load_settings(&dir).unwrap().sound);
+    }
+
+    #[test]
+    fn a_grant_survives_a_trip_through_the_file_and_the_kernel() {
+        let dir = scratch("grants");
+        let workspace = "C:\\work";
+        let mut policy = WorkspacePolicy::first_session();
+        policy.grants.push(PathGrant { path: "/docs/".to_string(), read: true, write: false });
+        policy.grants.push(PathGrant { path: "src".to_string(), read: true, write: true });
+        save_policy(&dir, workspace, &policy).unwrap();
+
+        let read_back = load_policy(&dir, workspace).unwrap().unwrap();
+        // The file holds the tidied spelling, and the tidying is idempotent, so a second trip changes nothing.
+        assert_eq!(
+            read_back.grants,
+            vec![
+                PathGrant { path: "docs".to_string(), read: true, write: false },
+                PathGrant { path: "src".to_string(), read: true, write: true },
+            ]
+        );
+        save_policy(&dir, workspace, &read_back).unwrap();
+        assert_eq!(load_policy(&dir, workspace).unwrap().unwrap().grants, read_back.grants);
+        // The separators a person typed are tidied on the way to the kernel, so `./docs/` and `docs` are one grant.
+        let kernel = read_back.to_kernel();
+        assert_eq!(kernel.grants[0].path, "docs");
+        assert_eq!(kernel.grants[1].path, "src");
+        // And it is enforced, not just remembered.
+        use proxtrace_core::policy::{Cap, Decision};
+        assert_eq!(kernel.decide_path(Cap::Write, "docs/readme.md"), Decision::Deny("the policy turns this off for that path"));
+        assert!(kernel.decide_path(Cap::Write, "src/main.rs").is_allow());
+    }
+
+    #[test]
+    fn a_grant_with_no_path_is_refused_rather_than_dropped() {
+        let dir = scratch("grants-bad");
+        let mut policy = WorkspacePolicy::first_session();
+        policy.grants.push(PathGrant { path: String::new(), read: true, write: true });
+        save_policy(&dir, "C:\\work", &policy).unwrap();
+        assert!(
+            load_policy(&dir, "C:\\work").is_err(),
+            "a grant with no path was read as if it were a grant on everything"
+        );
+    }
+
+    #[test]
+    fn importing_a_grant_that_gives_more_is_reported() {
+        let current = Settings::default();
+        let mut held = WorkspacePolicy::first_session();
+        held.grants.push(PathGrant { path: "docs".to_string(), read: true, write: false });
+        let text = r#"{"schema":1,"scope":"policy","policy":{"allow":["read","write"],"ignore":[],"lend":[],"grants":[{"path":"docs","read":true,"write":true}]}}"#;
+        let report = import(text, &current, Some(&held)).unwrap();
+        assert!(
+            report.less_safe.iter().any(|line| line.contains("docs")),
+            "a grant that added writing was imported without a word: {:?}",
+            report.less_safe
+        );
+        // The other direction is quiet, because a tightening is never the surprising one.
+        let tighter = r#"{"schema":1,"scope":"policy","policy":{"allow":["read"],"ignore":[],"lend":[],"grants":[{"path":"docs","read":true,"write":false}]}}"#;
+        let report = import(tighter, &current, Some(&held)).unwrap();
+        assert!(report.less_safe.is_empty(), "{:?}", report.less_safe);
     }
 
     #[test]

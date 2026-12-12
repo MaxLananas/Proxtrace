@@ -118,6 +118,34 @@ fn session(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
     if height == 0 {
         return;
     }
+    // The three things an agent needs, together, and only while somebody is actually asking: an address, a code and a
+    // session id that are not being used are just three more lines to read past. The session id is shown all the time,
+    // because it is the one fact a person may need before anything is happening at all.
+    let mut top = top;
+    let mut height = height;
+    if !view.session.is_empty() {
+        if height == 0 {
+            return;
+        }
+        frame.set(top, &format!("{}Session {}{}", DIM, view.session, RESET));
+        top += 1;
+        height -= 1;
+    }
+    if let Some(code) = &view.code {
+        if height < 4 {
+            return;
+        }
+        let address = view.address.clone().unwrap_or_else(|| view.tunnel.clone());
+        frame.set(top, &format!("{}hand this to the agent, all of it:{}", DIM, RESET));
+        frame.set(top + 1, &format!("{}  Address {}{}", ACCENT, address, RESET));
+        frame.set(top + 2, &format!("{}  Code    {}{}", ACCENT, code, RESET));
+        frame.set(top + 3, &format!("{}  Session {}{}", ACCENT, view.session, RESET));
+        top += 4;
+        height -= 4;
+    }
+    if height == 0 {
+        return;
+    }
     let columns = frame.width();
     let (time_width, kind_width) = match shape {
         Breakpoint::Wide => (9, 22),
@@ -237,19 +265,61 @@ fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height:
         row += 1;
     }
 
-    let ignores = if view.ignores.is_empty() {
-        "nothing is kept out".to_string()
-    } else {
-        view.ignores.join(", ")
-    };
-    if row + 1 < top + height {
-        frame.set(row + 1, &format!("{}kept out: {}{}", DIM, ignores, RESET));
+    // Paths inside the folder, each with its own read and write. This is the part of the policy that a person
+    // actually changes while an agent is working, so it is a list you can put the cursor on rather than a sentence.
+    let flags_width = if shape == Breakpoint::Narrow { 0 } else { 5 };
+    let caps = view.policy.len();
+    if !view.grants.is_empty() && row < top + height {
+        frame.set(row, &format!("{}paths inside the folder{}", DIM, RESET));
+        row += 1;
     }
-    if !view.folder_ignore_note.is_empty() && row + 2 < top + height {
-        frame.set(row + 2, &format!("{}{}{}", DIM, view.folder_ignore_note, RESET));
+    for (index, grant) in view.grants.iter().enumerate() {
+        if row >= top + height {
+            return;
+        }
+        let focused = view.selected == caps + index;
+        let marker = if focused { "\u{25b8} " } else { "  " };
+        let path_width = columns.saturating_sub(2 + flags_width);
+        let path = format!("{}{}{}", if focused { ACCENT } else { "" }, fit(&grant.path, path_width), RESET);
+        let flags = format!("{}{}{}", ACCENT, grant.flags(), RESET);
+        let pieces: Vec<(&str, usize)> = vec![(marker, 2), (&path, path_width), (&flags, flags_width)];
+        frame.compose(row, &pieces);
+        row += 1;
     }
-    if !view.lent_note.is_empty() && row + 3 < top + height {
-        frame.set(row + 3, &format!("{}{}{}", DIM, view.lent_note, RESET));
+
+    let ignore_start = caps + view.grants.len();
+    if !view.ignores.is_empty() && row < top + height {
+        frame.set(row, &format!("{}kept out{}", DIM, RESET));
+        row += 1;
+    }
+    for (index, pattern) in view.ignores.iter().enumerate() {
+        if row >= top + height {
+            return;
+        }
+        let focused = view.selected == ignore_start + index;
+        let marker = if focused { "\u{25b8} " } else { "  " };
+        frame.set(
+            row,
+            &format!(
+                "{}{}{}{}",
+                marker,
+                if focused { ACCENT } else { "" },
+                fit(pattern, columns.saturating_sub(3)),
+                RESET
+            ),
+        );
+        row += 1;
+    }
+    if view.ignores.is_empty() && row < top + height {
+        frame.set(row, &format!("{}nothing is kept out{}", DIM, RESET));
+        row += 1;
+    }
+    if !view.folder_ignore_note.is_empty() && row < top + height {
+        frame.set(row, &format!("{}{}{}", DIM, view.folder_ignore_note, RESET));
+        row += 1;
+    }
+    if !view.lent_note.is_empty() && row < top + height {
+        frame.set(row, &format!("{}{}{}", DIM, view.lent_note, RESET));
     }
 }
 
@@ -336,12 +406,20 @@ fn settings(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, heigh
 }
 
 fn footer(frame: &mut Frame, view: &View, shape: Breakpoint, row: usize) {
+    // The keys that do something *here*, because a guide that lists every key on every tab is a guide nobody reads.
     let hint = if !view.hint.is_empty() {
         view.hint.clone()
     } else if shape == Breakpoint::Narrow {
         "1-5 Tabs   Up Down   U undo   Q quit".to_string()
     } else {
-        "1-5 Tabs   Up Down move   U take back the last write   Q quit".to_string()
+        match view.tab {
+            Tab::Session => "C copy the note   1-5 Tabs   Up Down move   U take back the last write   Q quit",
+            Tab::Journal => "Up Down move   U take back the last write   Q quit",
+            Tab::Policy => "R W read and write of a path   G add a path   I keep one out   X remove   Q quit",
+            Tab::Tools => "A approve   X take off the list   R read the folder again   Q quit",
+            Tab::Settings => "P privacy   M motion   S sound   E report   H fetch a helper   K keys   Q quit",
+        }
+        .to_string()
     };
     frame.set(row, &format!("{}{}{}", DIM, hint, RESET));
 }
@@ -411,6 +489,30 @@ mod tests {
         for row in 0..frame.height() {
             assert!(!cells::plain(frame.line(row)).contains('\n'), "row {} contains a newline", row);
         }
+    }
+
+    #[test]
+    fn the_policy_tab_shows_paths_with_their_own_read_and_write() {
+        let mut view = sample();
+        view.tab = Tab::Policy;
+        view.grants = vec![
+            crate::view::GrantRow { path: "docs".into(), read: true, write: false, note: String::new() },
+            crate::view::GrantRow { path: "src".into(), read: true, write: true, note: String::new() },
+        ];
+        view.ignores = vec!["secrets".to_string()];
+        // The cursor is on the second path, which is where `R` and `W` act.
+        view.selected = view.policy.len() + 1;
+        let frame = render(&view, Size::new(100, 30), 0);
+        let rows: Vec<String> = (0..30).map(|row| cells::plain(frame.line(row))).collect();
+        let all = rows.join("\n");
+        assert!(all.contains("paths inside the folder"), "{}", all);
+        assert!(all.contains("docs") && all.contains("src"), "{}", all);
+        // The flags column says which of the two a path has, and the cursor is on the row it acts on.
+        let docs_row = rows.iter().find(|row| row.contains("docs")).unwrap();
+        assert!(docs_row.contains("R -"), "the read and write flags were not drawn: {:?}", docs_row);
+        let src_row = rows.iter().find(|row| row.contains(" src")).unwrap();
+        assert!(src_row.contains("\u{25b8}"), "the cursor was not on the selected path: {:?}", src_row);
+        assert!(all.contains("kept out") && all.contains("secrets"), "{}", all);
     }
 
     #[test]

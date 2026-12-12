@@ -940,6 +940,53 @@ running for an hour.
 line says the sound is off rather than pretending to have made one. The finer notification tiers of D-52 remain
 unbuilt; this is one switch, and it is named as one switch.
 
+### 8.2h The window catches up with the command line (added in 1.7.0)
+
+Everything the command line could do to a machine, the window can now do without leaving it, because a program that
+asks a person to open a terminal has decided that person is a developer.
+
+**The session id, on the screen.** `Session ses_…` sits at the top of the Session tab, and while an agent is asking
+the tab shows the whole hand-over — address, code, session id — as one block. It was the one fact an agent could not
+work out for itself: every request after pairing is signed over it, and until this release it existed only in the
+output of `proxtrace serve`. A real agent could pair against the window and then have nothing to sign with.
+
+**The note, on the clipboard.** When an address arrives the app writes the hand-over note to the clipboard and says so,
+so a person pastes rather than selecting text out of a terminal. Two notes: one for an agent that has never been here,
+and a **reconnect** note for a folder that has admitted one before, which says the shorter true thing — the address is
+new, the session id is new with it, and a signature made for the last session is refused. `c` copies it again.
+
+This is the *app* doing something for the person in front of it. `clip.read` and `clip.write` remain unbuilt, unanswered
+and out (D-119): an agent that can write the clipboard can replace what somebody is about to paste. The note
+deliberately still has no pairing code in it. The code is the human act, and a note that carried it could be forwarded
+whole without anybody reading anything.
+
+**Paths with their own read and write.** The policy grew `grants`: entries that name a path and say what may be done
+inside it.
+
+```json
+{ "allow": ["read", "write"], "grants": [ { "path": "docs", "read": true, "write": false } ] }
+```
+
+A grant on a folder covers everything under it. The rule is **the most specific grant wins**, and where no grant covers
+a path the workspace-wide rows decide exactly as they did before — so a folder with writing off can have `src` opened,
+and a folder with writing on can have `docs` made read-only, which are the two things people actually ask for.
+Deleting follows writing: a file somebody may not write is not one they may erase. `..` out of the folder matches no
+grant, and the jail refuses it a moment later; the two answers agree about what the path was because both are taken
+after the jail has normalised it. Only read, write and delete are path-shaped; `env`, `lend` and the rest are still one
+row each.
+
+**The Policy tab is a list you can edit.** The capability rows, the paths and the patterns kept out are one list under
+one cursor: `R` and `W` flip a path's read and write, `G` types a new path, `I` types a pattern to keep out, `X` takes
+the row away, and `r`/`w` still flip the folder-wide rows. Each change is saved and put into force immediately, because
+a policy that is only on disk is a policy that looks applied and is not.
+
+**The rest of the commands.** On the settings tab: `K` types a release key's fingerprint and accepts it (typing it out
+*is* the confirmation), `X` writes the machine's settings and this folder's policy to one file in the app's own folder,
+`I` reads one back through the same rules the command line uses, `R` registers the program in Windows' installed apps,
+and `U` deletes everything this program keeps after the word `uninstall` has been typed. `F` forgets the admitted
+agent, which was already there. The footer now names the keys that do something *on the tab you are looking at*, since
+a guide that lists every key on every tab is a guide nobody reads.
+
 ### 8.2 Command execution discipline
 
 - Arguments are **argv arrays**, never shell strings. The manifest says `argv: ["Get-ChildItem","-LiteralPath",

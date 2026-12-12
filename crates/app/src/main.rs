@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use toolbox::ToolBox;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
 proxtrace
@@ -79,8 +79,11 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     --tool PATH       a tool to offer the agent, repeatable
 
 proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...]
+                 [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
                  [--lend DIR ...] [--export FILE] [--import FILE]
-    What that folder allows. read, write and delete are the capabilities this build enforces.
+    What that folder allows. read, write, delete, lend and env are the capabilities this build enforces.
+    --grant PATH[:read]  one path with its own read and write; a folder covers everything inside it. the most
+                         specific grant wins, and where none covers a path the --allow rows decide.
 
 proxtrace settings [--privacy full|redacted] [--motion on|off] [--sound on|off] [--port N]
                    [--helper PATH] [--memory-mb N] [--total-mb N] [--cpu PERCENT]
@@ -570,6 +573,7 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         supervisor.take(),
         dir.clone(),
         root_text.clone(),
+        session_id.clone(),
         settings,
         policy,
         tool_summaries,
@@ -1002,21 +1006,8 @@ fn key_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `4f2c9ab1` and `4F2C 9AB1` are the same key, and a person typing from a phone screen should not be refused over a
-/// space.
-fn tidy_fingerprint(text: &str) -> String {
-    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
-    if compact.len() == 8 {
-        format!("{} {}", &compact[..4], &compact[4..])
-    } else {
-        text.trim().to_uppercase()
-    }
-}
-
-fn is_fingerprint(text: &str) -> bool {
-    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    compact.len() == 8 && compact.chars().all(|c| c.is_ascii_hexdigit())
-}
+/// One copy, in `keys`, because the window accepts a fingerprint too and two copies would be two chances to disagree.
+use keys::{is_fingerprint, tidy as tidy_fingerprint};
 
 /// Hand one folder outside the workspace to the agent, read only.
 ///
@@ -1101,6 +1092,8 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     let mut deny: Vec<String> = Vec::new();
     let mut ignore: Vec<String> = Vec::new();
     let mut lend: Vec<String> = Vec::new();
+    let mut grants: Vec<String> = Vec::new();
+    let mut taken_back: Vec<String> = Vec::new();
     let mut export = None;
     let mut import = None;
     let mut index = 0;
@@ -1112,6 +1105,9 @@ fn policy_command(args: &[String]) -> Result<(), String> {
             ("--deny", Some(v)) => deny.extend(split_list(&v)),
             ("--ignore", Some(v)) => ignore.push(v),
             ("--lend", Some(v)) => lend.push(v),
+            // `--grant docs:read` or `--grant docs:readwrite`, and `--no-grant docs` to take it away again.
+            ("--grant", Some(v)) => grants.push(v),
+            ("--no-grant", Some(v)) => taken_back.push(v),
             ("--export", Some(v)) => export = Some(v),
             ("--import", Some(v)) => import = Some(v),
             (other, _) => return Err(format!("{} is not a flag this command takes", other)),
@@ -1158,6 +1154,31 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     if !ignore.is_empty() {
         policy.ignore = ignore.clone();
     }
+    for spec in &grants {
+        let (path, what) = match spec.split_once(':') {
+            Some((path, what)) => (path.trim(), what.trim().to_lowercase()),
+            None => (spec.trim(), "read".to_string()),
+        };
+        let (read, write) = match what.as_str() {
+            "read" | "r" => (true, false),
+            "write" | "w" => (false, true),
+            "readwrite" | "rw" | "both" => (true, true),
+            other => return Err(format!("{} is not read, write or readwrite", other)),
+        };
+        let path = path.trim_matches(['/', '\\']).to_string();
+        if path.is_empty() {
+            return Err("a grant needs a path inside the folder".to_string());
+        }
+        if !root.join(&path).exists() {
+            return Err(format!("{} is not in {}, so a grant on it would describe nothing", path, root_text));
+        }
+        policy.grants.retain(|held| held.path != path);
+        policy.grants.push(settings::PathGrant { path, read, write });
+    }
+    for path in &taken_back {
+        let path = path.trim().trim_matches(['/', '\\']).to_string();
+        policy.grants.retain(|held| held.path != path);
+    }
     if !lend.is_empty() {
         for folder in &lend {
             if !Path::new(folder).is_dir() {
@@ -1181,6 +1202,19 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     println!(
         "kept out: {}",
         if policy.ignore.is_empty() { "nothing".to_string() } else { policy.ignore.join(", ") }
+    );
+    println!(
+        "grants: {}",
+        if policy.grants.is_empty() {
+            "nothing".to_string()
+        } else {
+            policy
+                .grants
+                .iter()
+                .map(|grant| format!("{} ({})", grant.path, grant.said()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
     );
     println!(
         "lent: {}",

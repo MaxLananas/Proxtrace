@@ -92,6 +92,23 @@ pub struct JournalRow {
     pub age: String,
 }
 
+/// One path in the policy, as the Policy tab draws it: the path, and what may be done inside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantRow {
+    pub path: String,
+    pub read: bool,
+    pub write: bool,
+    /// Where the grant came from, in one word, for the row's right hand side: a path typed here, or one from a file.
+    pub note: String,
+}
+
+impl GrantRow {
+    /// `R W` with the ones that are on, and `-` for the ones that are not, so a column reads at a glance.
+    pub fn flags(&self) -> String {
+        format!("{} {}", if self.read { "R" } else { "-" }, if self.write { "W" } else { "-" })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyRow {
     pub cap: String,
@@ -156,6 +173,9 @@ pub struct SettingRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub workspace: String,
+    /// The session id, which every request after pairing is signed with. A person has to be able to read it out,
+    /// because an agent cannot work without it and cannot work out what it is.
+    pub session: String,
     pub state: String,
     pub agent: Option<String>,
     pub address: Option<String>,
@@ -167,6 +187,8 @@ pub struct View {
     pub journal: Vec<JournalRow>,
     pub journal_room: String,
     pub policy: Vec<PolicyRow>,
+    /// Paths inside the folder with their own read and write. Drawn under the capability rows, and editable there.
+    pub grants: Vec<GrantRow>,
     pub ignores: Vec<String>,
     /// One line about the folder's own ignore file, so a person can see it was read and what it contributed.
     pub folder_ignore_note: String,
@@ -190,6 +212,7 @@ impl Default for View {
     fn default() -> Self {
         View {
             workspace: String::new(),
+            session: String::new(),
             state: "unpaired".to_string(),
             agent: None,
             address: None,
@@ -201,6 +224,7 @@ impl Default for View {
             journal: Vec::new(),
             journal_room: String::new(),
             policy: Vec::new(),
+            grants: Vec::new(),
             ignores: Vec::new(),
             folder_ignore_note: String::new(),
             lent_note: String::new(),
@@ -222,7 +246,9 @@ impl View {
         match self.tab {
             Tab::Session => self.feed.len(),
             Tab::Journal => self.journal.len(),
-            Tab::Policy => self.policy.len(),
+            // The cursor walks the capability rows, then the path grants, then the patterns kept out, because all
+            // three are edited from the same list with the same keys.
+            Tab::Policy => self.policy.len() + self.grants.len() + self.ignores.len(),
             Tab::Tools => self.tool_rows.len(),
             Tab::Settings => self.settings.len(),
         }

@@ -44,6 +44,22 @@ pub enum Continuity {
     Changed { from: String, to: String },
 }
 
+/// `4f2c9ab1` and `4F2C 9AB1` are the same key, and a person typing one from a phone screen should not be refused over
+/// a space.
+pub fn tidy(text: &str) -> String {
+    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+    if compact.len() == 8 {
+        format!("{} {}", &compact[..4], &compact[4..])
+    } else {
+        text.trim().to_uppercase()
+    }
+}
+
+pub fn is_fingerprint(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    compact.len() == 8 && compact.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
     /// The fingerprint of the key that signed the last update this machine accepted.

@@ -97,6 +97,9 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     assert!(text.contains("fs.edit"), "the tools tab was never drawn:\n{}", text);
     assert!(text.contains("Built in"), "the built-in tools were not marked as Built in:\n{}", text);
     assert!(text.contains("nothing has happened yet"), "the journal said nothing:\n{}", text);
+    // The session id is on the Session tab, because it is the one fact an agent cannot work out for itself: without it
+    // a real agent can pair and then sign nothing.
+    assert!(text.contains("ses_"), "the session id was nowhere on the screen:\n{}", text);
 
     // The tunnel is stopped with the window, which is the promise the app makes about closing it.
     assert!(text.contains("session closed"), "the window did not say it had closed:\n{}", text);

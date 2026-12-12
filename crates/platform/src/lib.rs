@@ -13,6 +13,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod clipboard;
 pub mod limits;
 pub mod notice;
 pub mod term;
