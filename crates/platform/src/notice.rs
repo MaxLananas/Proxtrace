@@ -14,7 +14,9 @@
 //! heard.
 //!
 //! What this is not: a notification with a title, a toast, or a tray icon. Each of those is a thing to configure and
-//! then to be annoyed by. There is a setting for the sound itself, and one sound is the whole surface.
+//! then to be annoyed by. And there is no switch for the sound yet either: one sound, made only when the machine has
+//! been quiet, is the whole surface. Being able to turn it off is D-52's question (which events, and a person's
+//! choice per event), and until that is answered a single switch here would be a switch that hides the only one.
 
 /// How long the machine has to have been quiet before a beep is worth it. Ninety seconds: long enough that somebody
 /// reading in another window gets told, short enough that somebody glancing away is not startled.
