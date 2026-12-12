@@ -111,10 +111,16 @@ impl WorkspacePolicy {
 }
 
 /// The capabilities this build can actually refuse or allow. A person editing a policy sees exactly these.
-pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 3] = [
+pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 5] = [
     ("read", proxtrace_core::policy::Cap::Read),
     ("write", proxtrace_core::policy::Cap::Write),
     ("delete", proxtrace_core::policy::Cap::Delete),
+    // `lend` was enforced by the kernel from the moment lending existed, and this list did not carry it, so the row on
+    // the Policy tab was saved to the file and then dropped on the way to the kernel: a lent folder stayed unreadable
+    // however many times a person turned it on. Found while building the next row, and the test below is the reason it
+    // cannot happen again.
+    ("lend", proxtrace_core::policy::Cap::Lend),
+    ("env", proxtrace_core::policy::Cap::Env),
 ];
 
 /// Whether this machine has been set up before. Used for one thing: the first run says what the app is.
@@ -361,6 +367,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn every_row_the_window_shows_that_this_build_enforces_reaches_the_kernel() {
+        // The bug this exists for: `lend` was on the Policy tab, was saved to the file, and was dropped by `to_kernel`,
+        // so the row could be switched on all day and the kernel never heard about it.
+        for (name, cap) in ENFORCED {
+            let mut policy = WorkspacePolicy::first_session();
+            policy.set(name, true);
+            let kernel = policy.to_kernel();
+            assert_eq!(
+                kernel.decide(cap),
+                proxtrace_core::policy::Decision::Allow,
+                "{} is enforced by the kernel but never reaches it",
+                name
+            );
+            // And turning it off again really turns it off, rather than leaving the last value behind.
+            policy.set(name, false);
+            assert!(!policy.to_kernel().decide(cap).is_allow(), "{} could not be turned off", name);
+        }
+        // Every enforced name is also a capability the window lists, so a row cannot exist in only one of the two.
+        for (name, cap) in ENFORCED {
+            assert!(proxtrace_core::policy::Cap::all().contains(&cap), "{} is not a row on the Policy tab", name);
+            assert_eq!(name, cap.as_str());
+        }
     }
 
     #[test]

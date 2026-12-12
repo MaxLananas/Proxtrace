@@ -231,6 +231,12 @@ pub enum KernelError {
     /// A search for nothing. Refused rather than answered with every line in the folder, which is what matching the
     /// empty string would do.
     EmptyNeedle,
+    /// An environment variable that is not on the list this build will read, or whose name says it is a secret, or
+    /// which this machine does not have set.
+    Env(crate::env::Refusal),
+    /// A move whose destination is already there. Merging two files is not a rename, and guessing which one the person
+    /// meant is not this program's job.
+    WouldOverwrite,
     /// The path is in a folder somebody lent, and a lent folder is read-only. Named on its own because "you cannot
     /// write here" and "you cannot read here" are different sentences for an agent that is trying to do the right
     /// thing.
@@ -257,6 +263,8 @@ impl KernelError {
             KernelError::NothingToUndo => "px1.undo.nothing",
             KernelError::LentReadOnly => "px1.jail.lent_read_only",
             KernelError::EmptyNeedle => "px1.search.empty",
+            KernelError::Env(refusal) => refusal.code(),
+            KernelError::WouldOverwrite => "px1.fs.exists",
             KernelError::Ambiguous(_) => "px1.fs.no_single_match",
         }
     }
@@ -570,6 +578,119 @@ impl Kernel {
         Ok(found)
     }
 
+    /// One of the machine's own settings, if it is on the list in [`crate::env`].
+    ///
+    /// The value is not written to the record. The audit line says which name was asked for and whether it was
+    /// answered, because a log that records `PATH` is a log nobody has a reason to be afraid of, and a log that
+    /// records what was in it is a log with a copy of somebody's token in it.
+    pub fn env_get(&mut self, at_ms: u64, name: &str) -> Result<String, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        match self.policy.decide(Cap::Env) {
+            Decision::Allow => {}
+            Decision::Deny(reason) => {
+                let _ = self.chain.begin(at_ms, "env.refused", &format!("policy: {}", name));
+                return Err(KernelError::Denied(reason));
+            }
+            Decision::Ask(reason) => return Err(KernelError::NeedsApproval(reason)),
+        }
+        self.chain.begin(at_ms, "env.intent", name).map_err(KernelError::Audit)?;
+        let answer = crate::env::read(name, |wanted| std::env::var(wanted).ok());
+        match &answer {
+            Ok(value) => {
+                let _ = self.chain.finish(at_ms, "env.done", &format!("{}: {} bytes", name, value.len()));
+            }
+            Err(refusal) => {
+                let _ = self.chain.finish(at_ms, "env.refused", &format!("{}: {}", name, refusal.code()));
+            }
+        }
+        answer.map_err(KernelError::Env)
+    }
+
+    /// The names [`Kernel::env_get`] will answer for. Read through the same capability, because a list of what the
+    /// machine has is still a thing about the machine.
+    pub fn env_names(&mut self, at_ms: u64) -> Result<Vec<&'static str>, KernelError> {
+        self.gate()?;
+        match self.policy.decide(Cap::Env) {
+            Decision::Allow => {}
+            Decision::Deny(reason) => return Err(KernelError::Denied(reason)),
+            Decision::Ask(reason) => return Err(KernelError::NeedsApproval(reason)),
+        }
+        let _ = self.chain.begin(at_ms, "env.list", &format!("{} names", crate::env::NAMES.len()));
+        Ok(crate::env::names())
+    }
+
+    /// Rename one file inside the workspace.
+    ///
+    /// A move is a write to two paths, so it is admitted twice, journalled once, and refused if the destination is
+    /// already there. The journal entry is the move itself rather than a copy of the file: undoing it puts the file
+    /// back under its old name and takes the new name away, which is what a person means by taking a rename back.
+    pub fn move_file(&mut self, at_ms: u64, from: &str, to: &str) -> Result<(), KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let from_joined = self.admit_logged(at_ms, "move", from, Cap::Write)?;
+        let to_joined = self.admit_logged(at_ms, "move", to, Cap::Write)?;
+        if from_joined == to_joined {
+            // The same name twice is not a move, and saying so is better than a rename onto itself, which some file
+            // systems accept and some refuse.
+            return Err(KernelError::WouldOverwrite);
+        }
+        self.chain
+            .begin(at_ms, "move.intent", &format!("{} to {}", from, to))
+            .map_err(KernelError::Audit)?;
+
+        // The file that is about to be moved has to exist and be readable, and the place it is going must not.
+        let bytes = match self.platform.read_guarded(&from_joined, &|resolved| self.jail.contains_final(resolved)) {
+            Ok(bytes) => bytes,
+            Err(GuardedError::Outside) => {
+                let _ = self.chain.finish(at_ms, "move.refused", "resolved outside the workspace");
+                return Err(KernelError::OutsideRoot);
+            }
+            Err(_) => {
+                let reason = "there is nothing readable at that name, so nothing was moved";
+                let _ = self.chain.finish(at_ms, "move.refused", reason);
+                return Err(KernelError::Platform(reason.to_string()));
+            }
+        };
+        if self.platform.metadata(&to_joined).is_ok() {
+            let _ = self.chain.finish(at_ms, "move.refused", "the destination already exists");
+            return Err(KernelError::WouldOverwrite);
+        }
+        let entry = match self.journal.capture_move(at_ms, to, from, &bytes) {
+            Ok(entry) => entry,
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "move.refused", &reason);
+                return Err(KernelError::Journal(reason));
+            }
+        };
+        let _ = self.chain.begin(at_ms, "move.journalled", &entry.summary());
+
+        // Written first, then removed: a crash in between leaves two copies of the file, which a person can see and
+        // sort out, rather than none, which they cannot.
+        match self.platform.write_guarded(&to_joined, &bytes, &|resolved| self.jail.contains_final(resolved)) {
+            Ok(()) => {}
+            Err(GuardedError::Outside) => {
+                let _ = self.chain.finish(at_ms, "move.refused", "the destination resolved outside the workspace");
+                return Err(KernelError::OutsideRoot);
+            }
+            Err(GuardedError::Io(e)) => {
+                let _ = self.chain.finish(at_ms, "move.failed", &e);
+                return Err(KernelError::Platform(e));
+            }
+            Err(GuardedError::Os(code)) => {
+                let detail = format!("system error {}", code);
+                let _ = self.chain.finish(at_ms, "move.failed", &detail);
+                return Err(KernelError::Platform(detail));
+            }
+        }
+        if let Err(reason) = self.platform.remove(&from_joined) {
+            let _ = self.chain.finish(at_ms, "move.failed", &reason);
+            return Err(KernelError::Platform(reason));
+        }
+        let _ = self.chain.finish(at_ms, "move.done", &format!("{} to {}", from, to));
+        Ok(())
+    }
+
     /// What is at a path: size, and whether it is a folder. Read-only, so it is admitted as a read and costs a unit
     /// like any other act — a session that can stat ten thousand files is a session doing ten thousand things.
     pub fn stat(&mut self, at_ms: u64, requested: &str) -> Result<Stat, KernelError> {
@@ -777,6 +898,48 @@ impl Kernel {
                 Ok(()) => Ok(Undone { path: entry.path.clone(), removed: true, bytes: 0 }),
                 Err(reason) => Err(KernelError::Platform(reason)),
             },
+            proxtrace_journal::Restore::Move { from, size, hash } => {
+                // The file is read from where the move left it, checked against what was recorded, and then put back
+                // under its old name. Reading first means a file that has changed since cannot be moved back as if it
+                // had not.
+                let bytes = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
+                    Ok(bytes) => bytes,
+                    Err(GuardedError::Outside) => {
+                        let _ = self.chain.finish(at_ms, "undo.refused", "resolved outside the workspace");
+                        return Err(KernelError::OutsideRoot);
+                    }
+                    Err(_) => {
+                        let reason = "the file that was moved is not there any more, so it cannot be put back";
+                        let _ = self.chain.finish(at_ms, "undo.refused", reason);
+                        return Err(KernelError::Platform(reason.to_string()));
+                    }
+                };
+                let digest = proxtrace_journal::hash_of(&bytes);
+                if bytes.len() as u64 != size || digest != hash {
+                    let reason = "the file has changed since it was moved, so it was not put back";
+                    let _ = self.chain.finish(at_ms, "undo.refused", reason);
+                    return Err(KernelError::Journal(reason.to_string()));
+                }
+                let back = match self.admit(&from, Cap::Write) {
+                    Ok(joined) => joined,
+                    Err(error) => {
+                        let _ = self.chain.finish(at_ms, "undo.refused", error.code());
+                        return Err(error);
+                    }
+                };
+                match self.platform.write_guarded(&back, &bytes, &|resolved| self.jail.contains_final(resolved)) {
+                    Ok(()) => {}
+                    Err(GuardedError::Outside) => return Err(KernelError::OutsideRoot),
+                    Err(GuardedError::Io(reason)) => return Err(KernelError::Platform(reason)),
+                    Err(GuardedError::Os(code)) => {
+                        return Err(KernelError::Platform(format!("system error {}", code)))
+                    }
+                }
+                match self.platform.remove(&joined) {
+                    Ok(()) => Ok(Undone { path: from.clone(), removed: false, bytes: size }),
+                    Err(reason) => Err(KernelError::Platform(reason)),
+                }
+            }
             proxtrace_journal::Restore::Write(bytes) => {
                 let len = bytes.len() as u64;
                 match self.platform.write_guarded(&joined, &bytes, &|resolved| self.jail.contains_final(resolved)) {

@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.4.0. All six phases are built, 414 tests pass with no warnings and one more is opt-in, and the app runs.
+1.5.0. All six phases are built, 429 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -116,8 +116,8 @@ making a new one, and comes back to that list when a session ends. A folder name
 list, so the window and the flags never disagree about which folders exist. Without a terminal it prints the shortest
 command and exits.
 
-**Eleven tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
-`fs.edit`, `fs.mkdir`, `fs.delete`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,
+**Thirteen tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
+`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,
 and journalled when it destroys something. `fs.edit` is the surgical one: it refuses unless the text it is told to
 replace appears exactly as often as it was told, because an agent that meant one place and hit four is the failure
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
@@ -153,12 +153,24 @@ fingerprint of the key that signed the last accepted update is pinned on this ma
 key is refused before the version is even compared, with both fingerprints named and one command to accept the change
 on purpose: `proxtrace key trust 9C11 0022 --yes`. `proxtrace key` prints all of it.
 
+**A rename, taken back with one key.** `fs.move` renames a file inside the folder and refuses to rename onto one that is
+already there, because merging two files is not a rename. The journal records the move itself rather than a copy of the
+file, so **one** undo puts it back under its old name — and refuses if the file has been edited since, rather than
+putting changed bytes back as if nothing had happened.
+
+**The machine's own settings, from a short list.** `env.get` answers for twelve names — `PATH`, `TEMP`, `SYSTEMROOT` and
+friends — and nothing else. A name that says it is a secret (`TOKEN`, `PASSWORD`, `AUTH`, `KEY`) is refused before the
+list is even consulted, and the value never reaches the record: the record says which name was asked for and how many
+bytes came back. `env` is its own row on the policy and is off by default, because the workspace is not the machine.
+
 **One sound, when an agent asks to pair.** Because that is the only event where nothing happens until a person answers.
 It plays only if the machine has been quiet for ninety seconds, so it does not beep at somebody already looking at the
 window, and the window writes down what happened either way. No toasts, no tray icon, no notification centre.
 
-**Does not exist yet, on purpose.** Most of the tool surface the specification lists beyond the eleven above: process control, the clipboard, the registry,
-`net.dial`, screenshots, a filesystem watcher, and shell execution. There is one sound and
+**Does not exist yet, on purpose.** The rest of the tool surface the specification lists beyond the thirteen above: process control, the clipboard, the
+registry, `net.dial`, screenshots, shell execution, and a real filesystem watcher. Each of those is left out for a
+reason that is written down in `notes/DECISION-RECORD.md` (D-119) — a clipboard an agent can read is a clipboard with a
+password in it, `net.dial` is a way out of the machine, and a shell by any other name is a shell. There is one sound and
 nothing finer grained than it: no do-not-disturb tiers, no per-event choice. A release key, so
 an update that arrives with a signed manifest is refused
 (`notes/DECISION-RECORD.md`, D-89, D-93 and D-99); the plain road below checks a published hash instead and says

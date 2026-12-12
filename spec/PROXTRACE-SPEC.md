@@ -768,7 +768,7 @@ death** (§13.3–13.4) and has a dedicated reviewer checklist in `CONTRIBUTING.
 
 ## 08. Tools
 
-### 8.1 Built-in surface (as built, 1.4.0)
+### 8.1 Built-in surface (as built, 1.5.0)
 
 This table is the wire as it exists, not as it was planned. The original v1 list is kept at the end of the section as
 the map of what is still missing, because a specification that quietly forgets half its surface is how a product ends
@@ -779,6 +779,9 @@ up with an agent calling endpoints that answer 404.
 | `POST /px1/fs/list` | read | names in a folder inside the workspace |
 | `POST /px1/fs/read` | read | bytes as text, or base64 when the file is not text |
 | `POST /px1/fs/search` | read | find a needle in the folder or one part of it: file, line number and text, with the limits in the answer |
+| `POST /px1/fs/move` | write | rename one file, refusing an existing destination; one undo puts it back |
+| `GET /px1/env` | env | the names `env.get` will answer for |
+| `POST /px1/env/get` | env | one of those names, and never a name that says it is a secret |
 | `POST /px1/fs/stat` | read | size and kind, without pulling the file through the session |
 | `POST /px1/fs/write` | write | replace a file whole, journalled first |
 | `POST /px1/fs/edit` | write | replace one piece of text, refusing unless it appears exactly as often as asked |
@@ -858,9 +861,43 @@ quiet (a service, a headless session) nothing is played, because an unknown has 
 window also writes down what happened, so a person who could not hear it can still see it. There is no toast, no tray
 icon and no notification centre: each of those is a thing to configure and then be annoyed by.
 
-**Not built, and named here so nobody assumes otherwise:** `fs.watch`, `fs.move`, `proc.list`, `proc.kill`,
-`env.get`, `clip.read`/`clip.write`, `net.dial`, `screen.capture`, `reg.read`/`reg.write`, `exec.pwsh`, `exec.cmd`,
-and the `tool.self` name (that role is `GET /px1/self`). None of these answer; a call to one is a 404 after the gate.
+### 8.2e A rename, and one undo that means it (added in 1.5.0)
+
+`fs.move` takes `from` and `to`, admits both as writes, and refuses when the destination exists (`px1.fs.exists`).
+Moving onto a file is not a rename, and choosing which of the two to keep is not this program's decision.
+
+The journal grew a third kind of entry for it: `moved`, recording the old name, the size and the hash, and **no copy of
+the bytes** — the file is one name away, and copying it would double the space a rename costs. Undo reads the file where
+the move left it, checks it against that hash, writes it back under the old name and removes the new one. If the file has
+changed since, the undo is refused rather than putting different bytes back under an old name, because that is a lie
+about what happened, and a person who is pressing undo is a person who wants the truth.
+
+It is one entry rather than two captures for the same reason: two entries would mean pressing undo twice and being left
+with the file in neither place.
+
+### 8.2f The machine's settings, from a fixed list (added in 1.5.0)
+
+`env.get` answers for twelve names (`PATH`, `PATHEXT`, `COMSPEC`, `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `TEMP`, `TMP`,
+`PROCESSOR_ARCHITECTURE`, `NUMBER_OF_PROCESSORS`, `OS`, `LANG`) and nothing else. Three rules, in this order:
+
+1. A name that contains `token`, `secret`, `password`, `passwd`, `credential`, `apikey`, `api_key`, `auth`, `session`,
+   `cookie`, `private` or `key` is refused with `px1.env.secret_name` — *before* the list is consulted, so a name that
+   crept onto the list is still refused, and so the answer is about the name rather than about the list.
+2. A name that is not on the list is refused with `px1.env.not_allowed`, and the refusal lists what may be asked for.
+   An agent that knows the list does not have to guess.
+3. An allowed name this machine does not have is `px1.env.not_set`, because empty and absent are different answers.
+
+The value is never written to the record. The audit line says which name was asked for, whether it was answered, and how
+many bytes came back. `env` is its own policy row, off by default: a person who opened a folder has not thereby said an
+agent may look at the machine.
+
+Deliberately absent from the list: `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` (every value carries a person's name),
+and anything about proxies, which is one way to learn where an organisation's network goes.
+
+**Not built, and named here so nobody assumes otherwise:** `fs.watch`, `proc.list`, `proc.kill`, `clip.read`/`clip.write`,
+`net.dial`, `screen.capture`, `reg.read`/`reg.write`, `exec.pwsh`, `exec.cmd`, and the `tool.self` name (that role is
+`GET /px1/self`). None of these answer; a call to one is a 404 after the gate. Why each one is out rather than merely
+missing is in `notes/DECISION-RECORD.md` D-119.
 
 ### 8.2 Command execution discipline### 8.2 Command execution discipline
 

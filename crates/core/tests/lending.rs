@@ -122,3 +122,24 @@ fn a_name_nobody_lent_is_refused_with_its_own_code() {
     let err = kernel.read(1_000, "@taxes/2024.pdf").unwrap_err();
     assert_eq!(err.code(), "px1.jail.unknown_lend");
 }
+
+/// A move is a write to two paths, so the lending rule applies twice: a lent folder can be the place a file is read
+/// from but never the place it is renamed into or out of.
+#[test]
+fn a_file_cannot_be_moved_into_or_out_of_a_lent_folder() {
+    let mut kernel = kernel_with(true);
+    kernel.write(1_000, "notes.txt", b"mine").ok();
+    // Out of the workspace and into somebody else's paperwork.
+    assert_eq!(
+        kernel.move_file(1_001, "notes.txt", "@invoices/notes.txt").unwrap_err(),
+        KernelError::LentReadOnly
+    );
+    // And back the other way, from the lent folder into the workspace.
+    assert_eq!(
+        kernel.move_file(1_002, "@invoices/march.pdf", "stolen.pdf").unwrap_err(),
+        KernelError::LentReadOnly
+    );
+    // Neither file moved.
+    assert_eq!(kernel.read(1_003, "notes.txt").unwrap(), b"mine");
+    assert_eq!(kernel.read(1_004, "@invoices/march.pdf").unwrap(), b"%PDF-1.4 fake");
+}

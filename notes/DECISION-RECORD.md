@@ -2274,3 +2274,109 @@ them the order and the double-pass traps), six on the folder's ignore file (one 
 path come back), nine on lending in the jail, four in the kernel, two flags of `lend`/`unlend` and a policy round trip
 through the program, five on the key pin, four on the sound, and six on search — three in the kernel's shape, three over
 the wire, one of which puts the same words in a kept-out file and asserts only one comes back.
+
+---
+
+# Part 33 — the tool surface, and the rows that were not reaching the kernel (1.5.0)
+
+The owner asked for the rest of the unbuilt list while they tested 1.4.0. What follows is what was built, one bug that
+was found on the way, and — this is the part that is a decision rather than a schedule — what was left out on purpose.
+
+### D-116. The `lend` row was saved and then dropped, and every enforced row now has a test
+
+Found while adding the next policy row, and it was a real hole: `WorkspacePolicy::to_kernel` maps only the capabilities
+in `settings::ENFORCED`, and that list carried read, write and delete. So `lend` was a row on the Policy tab from the
+day lending shipped, it was written to `policy.json` when a person turned it on, and it was dropped on the way to the
+kernel: a lent folder stayed unreadable no matter how many times the row was switched on. The kernel tests set the
+policy directly, so they were green throughout.
+
+Two things came out of it. `lend` is in the list, so the tab shows it at all (it was not even drawn before — the tab
+iterates `ENFORCED`). And there is now a test that walks `ENFORCED` and asserts each row reaches the kernel and can be
+turned off again, because the failure mode here is silence: a policy row that does nothing looks exactly like a policy
+row that works.
+
+The lesson worth keeping: a capability that is only tested at the layer that *enforces* it is not tested. The wiring
+between the file, the screen and the kernel needs its own test, and this is where it lives.
+
+### D-117. `fs.move`, and a journal entry that is a move rather than a copy
+
+Renaming is one of the three things an agent does constantly, and doing it through `fs.read` + `fs.write` + `fs.delete`
+is three acts, three journal entries, and a window in which the file exists twice or not at all.
+
+`fs.move` refuses a destination that exists (`px1.fs.exists`), writes the new name first and removes the old one second,
+so a crash in between leaves two copies — which a person can see and sort out — rather than none.
+
+The journal grew `Previous::Moved { from, size, hash }` and `Restore::Move`. The alternative considered and rejected was
+two ordinary captures, one for each name: it needs no schema change, and it means undoing a rename is two presses and,
+if a person stops after the first, a file that is in neither place. One move has to be one undo.
+
+The bytes are not copied into the journal. They are one name away, and a rename that costs as much disk as a copy is a
+rename nobody keeps. Undo therefore reads the file where the move left it and checks it against the recorded hash before
+putting it back: a file somebody edited in between is refused (`px1.journal.*`) rather than moved back as if unchanged.
+A person pressing undo wants the truth, not the old name at any price.
+
+Both lending rules apply twice here, because a move is two paths: `@paperwork/x` can be read and can never be the source
+or destination of a rename, and there is a test for each direction.
+
+### D-118. `env.get`: a list of twelve, three refusals, and no value in the record
+
+The honest problem: an agent that cannot see where the temporary folder is writes to `C:\Windows\Temp`, and an agent
+that can read every variable can read somebody's `GITHUB_TOKEN` and put it in a commit. Both true at once, so this is an
+allow list and not a filter.
+
+The refusals happen in a fixed order and each has its own code:
+
+1. the name says it is a secret (`token`, `password`, `auth`, `key`, …) → `px1.env.secret_name`, *before* the list is
+   consulted, so a name that crept onto the list is still refused;
+2. the name is not on the list → `px1.env.not_allowed`, and the refusal names the twelve;
+3. the name is allowed and this machine does not have it → `px1.env.not_set`, because empty and absent are different
+   answers and an agent writing into an empty path is a bug that reports itself as a typo.
+
+`env` is its own policy row, off by default. Opening a folder says nothing about the machine, and the two decisions are
+not the same decision.
+
+The value never reaches the record: the audit line carries the name, the outcome and the number of bytes. A log that
+says `PATH` is a log nobody has a reason to fear.
+
+Deliberately not on the list: `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` (every value carries a person's name) and
+anything about proxies (one way to learn where an organisation's network goes).
+
+### D-119. What is still not built, and why it is a decision
+
+Five capabilities in the policy have no tool behind them, and this release does not add one. That is a judgement about
+the product rather than a shortage of time, so it is written down here instead of being left as a to-do:
+
+- **`exec.pwsh` / `exec.cmd` and any way to start a program.** A shell is the thing this program exists to make
+  unnecessary, and shipping one — even under a capability — would make every other guard optional. The way a program
+  runs here is the tools folder: a program a person approved by hash, speaking one small protocol, under a deadline and
+  a job object. If running arbitrary commands is wanted later, the shape to build is a spawn that takes *an approved
+  program and an argv array*, never a string.
+- **`proc.list` / `proc.kill`.** Without a spawn there are no children to list or kill, so the tools would either be
+  empty (the app's own helper) or would show a person's other programs to an agent, which is the person's business and
+  not the agent's. They come with the spawn above, or not at all.
+- **`clip.read` / `clip.write`.** The clipboard is where a password goes for thirty seconds while somebody pastes it.
+  An agent that can read it can read that; an agent that can write it can replace what a person is about to paste. The
+  cost of not having it is an agent that cannot move text, which is a smaller cost.
+- **`net.dial`.** The tunnel already carries the agent's own traffic, and a second way out of the machine is the classic
+  exfiltration path: read a file, post it somewhere. Denying it by default is not enough when a person can be talked
+  into turning it on; not having it is.
+- **`screen.capture` and `reg.read` / `reg.write`.** A screenshot is whatever else is on the screen, which is never only
+  the window somebody meant. The registry is where Windows keeps settings that break a machine and where a program can
+  re-arm itself after being removed. Neither has a use that is worth what it costs.
+- **`fs.watch`, the real one.** `ReadDirectoryChangesW`, live events, a thread and a queue: the honest version is a
+  different shape of program (a stream, not a request), and the dishonest version — polling on every call and calling
+  it a watcher — would be a tool that silently misses changes. Named in §8.1 so nobody assumes it exists.
+- **D-52's notification tiers** are still one sound for one event, and that remains deliberate.
+
+If any of these is wanted anyway, the answer is a decision in this file first and then the code, in that order — because
+the reason each one is out is a reason that would have to be answered, not a switch that was left off.
+
+### Counting
+
+429 tests, one of them opt-in. No warnings, `-D warnings` on every build. New this release: the enforced-row test in
+`settings`, four in `env` (the list, the list's refusal, the secret name, and one that fails if a name on the list could
+ever be a secret), five on the kernel side (env allowed, env denied, the three refusals, and a move into and out of a
+lent folder in both directions), one on the journal's move entry read back by a fresh journal, four on the real
+filesystem (rename, refusal on an existing destination, one undo, and an undo refused after the file changed), and five
+over the wire (`env.get`, the two env refusals, the env row being off by default, and a move plus a second move onto the
+same name).

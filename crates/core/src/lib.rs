@@ -18,6 +18,7 @@
 
 pub mod audit;
 pub mod caps;
+pub mod env;
 pub mod auth;
 pub mod errors;
 pub mod ids;

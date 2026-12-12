@@ -296,3 +296,90 @@ mod windows {
         assert!(job.peak_memory().is_ok());
     }
 }
+
+/// A move through the real platform: the file ends up under the new name, the old name is gone, and one undo puts it
+/// back. This is the whole reason the journal grew a move entry rather than two captures — one move is one undo.
+#[test]
+fn a_move_renames_the_file_and_one_undo_puts_it_back() {
+    let base = std::env::temp_dir().join(format!("proxtrace-move-{}", std::process::id()));
+    let root = base.join("ws");
+    let journal_dir = base.join("journal");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&journal_dir).unwrap();
+    std::fs::write(root.join("before.txt"), b"the bytes that travel").unwrap();
+
+    let canonical = std::fs::canonicalize(&root).unwrap().to_string_lossy().to_string();
+    let policy = Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write);
+    let journal = proxtrace_journal::Journal::open(&journal_dir, 20).unwrap();
+    let mut kernel = Kernel::new(
+        Jail::new(&canonical, cfg!(windows)),
+        policy,
+        Chain::new(Box::new(VecSink::default())),
+        Box::new(ThisMachine),
+        100,
+        journal,
+    );
+    kernel.set_state(State::Admitted);
+
+    kernel.move_file(1, "before.txt", "after.txt").expect("the move should succeed");
+    assert!(!root.join("before.txt").exists(), "the old name survived");
+    assert_eq!(std::fs::read(root.join("after.txt")).unwrap(), b"the bytes that travel");
+
+    let undone = kernel.undo_last(2).expect("one undo should put the move back");
+    assert_eq!(undone.path, "before.txt");
+    assert_eq!(std::fs::read(root.join("before.txt")).unwrap(), b"the bytes that travel");
+    assert!(!root.join("after.txt").exists(), "the new name survived the undo");
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A move whose destination is already there is refused rather than merging two files into one.
+#[test]
+fn a_move_onto_a_file_that_exists_is_refused() {
+    let base = std::env::temp_dir().join(format!("proxtrace-move-exists-{}", std::process::id()));
+    let root = base.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("one.txt"), b"one").unwrap();
+    std::fs::write(root.join("two.txt"), b"two").unwrap();
+
+    let canonical = std::fs::canonicalize(&root).unwrap().to_string_lossy().to_string();
+    let mut kernel = writable_kernel(&canonical);
+    assert_eq!(kernel.move_file(1, "one.txt", "two.txt").unwrap_err(), KernelError::WouldOverwrite);
+    assert_eq!(std::fs::read(root.join("one.txt")).unwrap(), b"one");
+    assert_eq!(std::fs::read(root.join("two.txt")).unwrap(), b"two");
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// An undo that would put a changed file back refuses: a file somebody else has edited since is not the file that was
+/// moved, and moving it back would be a lie about what happened.
+#[test]
+fn an_undo_of_a_move_refuses_when_the_file_has_changed_since() {
+    let base = std::env::temp_dir().join(format!("proxtrace-move-changed-{}", std::process::id()));
+    let root = base.join("ws");
+    let journal_dir = base.join("journal");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&journal_dir).unwrap();
+    std::fs::write(root.join("before.txt"), b"original").unwrap();
+
+    let canonical = std::fs::canonicalize(&root).unwrap().to_string_lossy().to_string();
+    let policy = Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write);
+    let journal = proxtrace_journal::Journal::open(&journal_dir, 20).unwrap();
+    let mut kernel = Kernel::new(
+        Jail::new(&canonical, cfg!(windows)),
+        policy,
+        Chain::new(Box::new(VecSink::default())),
+        Box::new(ThisMachine),
+        100,
+        journal,
+    );
+    kernel.set_state(State::Admitted);
+    kernel.move_file(1, "before.txt", "after.txt").unwrap();
+
+    std::fs::write(root.join("after.txt"), b"somebody edited this").unwrap();
+    let refused = kernel.undo_last(2).unwrap_err();
+    assert!(refused.code().starts_with("px1.journal"), "{}", refused.code());
+    assert!(!root.join("before.txt").exists(), "a changed file was put back as if it had not changed");
+
+    std::fs::remove_dir_all(&base).ok();
+}

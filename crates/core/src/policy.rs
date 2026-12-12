@@ -14,13 +14,17 @@ pub enum Cap {
     Kill,
     Net,
     Lend,
+    /// Reading this machine's own environment, from a fixed list of harmless names. Its own row because it is machine
+    /// state rather than the workspace, and because a person who wants an agent to have the workspace has not thereby
+    /// said it may look at the machine.
+    Env,
 }
 
 impl Cap {
     /// Every capability this build knows about, in the order the window lists them. One function rather than a copy of
     /// the same eight names in every module that needs them.
     pub fn all() -> Vec<Cap> {
-        vec![Cap::Read, Cap::Write, Cap::Delete, Cap::Exec, Cap::Spawn, Cap::Kill, Cap::Net, Cap::Lend]
+        vec![Cap::Read, Cap::Write, Cap::Delete, Cap::Exec, Cap::Spawn, Cap::Kill, Cap::Net, Cap::Lend, Cap::Env]
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -33,6 +37,7 @@ impl Cap {
             Cap::Kill => "kill",
             Cap::Net => "net",
             Cap::Lend => "lend",
+            Cap::Env => "env",
         }
     }
 }

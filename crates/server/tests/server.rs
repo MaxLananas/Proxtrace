@@ -975,3 +975,77 @@ fn a_search_does_not_reach_a_file_the_policy_keeps_out() {
     assert_eq!(hits[0]["path"], "keep.txt");
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// `env.get` is the tool that stops an agent writing to `C:\Windows\Temp`, and the one that must never answer with a
+/// token. Both halves are here.
+#[test]
+fn an_environment_variable_is_read_only_if_it_is_on_the_list() {
+    let (mut server, key, base, _root) = server_for("env", read_write_policy_env());
+    // A name that is certainly set, and that any agent needs to find a program.
+    let raw = envelope(&key, "POST", "/px1/env/get", br#"{"name":"PATH"}"#, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200);
+    let body = body_of(&response);
+    assert_eq!(body["result"]["name"], "PATH");
+    assert!(!body["result"]["value"].as_str().unwrap_or("").is_empty());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_variable_that_is_not_on_the_list_or_names_a_secret_is_refused() {
+    let (mut server, key, base, _root) = server_for("env-refused", read_write_policy_env());
+    for (at, (body, code)) in [
+        (&br#"{"name":"USERPROFILE"}"#[..], "px1.env.not_allowed"),
+        (br#"{"name":"GITHUB_TOKEN"}"#, "px1.env.secret_name"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A fresh nonce each time: a replay is a different refusal, and this test is not about that one.
+        let raw = envelope(&key, "POST", "/px1/env/get", body, NOW, &format!("n{}", at));
+        let response = server.handle(&raw, NOW);
+        assert_eq!(response.status, 403, "{}", String::from_utf8_lossy(body));
+        assert_eq!(body_of(&response)["error"]["code"], code);
+    }
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn without_the_env_row_the_whole_thing_is_out_of_reach() {
+    // The default session allows reading the workspace and nothing about the machine.
+    let (mut server, key, base, _root) = server_for("env-denied", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/env/get", br#"{"name":"PATH"}"#, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 403);
+    assert_eq!(body_of(&response)["error"]["code"], codes::POLICY_DENIED);
+    // And the list of names is not answered either, so an agent cannot map the machine by asking twice.
+    let list = server.handle(&envelope(&key, "GET", "/px1/env", b"", NOW, "n2"), NOW);
+    assert_eq!(list.status, 403);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_move_renames_over_the_wire_and_a_second_call_onto_the_same_name_is_a_conflict() {
+    let (mut server, key, base, root) = server_for("move", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/move", br#"{"from":"hello.txt","to":"moved.txt"}"#, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+    assert!(std::path::Path::new(&root).join("moved.txt").is_file());
+    assert!(!std::path::Path::new(&root).join("hello.txt").exists());
+
+    // Moving something that is not there is a platform error, and moving onto a name that is taken is a conflict the
+    // agent can see and fix.
+    std::fs::write(std::path::Path::new(&root).join("other.txt"), b"other").unwrap();
+    let onto = server.handle(
+        &envelope(&key, "POST", "/px1/fs/move", br#"{"from":"other.txt","to":"moved.txt"}"#, NOW, "n2"),
+        NOW,
+    );
+    assert_eq!(onto.status, 409);
+    assert_eq!(body_of(&onto)["error"]["code"], "px1.fs.exists");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// The default session plus the two rows the environment tools need, and nothing else.
+fn read_write_policy_env() -> Policy {
+    Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Env)
+}

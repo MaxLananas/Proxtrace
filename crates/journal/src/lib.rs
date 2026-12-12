@@ -25,6 +25,12 @@ pub const SCHEMA: u32 = 1;
 /// How many writes stay reversible. Beyond this the oldest entries are dropped, oldest first.
 pub const DEFAULT_LIMIT: usize = 200;
 
+/// The hash the journal writes down for a body of bytes. One function so the kernel and this crate cannot disagree
+/// about which hash a restore is checked against.
+pub fn hash_of(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub schema: u32,
@@ -44,6 +50,10 @@ pub enum Previous {
     Absent,
     /// The file existed, and this is what it held.
     Content { size: u64, hash: String, blob: String },
+    /// The file was moved here from `from`. No blob is kept, because the bytes are still on the disk, one name away,
+    /// and copying them into the journal would double the space for a rename. Undoing means putting it back there and
+    /// taking the new name away, which is what a person means by taking a rename back.
+    Moved { from: String, size: u64, hash: String },
 }
 
 impl Entry {
@@ -51,6 +61,7 @@ impl Entry {
         match &self.previous {
             Previous::Absent => 0,
             Previous::Content { size, .. } => *size,
+            Previous::Moved { size, .. } => *size,
         }
     }
 
@@ -58,6 +69,7 @@ impl Entry {
         match &self.previous {
             Previous::Absent => format!("{} (created)", self.path),
             Previous::Content { size, .. } => format!("{} ({} bytes)", self.path, size),
+            Previous::Moved { from, size, .. } => format!("{} moved from {} ({} bytes)", self.path, from, size),
         }
     }
 }
@@ -69,6 +81,8 @@ pub enum Restore {
     Remove,
     /// The file held these bytes before.
     Write(Vec<u8>),
+    /// The file was moved here from `from`, and putting it back means moving it there again.
+    Move { from: String, size: u64, hash: String },
 }
 
 pub struct Journal {
@@ -160,6 +174,39 @@ impl Journal {
         Ok(entry)
     }
 
+    /// Record a move: the file now at `to` was at `from`, and these are its bytes as they are now, so putting it back
+    /// can check that nothing has changed it in between.
+    ///
+    /// This exists rather than being two captures because one move has to be one undo. Two entries would mean a person
+    /// pressing the key twice and being left with a file that is in neither place, which is worse than not offering
+    /// the undo at all.
+    pub fn capture_move(&mut self, at_ms: u64, to: &str, from: &str, bytes: &[u8]) -> Result<Entry, String> {
+        let seq = self.next_seq;
+        let id = format!("j{:06}", seq);
+        let previous = Previous::Moved {
+            from: from.to_string(),
+            size: bytes.len() as u64,
+            hash: blake3::hash(bytes).to_hex().to_string(),
+        };
+        let entry = Entry {
+            schema: SCHEMA,
+            id: id.clone(),
+            seq,
+            at_ms,
+            path: to.to_string(),
+            previous,
+            undone: false,
+        };
+        if let Some(dir) = &self.dir {
+            let text = serde_json::to_string_pretty(&entry).map_err(|e| format!("could not write the journal: {}", e))?;
+            write_flushed(&dir.join(format!("{:06}.json", seq)), text.as_bytes())?;
+        }
+        self.entries.push(entry.clone());
+        self.next_seq += 1;
+        self.prune()?;
+        Ok(entry)
+    }
+
     /// The most recent entry that could still be taken back.
     pub fn last_live(&self) -> Option<Entry> {
         self.entries.iter().rev().find(|entry| !entry.undone).cloned()
@@ -198,6 +245,11 @@ impl Journal {
                     return Err(format!("the contents of {} have changed since they were recorded", id));
                 }
                 Ok(Restore::Write(bytes))
+            }
+            Previous::Moved { from, size, hash } => {
+                // Nothing to read here: the bytes are at `path`, and the kernel checks them against this hash before it
+                // moves anything. That keeps one reader of the file rather than two.
+                Ok(Restore::Move { from: from.clone(), size: *size, hash: hash.clone() })
             }
         }
     }
@@ -296,8 +348,31 @@ mod tests {
         let entry = journal.capture(1, "a.txt", Some(old)).unwrap();
         match journal.restore_plan(&entry.id).unwrap() {
             Restore::Write(bytes) => assert_eq!(bytes, old),
-            Restore::Remove => panic!("a file that existed was restored as absent"),
+            other => panic!("a file that existed was restored as {:?}", other),
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_move_is_one_entry_that_puts_the_file_back_where_it_was() {
+        let (mut journal, dir) = journal("move");
+        let bytes = b"the file that was renamed";
+        let entry = journal.capture_move(1, "C:\\ws\\new.txt", "C:\\ws\\old.txt", bytes).unwrap();
+        assert!(entry.summary().contains("moved from C:\\ws\\old.txt"), "{}", entry.summary());
+        assert_eq!(entry.size(), bytes.len() as u64);
+        // One entry, so one undo. Two would leave a file in neither place if a person pressed the key twice.
+        assert_eq!(journal.len(), 1);
+        match journal.restore_plan(&entry.id).unwrap() {
+            Restore::Move { from, size, hash } => {
+                assert_eq!(from, "C:\\ws\\old.txt");
+                assert_eq!(size, bytes.len() as u64);
+                assert_eq!(hash, hash_of(bytes));
+            }
+            other => panic!("a move was planned as {:?}", other),
+        }
+        // And it survives being read back by a fresh journal, which is what a restart looks like.
+        let reopened = Journal::open(&dir, DEFAULT_LIMIT).unwrap();
+        assert!(matches!(reopened.restore_plan(&entry.id).unwrap(), Restore::Move { .. }));
         std::fs::remove_dir_all(&dir).ok();
     }
 

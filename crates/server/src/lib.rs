@@ -325,6 +325,47 @@ impl Server {
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
             }
+            "/px1/env" => {
+                if parsed.method != "GET" {
+                    return method_only();
+                }
+                match self.kernel().env_names(now_ms) {
+                    Ok(names) => json_response(200, "OK", ok(id, now_ms, json!({ "names": names }))),
+                    Err(error) => kernel_refusal(error, id, now_ms),
+                }
+            }
+            "/px1/env/get" => {
+                if !post {
+                    return method_only();
+                }
+                let body: Value = match serde_json::from_slice(&parsed.body) {
+                    Ok(v) => v,
+                    Err(_) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                };
+                let Some(name) = string_field(&body, "name") else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                match self.kernel().env_get(now_ms, &name) {
+                    Ok(value) => json_response(200, "OK", ok(id, now_ms, json!({ "name": name, "value": value }))),
+                    Err(error) => kernel_refusal(error, id, now_ms),
+                }
+            }
+            "/px1/fs/move" => {
+                if !post {
+                    return method_only();
+                }
+                let body: Value = match serde_json::from_slice(&parsed.body) {
+                    Ok(v) => v,
+                    Err(_) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                };
+                let (Some(from), Some(to)) = (string_field(&body, "from"), string_field(&body, "to")) else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                match self.kernel().move_file(now_ms, &from, &to) {
+                    Ok(()) => json_response(200, "OK", ok(id, now_ms, json!({ "from": from, "to": to }))),
+                    Err(error) => kernel_refusal(error, id, now_ms),
+                }
+            }
             "/px1/fs/search" => {
                 if !post {
                     return method_only();
@@ -676,7 +717,10 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         KernelError::NothingToUndo => 409,
         // The request was well formed and describes something that is not there, or is there four times. That is a
         // conflict the agent can fix by itself, which is why it is not a 500.
-        KernelError::Ambiguous(_) => 409,
+        KernelError::Ambiguous(_) | KernelError::WouldOverwrite => 409,
+        // A name that is not on the list, or says it is a secret, or is not set: the request was understood and the
+        // answer is no, and all three are the agent's to deal with.
+        KernelError::Env(_) => 403,
         // The request was well formed and asked for nothing. That is the agent's to fix.
         KernelError::EmptyNeedle => 400,
         KernelError::Platform(_) => 500,

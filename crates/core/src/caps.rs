@@ -37,6 +37,18 @@ pub const BUILTIN: &[Builtin] = &[
         changes: false,
     },
     Builtin {
+        name: "fs.move",
+        caps: &[Cap::Write],
+        summary: "rename a file inside the folder, and take the rename back with one undo",
+        changes: true,
+    },
+    Builtin {
+        name: "env.get",
+        caps: &[Cap::Env],
+        summary: "one of this machine's own settings, from a short list of harmless names, and never a secret",
+        changes: false,
+    },
+    Builtin {
         name: "fs.search",
         caps: &[Cap::Read],
         summary: "find a piece of text inside the folder, with the line numbers, without opening a shell",
@@ -118,7 +130,7 @@ mod tests {
     fn every_tool_in_the_catalogue_is_one_that_exists() {
         // Endpoints this build answers. If a name here is not in that list, the catalogue is promising something the
         // server will 404, and the test below is the only thing that would ever notice.
-        let served = ["fs.list", "fs.read", "fs.search", "fs.stat", "fs.write", "fs.edit", "fs.mkdir", "fs.delete", "undo", "sys.info", "self"];
+        let served = ["fs.list", "fs.read", "fs.search", "fs.move", "env.get", "fs.stat", "fs.write", "fs.edit", "fs.mkdir", "fs.delete", "undo", "sys.info", "self"];
         for tool in BUILTIN {
             assert!(served.contains(&tool.name), "{} is in the catalogue and not on the wire", tool.name);
         }
