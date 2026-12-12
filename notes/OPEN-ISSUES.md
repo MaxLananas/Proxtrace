@@ -313,3 +313,87 @@ The hook is where `self.code = Some(...)` is set in `pump_notices`, and again wh
 a code is pending.
 
 **The question before code:** which of the three?
+
+---
+
+## O-7. The Policy tab looks bad and small
+
+**Reported by** the owner, 2026-12-13: *"make the permission much better ui wise … currently it looks bad. and small.
+so figure smt out."* No code until the shape at the end is chosen.
+
+### First, "small" is two different complaints and only one of them is ours
+
+- **The type is small.** This app draws into a console window, so the letter size is the terminal's, not the program's.
+  `Ctrl` + scroll wheel in Windows Terminal changes it, and Settings → Appearance → Font size sets it for good. A program
+  that changed its own console font would be fighting the person who set it. **Nothing to build.** Worth one line in the
+  README, because "the app is small" is otherwise read as a bug by everyone who meets it.
+- **The tab is mostly empty.** That one is ours, and it is the real problem.
+
+### Why it reads badly now
+
+`policy()` calls `sectioned(...)`, which draws **one section at a time**. The first section is five short rows. So the
+tab a person opens to find out what an agent may do shows five lines in a body with room for about twenty-eight, and the
+other three quarters of the policy — the paths, the patterns, the ten unasked tools — are behind a rail they have to
+notice and a `[`/`]` they have to know. Five rows of `Read Allow` in a mostly empty window *looks* like a broken screen,
+and "Deny" in one column is a word with nothing beside it saying what was just turned off.
+
+### What it should be: a page, not four pages
+
+Everything below fits in 100×30 at the Standard breakpoint, and the tab already owns that space.
+
+```
+ Policy                                                              DESKTOP-459O02F · Documents\Proxtrace\test
+
+ This agent may read and write here, and nothing else.
+ Nothing is deleted, nothing runs, nothing of yours is lent out.
+
+ WHAT MAY BE DONE AT ALL ────────────────────────────────────────────────────────────────────────────────
+ ▸ Read        allow   ask    deny      reads a file it was given                         r
+   Write      [allow]  ask    deny      replaces one whole, and makes new ones           w
+   Delete      allow   ask   [deny]     takes a file away. there is no undo
+   Lend        allow   ask   [deny]     reads one folder you lent it. never writes
+   Env         allow   ask   [deny]     reads 12 named variables, and no others          e
+   Enter flips the row under the cursor. A, S, D set all three ways.
+
+ PATHS WITH THEIR OWN RULE ──────────────────────────────────────────────────────────────────────────────
+   src/                          read, write        R and W choose. X removes the path
+   secrets/                      read only
+
+ KEPT OUT: THE AGENT IS NOT SHOWN THESE ─────────────────────────────────────────────────────────────────
+   .git      target      *.env                                                      i adds a pattern
+
+ WHAT EACH TOOL DOES WITHOUT ASKING ─────────────────────────────────────────────────────────────────────
+   fs.list   ask     lists a folder it may read
+   fs.read   ask     reads one file it may read
+   fs.write  ask     replaces one file whole
+   fs.delete ask     removes one file
+   … 10 rows, 4 of them auto
+   env.get is not here: the env row above decides it. sys.info and self never ask.
+```
+
+Four changes do most of the work, in order of how much they help:
+
+1. **Draw all four sections at once.** The rail becomes an index with counts (`What may be done 5`, `Paths 0`,
+   `Kept out 3`, `Unasked 10`) and `[` / `]` jump to a heading instead of swapping the page. The cursor still walks
+   straight through.
+2. **A verdict line at the top, in English.** Two sentences built from the five decisions plus the count of `auto`
+   modes: *"This agent may read and write here, and nothing else."* / *"Nothing is deleted, nothing runs, nothing of
+   yours is lent out."* This is the sentence everybody wants and no screen says. It has to be generated from the real
+   state, never written by hand, or it becomes a lie the first time somebody flips a row.
+3. **A clause beside every decision.** `Delete … takes a file away. there is no undo`. The names are not self-explaining:
+   `Lend` and `Env` mean nothing to somebody seeing this tab for the first time.
+4. **The decision drawn as three positions, with the live one bracketed** — `allow  [ask]  deny` — so the row reads as a
+   switch with three settings rather than a word with a colour. `A`/`S`/`D` already set exactly this.
+
+Smaller things that matter: a blank line between sections, headings with a hairline, `cap_width` 12 → 16 so `Delete`
+does not touch its decision, and in a Narrow window the clause wraps *under* the name — the tab has rows to spare, so
+two lines per row is a better trade than dropping the clause.
+
+### Not established, and needed before code
+
+1. **Page or page-and-a-half?** All four sections at 100×30 fits, but at 80×24 it does not: the choice there is to clip
+   the last section and say so, or keep the one-at-a-time behaviour only on short terminals.
+2. Does the verdict line count the *modes* ("4 changes run without asking") or stay to the five capabilities? Counting
+   modes is more useful and more likely to go stale on screen — it has to be rebuilt whenever a mode changes, not once
+   at startup.
+3. Whether a row changed in this session gets a mark. `ModeRow` already carries `changed`; `PolicyRow` does not.
