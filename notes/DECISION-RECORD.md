@@ -2693,3 +2693,47 @@ question names the file), four on the window (y/n/t answer the question, t types
 while a question is up, a mode set on the Policy tab is saved and forgotten when it goes back), three on the screen
 (the mode list, the ask line on all five tabs, the footer), one on the command line, and one on the policy tab
 drawing the whole list.
+
+# Part 38 — two things the owner found by using it (noted 1.8.0, to fix in 1.8.1)
+
+Both of these were found from the other side of the tunnel: the owner double-clicked the released zip, and I was the
+agent on the far end. Neither was reachable by reading the code, which is the point of writing them down here.
+
+### D-139. The program is not in Windows' installed apps unless somebody asks it to be (owner, 1.8.0)
+
+Released as a portable zip, so nothing registers at all: Windows Settings → Apps shows no Proxtrace, and there is no
+uninstall button. `proxtrace register` and `r` on the Settings tab do it, which means the only people who can uninstall
+the way Windows users uninstall things are the people who already read the README.
+
+The fix for 1.8.1: register on first run, before the first frame is drawn, with no question. It is a per-user key
+(`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Proxtrace`), so it needs no elevation, and it is the entry
+that makes the program removable — writing a key whose only purpose is to delete the program is not the kind of
+change to a machine that needs consent first. It must also be *kept honest*: the DisplayVersion and the UninstallString
+are written with the path the program is running from, so a program that has been moved or upgraded should rewrite them
+rather than leave a stale entry pointing at a file that is gone. And uninstalling must remove the entry, which it
+already does.
+
+Two smaller things in the same area: `DisplayIcon` should survive the exe being moved, and the entry should say what the
+program is in one line (`DisplayName` alone is thin for somebody deciding what to delete).
+
+### D-140. A held request blocks every other request behind it (found while being the agent, 1.8.0)
+
+With a question on the screen and nobody answering it, the tunnel started returning 502 for everything else: the
+server accepts one connection at a time and holds the thread that is waiting for the person, so a read that would have
+been answered in a millisecond waits for somebody to press a key. My client gave up at thirty seconds and the app was
+unreachable until its own 120-second timeout ran out.
+
+The accepted cost in D-137 was "the window's keys that go through the server wait for the answer". This is worse than
+that and was not what I meant: it is *the agent's other requests* that wait, and a tunnel that starts answering 502
+looks like the app has crashed.
+
+The fix for 1.8.1, and it is the right shape rather than a patch: take the question **outside** the server lock and off
+the accept thread. A connection thread of its own asks the permission list (which is an `Arc`, no server lock needed),
+raises the ask, waits, and only then takes the server lock to do the thing. Then a question costs one thread and one
+connection, which is exactly what it is, and everything else carries on being answered.
+
+### Not fixed, deliberately
+
+No queue of questions: one at a time, oldest first, because two questions on one screen is a person answering the
+second one blind. No "always ask for this folder" shortcut while answering, because that is a mode change disguised as
+a keypress, and there is already a place for modes.
