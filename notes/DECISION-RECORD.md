@@ -3092,3 +3092,86 @@ release that needs it most. It is 1.8.6, with those two answers first.
 492 tests, one opt-in. New this release: the rail's rule at one column on every row, the `Enter` flip (and what it says
 on the rows it does not flip), the `env.get` line and its disappearance, `--ignore` adding and `--no-ignore` removing,
 and three outcomes of the update check plus the key that installs and the key that does not.
+
+# Part 44 — a line you can open, a policy you can see, and a door you can paste (1.8.6)
+
+Five things, all of them found by the owner using 1.8.5 for an afternoon, four of them built. The fifth was asked for
+and then withdrawn, which is recorded here so it is not built by accident later.
+
+### D-163. The record stays a summary; the window keeps the parameters
+
+The Session tab was one line per act, and pressing `Enter` on it did nothing. The obvious fix — widen the record's
+`detail` so a pane can show it — was rejected for the reason the record is a summary in the first place: a `write` body
+is the folder, so a record that kept it would be a second copy of the folder, and a secret pasted into a file would
+exist twice. `proxtrace report` hands the record to somebody; it must not hand them a folder.
+
+So the parameters travel a different road: `Notice::Act { kind, facts }`, sent by the server the moment an act happens,
+held in the window's memory, and matched to the record's line by kind. Three properties fall out and all three are said
+on screen: it does not survive the window closing; it describes the answer rather than the request (taken from the
+response the agent was given, so the window cannot disagree with the wire); and a refused act has no facts, because
+nothing happened.
+
+The pane's heading reads *"as the window remembers it, not the record."* That sentence is the feature. Without it the
+pane would look like evidence, and a remembered argument is not evidence — it is a thing the app happens to still know.
+
+### D-164. File text is counted, never kept
+
+`write.done` says *"17 characters, not kept here"*. `edit.done` says how long the text found and the text put there
+were, in characters, and never what they were. The temptation to "just show it, it is only one file" is how a pane
+becomes the copy of the folder that the record refuses to be — and it is worse in a pane, because a pane is casual and
+the record is deliberate.
+
+### D-165. The policy tab is a page
+
+One section at a time was the wrong shape for the question the tab exists to answer. The fix has four parts — all four
+groups drawn, a verdict sentence first, a clause beside every capability, and the decision drawn as two bracketed
+positions — and the verdict is the one that matters most, because it is the only place the window answers *"what can
+this agent do"* in English instead of in five coloured words.
+
+Two positions, not three: a capability row is allow or deny and nothing between. The three-position control the tool
+modes use would have been a lie for `read`, and a lie in the one place a person checks their own understanding.
+
+The clause table (`CAP_MEANS`) lives in the screen crate, not the kernel, because it is prose: *"reads one folder you
+lent it, and never writes"* is a description of what the kernel already does, and if it ever stops matching, the tests
+that check the kernel are the ones that will fail first.
+
+### D-166. The door's three lines are copied — a decided departure
+
+`handoff.rs` says, in its own words, that the note carries no pairing code because *"a note with a code in it can be
+forwarded."* 1.8.6 copies the address, the code and the session id to the clipboard when an agent starts asking — the
+exact thing that rule forbids — and it is right to, because the person at the machine has already decided which agent
+they are letting in, and the alternative is retyping a tunnel address and reading twelve characters aloud.
+
+The rule was not wrong; it was answering a different question. The long note is pasted into conversations that may be
+logged. The door block is pasted into the one conversation the person is having. Both rules are now written down, each
+with the reason it is the way it is, so that neither gets "fixed" by somebody reading the other.
+
+Copied again when the tunnel address arrives while a code is pending: a clipboard holding `127.0.0.1` is worse than an
+empty one, because it looks correct on screen and the agent it was meant for can never reach it.
+
+### D-167. The folder list says what it is a list of
+
+Two folders in `Documents\Proxtrace`, one on the list, and a report that the app could not see them. `opened.json` had
+one entry with `times: 1` — the list is the folders this machine has *opened*, and the other two had never been opened
+through the window. Nothing was broken; `o` had opened any folder by picking since 1.6.0. The bug was that nothing on
+that screen said so, and a person who has made two folders and sees one does not conclude "I have not opened this one".
+
+Considered and not built: listing the neighbouring folders under a greyed heading. It would work, and it would also mean
+a list of everything next to the folder open last — there is no marker file that says what a workspace is, so any folder
+qualifies. The sentence is the smaller and more honest fix.
+
+### D-168. Allowing paths outside the workspace: withdrawn
+
+Asked for on 2026-12-13 (*"allowed … should reach outside the workspace … allowing it is like its part of the
+workspace"*), designed as far as two open questions, and withdrawn the same day: *"forget about this agent allowed and
+lending idea lets just keep the ignore one."*
+
+Recorded because D-162 in Part 43 stands as the reason it was not in 1.8.5, and a later reader should find that it was
+also not wanted in 1.8.6 — `lend` stays read-only, no grant reaches outside the workspace, and *kept out* stays what it
+is: things inside the workspace the agent cannot see.
+
+### Counting
+
+499 tests, one opt-in. New this release: the policy page's headings and verdict, the facts of a write and a delete and
+the silence of a refusal, the door's three lines, a session line opening and closing on the same key, the facts finding
+their own line and no other, the launcher's sentence, and the pane saying *"as the window remembers it, not the record"*.

@@ -172,8 +172,17 @@ fn session(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
     };
     let detail_width = columns.saturating_sub(time_width + kind_width + 2);
 
+    // A line opened takes the bottom of the tab, because the list above it is the context for the line below it and
+    // replacing the tab would mean losing the place somebody was reading. Six rows is the smallest pane that can say
+    // anything, so on a window too short for that the key does nothing and the hint says why.
+    let pane = if view.session_open && height >= 12 { Some((height * 2 / 5).max(6)) } else { None };
+    let feed_height = match pane {
+        Some(rows) => height.saturating_sub(rows),
+        None => height,
+    };
+
     let lines = view.feed.len();
-    let shown = height.min(lines);
+    let shown = feed_height.min(lines);
     let first = lines - shown;
     for row in 0..shown {
         let item = &view.feed[first + row];
@@ -193,6 +202,59 @@ fn session(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
 
     if shown == 0 {
         frame.set(top, &format!("{}nothing has happened yet{}", DIM, RESET));
+    }
+
+    if let Some(rows) = pane {
+        session_pane(frame, view, top + feed_height, rows, columns);
+    }
+}
+
+/// One line of the session, opened: what the act was, when the window still remembers it.
+///
+/// The heading is not decoration. Everything in this pane is held in the window's memory and is gone when it closes,
+/// while the record — the file the chain lives in — keeps a summary and nothing else. A person reading a parameter
+/// needs to know which of those two they are looking at, or they will treat a remembered argument as evidence.
+fn session_pane(frame: &mut Frame, view: &View, top: usize, rows: usize, columns: usize) {
+    if rows == 0 {
+        return;
+    }
+    let line = view.feed.get(view.selected);
+    let heading = match line {
+        Some(item) => format!("{} {} ", item.kind, item.detail),
+        None => "nothing on this line ".to_string(),
+    };
+    let label = "as the window remembers it, not the record";
+    let bar = "\u{2500}";
+    let room = columns.saturating_sub(heading.chars().count() + label.chars().count() + 4);
+    frame.set(
+        top,
+        &format!("{}{}{} {} {}{}", DIM, bar.repeat(2), heading, label, bar.repeat(room), RESET),
+    );
+    let mut row = top + 1;
+    let end = top + rows;
+    let facts = line.map(|item| item.facts.as_slice()).unwrap_or(&[]);
+    if facts.is_empty() {
+        if row < end {
+            let said = if view.feed.is_empty() {
+                "nothing has happened yet, so there is nothing to open."
+            } else {
+                "this act is not remembered: the parameters are held only while the window is open, and the record keeps a summary."
+            };
+            frame.set(row, &format!("{}{}{}", DIM, cells::fit(said, columns.saturating_sub(1)), RESET));
+        }
+        return;
+    }
+    let label_width = if columns < 60 { 11 } else { 14 };
+    for (name, value) in facts {
+        if row >= end {
+            break;
+        }
+        let room = columns.saturating_sub(2 + label_width);
+        frame.set(
+            row,
+            &format!("  {}{}{}{}", DIM, cells::pad(name, label_width), RESET, cells::fit(value, room)),
+        );
+        row += 1;
     }
 }
 
@@ -250,9 +312,15 @@ fn sectioned(
     let mut left = Frame::new(rail, height);
     let mut right = Frame::new(body_width, height);
     rail_column(&mut left, view, height);
-    heading(&mut right, view, 0);
-    if height > 2 {
-        body(&mut right, view, shape, 2, height - 2);
+    // The policy tab draws its own headings and opens with a verdict, so the line this would write — the active
+    // section's name and its sentence — would be the third place on screen saying the same thing.
+    if view.tab == Tab::Policy {
+        body(&mut right, view, shape, 0, height);
+    } else {
+        heading(&mut right, view, 0);
+        if height > 2 {
+            body(&mut right, view, shape, 2, height - 2);
+        }
     }
     for row in 0..height {
         frame.set(top + row, &format!("{}{}", left.line(row), right.line(row)));
@@ -332,134 +400,220 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
     if height == 0 {
         return;
     }
-    let Some(section) = view.active_section() else { return };
-    let (first, count) = view.section_rows(section);
     let columns = frame.width();
-    let mut row = top;
+    let sections = view.sections();
+    if sections.is_empty() {
+        return;
+    }
+
+    // One page: the verdict, then all four sections one under the other.
+    //
+    // It used to be one section at a time, which meant a tab opened to answer "what may this agent do" showed five
+    // rows in a body with room for twenty-eight and put the other three quarters of the answer behind a key nobody
+    // had been told about. The rail is still the index and `[` / `]` still jump; what changed is that the page no
+    // longer hides the rest of itself.
+    let mut lines: Vec<(String, Option<usize>)> = Vec::new();
+    for sentence in verdict(view) {
+        lines.push((format!("{}{}{}", BOLD, cells::fit(&sentence, columns.saturating_sub(1)), RESET), None));
+    }
+    lines.push((String::new(), None));
+    for (group, section) in sections.iter().enumerate() {
+        lines.push((format!("{}{}{}", DIM, rule_with(&capitalised(&section.name).to_uppercase(), columns), RESET), None));
+        if section.count == 0 {
+            lines.push((format!("{}  {}{}", DIM, empty_words(group), RESET), None));
+        }
+        for at in 0..section.count {
+            let index = section.first + at;
+            lines.push((policy_line(view, shape, group, index, columns), Some(index)));
+        }
+        // The facts that belong under one section rather than to the tab. The absence of `env.get` is one of them:
+        // two tools change nothing and never ask, and a list that silently leaves them out reads as a list that has
+        // lost them.
+        if group == 3 {
+            if !view.lent_note.is_empty() {
+                lines.push((format!("{}{}{}", DIM, cells::fit(&view.lent_note, columns.saturating_sub(1)), RESET), None));
+            }
+            if !view.modes.iter().any(|item| item.name == "env.get") {
+                let note = "env.get is not here: the env row above decides it. sys.info and self never ask.";
+                lines.push((format!("{}{}{}", DIM, cells::fit(note, columns.saturating_sub(1)), RESET), None));
+            }
+        }
+        lines.push((String::new(), None));
+    }
+
+    // Enough of the page to hold the cursor, and no more: a policy that scrolls itself while somebody is reading it
+    // is worse than one that says how much is left.
+    let here = lines.iter().position(|(_, row)| *row == Some(view.selected)).unwrap_or(0);
+    let start = (here + 1).saturating_sub(height).min(lines.len().saturating_sub(height));
     let end = top + height;
-    match section {
-        // What may be done at all. The decision is a word, and what it means is under it, because "deny" on its own
-        // never told anybody what they had just turned off.
+    let mut row = top;
+    let mut at = start;
+    while row < end && at < lines.len() {
+        frame.set(row, &lines[at].0);
+        row += 1;
+        at += 1;
+    }
+    if at < lines.len() && row > top {
+        let more = lines.len() - at;
+        let said = format!(
+            "\u{25be} {} more line{}. ] jumps to the next group, [ to the one before.",
+            more,
+            if more == 1 { "" } else { "s" }
+        );
+        frame.set(row - 1, &format!("{}{}{}", DIM, cells::fit(&said, columns.saturating_sub(1)), RESET));
+    }
+}
+
+/// The whole policy in two sentences, built from the rows rather than written by hand.
+///
+/// A person opening this tab wants one thing before any of the detail: what can this agent do to my folder right now.
+/// The sentence is derived, so it cannot drift away from the switches underneath it, and it counts the unasked tools
+/// because those are the acts that happen while nobody is looking.
+fn verdict(view: &View) -> Vec<String> {
+    let allowed: Vec<String> = view.policy.iter().filter(|row| !row.restrictive).map(|row| row.cap.to_lowercase()).collect();
+    // A capability row is allow or deny and nothing between, so anything not listed here is refused: the second half
+    // of the sentence is a fact about the rows above it, not a figure of speech.
+    let first = if allowed.is_empty() {
+        "This agent may do nothing in this folder.".to_string()
+    } else if allowed.len() == view.policy.len() {
+        format!("This agent may {} here, and nothing is refused.", join_words(&allowed))
+    } else {
+        format!("This agent may {} here, and nothing else.", join_words(&allowed))
+    };
+    // "run" is what a mode row says for auto: the column is built from `Row::mark`, which spells the mode the way
+    // the footer does rather than the way the settings file does.
+    let unasked = view.modes.iter().filter(|row| row.mode == "run").count();
+    let asking = view.modes.iter().filter(|row| row.mode == "ask").count();
+    let refused = view.modes.iter().filter(|row| row.mode == "deny").count();
+    let second = if view.modes.is_empty() {
+        "No tool has said what it does without asking.".to_string()
+    } else {
+        // "1 wait for you" reads like a program that was not finished, so the verbs agree with their own counts.
+        format!(
+            "{} of {} tools {}, {} {}, {} {}.",
+            unasked,
+            view.modes.len(),
+            if unasked == 1 { "runs without asking" } else { "run without asking" },
+            asking,
+            if asking == 1 { "waits for you" } else { "wait for you" },
+            refused,
+            if refused == 1 { "is refused" } else { "are refused" }
+        )
+    };
+    vec![first, second]
+}
+
+/// Which colour a mode word is drawn in: a refusal is the thing a person needs to see, a question is next.
+fn mode_colour(mode: &str) -> &'static str {
+    match mode {
+        "deny" => ACCENT,
+        "ask" => BOLD,
+        _ => DIM,
+    }
+}
+
+/// "read", "read and write", "read, write and delete".
+fn join_words(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [head @ .., last] => format!("{} and {}", head.join(", "), last),
+    }
+}
+
+/// A heading with a rule running to the right edge, so the page has four visible beginnings.
+fn rule_with(name: &str, columns: usize) -> String {
+    let room = columns.saturating_sub(name.chars().count() + 2);
+    format!("{} {}", name, "\u{2500}".repeat(room))
+}
+
+fn empty_words(group: usize) -> &'static str {
+    match group {
+        1 => "no path has its own permission, so the rows above cover the whole folder",
+        2 => "nothing is kept out. i adds a pattern, and the picker fills it in",
+        _ => "no tool has said what it does without asking",
+    }
+}
+
+/// One row of the page, drawn the way its own section draws it.
+fn policy_line(view: &View, shape: Breakpoint, group: usize, index: usize, columns: usize) -> String {
+    let focused = view.selected == index;
+    let marker = if focused { "\u{25b8} " } else { "  " };
+    match group {
         0 => {
+            let Some(item) = view.policy.get(index) else { return String::new() };
             let cap_width = if shape == Breakpoint::Narrow { 8 } else { 12 };
-            for (index, item) in view.policy.iter().enumerate().take(count) {
-                if row >= end {
-                    return;
-                }
-                let focused = view.selected == first + index;
-                let marker = if focused { "\u{25b8} " } else { "  " };
-                let decision = if item.restrictive {
-                    format!("{}{}{}", DIM, capitalised(&item.decision), RESET)
-                } else {
-                    format!("{}{}{}", ACCENT, capitalised(&item.decision), RESET)
-                };
-                frame.compose(
-                    row,
-                    &[(marker, 2), (&capitalised(&item.cap), cap_width), (&decision, columns.saturating_sub(2 + cap_width))],
-                );
-                row += 1;
-            }
-            // What the last one is being read against, since "deny" is only meaningful next to its opposite.
-            if row < end {
-                frame.set(
-                    row,
-                    &format!(
-                        "{}Enter flips the row under the cursor. r and w are shortcuts for read and write.{}",
-                        DIM, RESET
-                    ),
-                );
-            }
+            // The decision is two positions with the live one bracketed, not a word with a colour: it is a switch
+            // with two settings, and it should look like one.
+            let allow = if item.restrictive { format!("{} allow {}", DIM, RESET) } else { format!("{}[allow]{}", ACCENT, RESET) };
+            let deny = if item.restrictive { format!("{}[deny]{}", ACCENT, RESET) } else { format!("{} deny {}", DIM, RESET) };
+            let means = CAP_MEANS.iter().find(|(cap, _)| *cap == item.cap.to_lowercase()).map(|(_, means)| *means).unwrap_or("");
+            let switch_width = 14;
+            let means_width = columns.saturating_sub(2 + cap_width + switch_width);
+            format!(
+                "{}{}{}{}{}{}{}{}{}",
+                marker,
+                if focused { ACCENT } else { "" },
+                cells::pad(&capitalised(&item.cap), cap_width),
+                RESET,
+                allow,
+                deny,
+                " ",
+                DIM,
+                format!("{}{}", cells::fit(means, means_width), RESET)
+            )
         }
-        // One path inside the folder, with its own read and write.
         1 => {
-            let flags_width = if shape == Breakpoint::Narrow { 0 } else { 5 };
-            if view.grants.is_empty() && row < end {
-                frame.set(row, &format!("{}no path has its own permission, so the rows above cover the whole folder{}", DIM, RESET));
-                return;
-            }
-            for (index, grant) in view.grants.iter().enumerate().take(count) {
-                if row >= end {
-                    return;
-                }
-                let focused = view.selected == first + index;
-                let marker = if focused { "\u{25b8} " } else { "  " };
-                let path_width = columns.saturating_sub(2 + flags_width);
-                let path = format!("{}{}{}", if focused { ACCENT } else { "" }, cells::fit(&grant.path, path_width), RESET);
-                let flags = format!("{}{}{}", ACCENT, grant.flags(), RESET);
-                frame.compose(row, &[(marker, 2), (&path, path_width), (&flags, flags_width)]);
-                row += 1;
-            }
+            let Some(grant) = view.grants.get(index - view.policy.len()) else { return String::new() };
+            // A space, then the flags, so the two columns never touch and the row is exactly as wide as the body.
+            let flags_width = if shape == Breakpoint::Narrow { 0 } else { 6 };
+            let path_width = columns.saturating_sub(2 + flags_width);
+            let flags = if flags_width > 0 { format!("{} {}", DIM, cells::pad(&grant.flags(), flags_width - 1)) } else { String::new() };
+            format!(
+                "{}{}{}{}{}",
+                marker,
+                if focused { ACCENT } else { "" },
+                cells::pad(&grant.path, path_width),
+                RESET,
+                flags
+            )
         }
-        // Patterns the agent is never shown.
         2 => {
-            if view.ignores.is_empty() && row < end {
-                frame.set(row, &format!("{}nothing is kept out. i adds a pattern, and the picker fills it in{}", DIM, RESET));
-                return;
-            }
-            for (index, pattern) in view.ignores.iter().enumerate().take(count) {
-                if row >= end {
-                    return;
-                }
-                let focused = view.selected == first + index;
-                let marker = if focused { "\u{25b8} " } else { "  " };
-                frame.set(
-                    row,
-                    &format!(
-                        "{}{}{}{}",
-                        marker,
-                        if focused { ACCENT } else { "" },
-                        cells::fit(pattern, columns.saturating_sub(3)),
-                        RESET
-                    ),
-                );
-                row += 1;
-            }
+            let at = index.saturating_sub(view.policy.len() + view.grants.len());
+            let Some(pattern) = view.ignores.get(at) else { return String::new() };
+            format!(
+                "{}{}{}{}",
+                marker,
+                if focused { ACCENT } else { "" },
+                cells::fit(pattern, columns.saturating_sub(3)),
+                RESET
+            )
         }
-        // What each tool does without being asked. The whole point of this list is that a person can see, in one place,
-        // everything that could happen while they are not looking.
         _ => {
+            let at = index.saturating_sub(view.policy.len() + view.grants.len() + view.ignores.len());
+            let Some(item) = view.modes.get(at) else { return String::new() };
             let mode_width = if shape == Breakpoint::Narrow { 5 } else { 6 };
             let name_width = if shape == Breakpoint::Narrow { 14 } else { 18 };
-            if view.modes.is_empty() && row < end {
-                frame.set(row, &format!("{}no tool has said what it does unasked{}", DIM, RESET));
-                return;
-            }
-            for (index, item) in view.modes.iter().enumerate().take(count) {
-                if row >= end {
-                    return;
-                }
-                let focused = view.selected == first + index;
-                let marker = if focused { "\u{25b8} " } else { "  " };
-                // Not capitalised: this is a name an agent types, not a label. `Fs.write` would be a different tool.
-                let name = item.name.clone();
-                let coloured = match item.mode.as_str() {
-                    "deny" => format!("{}{}{}", ACCENT, item.mode, RESET),
-                    "ask" => format!("{}{}{}", BOLD, item.mode, RESET),
-                    _ => format!("{}{}{}", DIM, item.mode, RESET),
-                };
-                let name_cell = format!("{}{}{}", if focused { ACCENT } else { "" }, cells::fit(&name, name_width), RESET);
-                let rest_width = columns.saturating_sub(2 + name_width + mode_width);
-                let rest = format!("{}{}{}", DIM, cells::fit(&item.what, rest_width), RESET);
-                let pieces: Vec<(&str, usize)> =
-                    vec![(marker, 2), (&name_cell, name_width), (&coloured, mode_width), (&rest, rest_width)];
-                frame.compose(row, &pieces);
-                row += 1;
-            }
-            // The facts under this list belong to it rather than to the tab.
-            if !view.lent_note.is_empty() && row < end {
-                frame.set(row, &format!("{}{}{}", DIM, view.lent_note, RESET));
-                row += 1;
-            }
-            // Two tools are not on this list and their absence used to be unexplained, which reads as a bug rather
-            // than a decision. `env.get` is decided by the `env` row above, and the other two change nothing, so a
-            // mode for them would be a switch with nothing behind it.
-            if row < end && !view.modes.iter().any(|item| item.name == "env.get") {
-                let note = "env.get is not here: the env row above decides it. sys.info and self never ask.";
-                frame.set(row, &format!("{}{}{}", DIM, cells::fit(note, columns.saturating_sub(1)), RESET));
-            }
+            let name = item.name.clone();
+            let name_cell = format!("{}{}{}", if focused { ACCENT } else { "" }, cells::pad(&name, name_width), RESET);
+            let mode_cell = format!("{}{}{}", mode_colour(&item.mode), cells::pad(&item.mode, mode_width), RESET);
+            let rest_width = columns.saturating_sub(2 + name_width + mode_width);
+            format!("{}{}{}{}", marker, name_cell, mode_cell, format!("{}{}{}", DIM, cells::fit(&item.what, rest_width), RESET))
         }
     }
 }
+
+/// What each capability means, in the words the row needs beside it.
+///
+/// The names are not self-explaining: `Lend` and `Env` mean nothing to somebody opening this tab for the first time,
+/// and a decision with no clause beside it is a switch a person flips to see what happens.
+const CAP_MEANS: [(&str, &str); 5] = [
+    ("read", "reads a file it was given"),
+    ("write", "replaces one whole, and makes new ones"),
+    ("delete", "takes a file away. there is no undo"),
+    ("lend", "reads one folder you lent it, and never writes"),
+    ("env", "reads twelve named variables, and no others"),
+];
 
 /// The tools tab: what an agent can call, and what in the folder is waiting for a decision. Built-in tools first,
 /// because they always work; then the programs, each with the state that decides whether it runs at all.
@@ -636,8 +790,13 @@ mod tests {
         view.state = "admitted".to_string();
         view.address = Some("https://quiet-marble-otter.trycloudflare.com".to_string());
         view.feed = vec![
-            FeedLine { at: "14:22:07".into(), kind: "fs.write".into(), detail: "src/main.rs 18 bytes".into() },
-            FeedLine { at: "14:22:09".into(), kind: "tool.call".into(), detail: "find TODO".into() },
+            FeedLine {
+                at: "14:22:07".into(),
+                kind: "fs.write".into(),
+                detail: "src/main.rs 18 bytes".into(),
+                facts: Vec::new(),
+            },
+            FeedLine { at: "14:22:09".into(), kind: "tool.call".into(), detail: "find TODO".into(), facts: Vec::new() },
         ];
         view.policy = vec![
             PolicyRow { cap: "read".into(), decision: "allow".into(), restrictive: false },
@@ -788,15 +947,19 @@ mod tests {
         // The rail names every section, and the body is the one the cursor is in.
         assert!(all.contains("Paths"), "the rail did not name the sections:\n{}", all);
         assert!(all.contains("Kept out"), "the rail did not name the sections:\n{}", all);
-        assert!(all.contains("one path in the folder"), "the section's own line was not drawn:\n{}", all);
+        assert!(all.contains("PATHS"), "the group has no heading of its own:\n{}", all);
+        assert!(all.contains("This agent may"), "the verdict was not drawn:\n{}", all);
         assert!(all.contains("docs") && all.contains("src"), "{}", all);
         // The flags column says which of the two a path has, and the cursor is on the row it acts on.
         let docs_row = rows.iter().find(|row| row.contains("docs")).unwrap();
         assert!(docs_row.contains("R -"), "the read and write flags were not drawn: {:?}", docs_row);
         let src_row = rows.iter().find(|row| row.contains(" src")).unwrap();
         assert!(src_row.contains("\u{25b8}"), "the cursor was not on the selected path: {:?}", src_row);
-        // The other sections' rows are not drawn at all, which is what makes the tab readable.
-        assert!(!all.contains("secrets"), "a row from another section was drawn:\n{}", all);
+        // Every section is on the page at once, which is the whole change: the row the cursor is on and the pattern
+        // kept out three sections down are both visible without pressing anything.
+        assert!(all.contains("secrets"), "a section other than the cursor's was not drawn:\n{}", all);
+        assert!(all.contains("WHAT MAY BE DONE"), "the groups have no visible beginnings:\n{}", all);
+        assert!(all.contains("KEPT OUT"), "the groups have no visible beginnings:\n{}", all);
     }
 
     #[test]
@@ -847,9 +1010,11 @@ mod tests {
         ];
         // The cursor is in the last section, which is the one that draws when it is there.
         view.selected = view.policy.len() + view.grants.len() + view.ignores.len() + 1;
-        let frame = render(&view, Size::new(100, 30), 0);
-        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("what each tool does without asking"), "{}", all);
+        // Tall enough for the whole page: on a short terminal the last group is below the fold, and that is
+        // answered by a line saying so rather than by drawing less than there is.
+        let frame = render(&view, Size::new(100, 44), 0);
+        let all: String = (0..44).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("UNASKED"), "the group has no heading of its own:\n{}", all);
         // The names are the names an agent types, so they are not capitalised.
         assert!(all.contains("fs.write"), "{}", all);
         assert!(!all.contains("Fs.write"), "{}", all);
@@ -962,6 +1127,48 @@ mod tests {
         let frame = render(&view, Size::new(80, 24), 0);
         let last = cells::plain(frame.line(frame.height() - 1));
         assert!(last.contains("took back src/main.rs"), "{}", last);
+    }
+
+    /// Opening a line has to leave the list where it was — the line above is the context for the line below — and it
+    /// has to say that what it is showing is remembered rather than recorded, because the two are different files and
+    /// only one of them is evidence.
+    #[test]
+    fn a_session_line_opens_underneath_the_list_and_says_what_it_is_not() {
+        let mut view = sample();
+        view.tab = Tab::Session;
+        view.feed = vec![FeedLine {
+            at: "0:01".into(),
+            kind: "tool.done".into(),
+            detail: "find TODO".into(),
+            facts: vec![
+                ("Tool".to_string(), "find".to_string()),
+                ("Arguments".to_string(), "{\"needle\":\"TODO\"}".to_string()),
+            ],
+        }];
+        view.selected = 0;
+        view.session_open = true;
+        let frame = render(&view, Size::new(100, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("as the window remembers it, not the record"), "the pane did not say what it is:\n{}", all);
+        assert!(all.contains("Arguments") && all.contains("needle"), "the parameters were not drawn:\n{}", all);
+        assert!(all.contains("find TODO"), "the list was replaced instead of shortened:\n{}", all);
+
+        // An act the window has forgotten says so, rather than drawing an empty pane that reads as a fault.
+        view.feed[0].facts.clear();
+        let frame = render(&view, Size::new(100, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("not remembered"), "an empty pane said nothing about why:\n{}", all);
+    }
+
+    /// Closed, there is no pane and the list has the whole tab back.
+    #[test]
+    fn a_closed_line_leaves_the_whole_tab_to_the_list() {
+        let mut view = sample();
+        view.tab = Tab::Session;
+        view.session_open = false;
+        let frame = render(&view, Size::new(100, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("as the window remembers it"), "{}", all);
     }
 }
 

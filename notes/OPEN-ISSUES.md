@@ -138,7 +138,7 @@ the environment the agent's own process runs in, and this endpoint was never abo
 
 ---
 
-## O-3. A session row cannot be opened, and the record does not hold what opening it would show
+## O-3. A session row cannot be opened, and the record does not hold what opening it would show — **fixed in 1.8.6**
 
 **Reported by** the owner, 2026-12-13, running 1.8.5: *"i didnt want it to be in tools i wanted it to be in session.
 youd do enter on the audited tool and see the parameters and everything."*
@@ -211,7 +211,7 @@ record"* above the parameters. Then the Enter key has something true to show.
 
 ---
 
-## O-4. Two workspaces in Documents, and the app does not list them
+## O-4. Two workspaces in Documents, and the app does not list them — **answered in 1.8.6: not a bug**
 
 **Reported by** the owner, 2026-12-13: *"i have 2 workspaces in Proxtrace in documents and the app doesnt show them."*
 No code until the cause is known, at the owner's instruction.
@@ -251,7 +251,7 @@ terminal, sees a list of one and concludes the app cannot see them. Two candidat
 
 ---
 
-## O-5. An agent cannot tell "this will wait for a person" from "this will run now"
+## O-5. An agent cannot tell "this will wait for a person" from "this will run now" (still open)
 
 **Found** while testing 1.8.5 over a tunnel, 2026-12-13.
 
@@ -285,7 +285,7 @@ part stands as the reason it was not done in 1.8.5, not as a plan.
 
 ---
 
-## O-6. Copy the door's three lines when an agent is at the door
+## O-6. Copy the door's three lines when an agent is at the door — **built in 1.8.6**
 
 **Reported by** the owner, 2026-12-13: *"another note when the agent is on the door make it also auto copy the 3
 liner."* No code until the question at the end is answered.
@@ -339,7 +339,7 @@ pastes *that* one is pasting into a conversation that may be logged.
 
 ---
 
-## O-7. The Policy tab looks bad and small
+## O-7. The Policy tab looks bad and small — **fixed in 1.8.6**
 
 **Reported by** the owner, 2026-12-13: *"make the permission much better ui wise … currently it looks bad. and small.
 so figure smt out."* No code until the shape at the end is chosen.
@@ -420,3 +420,25 @@ two lines per row is a better trade than dropping the clause.
    modes is more useful and more likely to go stale on screen — it has to be rebuilt whenever a mode changes, not once
    at startup.
 3. Whether a row changed in this session gets a mark. `ModeRow` already carries `changed`; `PolicyRow` does not.
+
+---
+
+## O-3, O-4, O-6 and O-7 as built (1.8.6)
+
+What shipped, and the part of each that is still true:
+
+- **O-3** — `Enter` on a Session line opens the act underneath it: path, size, places changed, a tool's command and
+  arguments, done or failed, and the refusal code if there was one. The detail comes from `Notice::Act`, held in the
+  window's memory, matched to the record's line by kind, and the pane says *"as the window remembers it, not the record."*
+  File text is counted and never kept. **Still not possible:** opening a line from before this window was started, and
+  a full-tab view — it is a pane and stays one.
+- **O-4** — not a bug. `opened.json` had one entry for the one folder that had been opened through the window; `o` opens
+  any other by picking. The list now says what it is a list of, and names `o`.
+- **O-6** — all three lines, copied when somebody starts asking and again when the tunnel address arrives. Decided
+  against the rule in `handoff.rs`, on purpose, and written down in D-166.
+- **O-7** — one page, four headings, a verdict in words, a clause per capability, two bracketed positions. On a short
+  terminal the remainder is one line saying how much is left, and the page scrolls to keep the cursor in view.
+
+**O-5 is still open**, and is now more visible than it was: an agent that does not know a request may wait two minutes
+for a person will give up and retry, and the retry queues behind the first one. The sentence for the handoff note is
+still the recommendation.

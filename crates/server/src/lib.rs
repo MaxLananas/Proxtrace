@@ -25,6 +25,7 @@ use proxtrace_core::perm::{Admission, Mode, ToolPerms};
 use pairing::{Notice, PairingRoom};
 use tools::{capability, ToolHost};
 use proxtrace_core::errors::ToolError;
+use proxtrace_core::tool::Access;
 use proxtrace_core::wire::{codes, err, ok, PROTOCOL};
 use serde_json::{json, Map, Value};
 use std::io::{Read, Write};
@@ -441,7 +442,7 @@ impl Server {
                 if !post {
                     return method_only();
                 }
-                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.read(now, path) {
+                self.with_path(parsed, now_ms, "read", |kernel, path, now| match kernel.read(now, path) {
                     Ok(bytes) => {
                         let mut result = json!({ "path": path, "size": bytes.len() });
                         match std::str::from_utf8(&bytes) {
@@ -458,7 +459,7 @@ impl Server {
                 if !post {
                     return method_only();
                 }
-                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.list(now, path) {
+                self.with_path(parsed, now_ms, "list", |kernel, path, now| match kernel.list(now, path) {
                     Ok(entries) => Ok(json_response(200, "OK", ok(id, now, json!({ "path": path, "entries": entries })))),
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
@@ -542,7 +543,7 @@ impl Server {
                 if !post {
                     return method_only();
                 }
-                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.stat(now, path) {
+                self.with_path(parsed, now_ms, "stat", |kernel, path, now| match kernel.stat(now, path) {
                     Ok(stat) => Ok(json_response(
                         200,
                         "OK",
@@ -555,7 +556,7 @@ impl Server {
                 if !post {
                     return method_only();
                 }
-                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.make_dir(now, path) {
+                self.with_path(parsed, now_ms, "mkdir", |kernel, path, now| match kernel.make_dir(now, path) {
                     Ok(()) => Ok(json_response(200, "OK", ok(id, now, json!({ "path": path, "made": true })))),
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
@@ -564,7 +565,7 @@ impl Server {
                 if !post {
                     return method_only();
                 }
-                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.delete(now, path) {
+                self.with_path(parsed, now_ms, "delete", |kernel, path, now| match kernel.delete(now, path) {
                     Ok(bytes) => Ok(json_response(
                         200,
                         "OK",
@@ -593,15 +594,28 @@ impl Server {
                 let expected = body.get("count").and_then(|v| v.as_u64()).map(|v| v.min(u32::MAX as u64) as u32);
                 let outcome = self.kernel().edit(now_ms, &path, &find, &replace, expected);
                 match outcome {
-                    Ok(edit) => json_response(
-                        200,
-                        "OK",
-                        ok(
-                            id,
-                            now_ms,
-                            json!({ "path": edit.path, "places": edit.places, "bytes": edit.bytes, "delta": edit.delta }),
-                        ),
-                    ),
+                    Ok(edit) => {
+                        self.told(
+                            "edit.done".to_string(),
+                            vec![
+                                ("Path".to_string(), edit.path.clone()),
+                                ("Places".to_string(), edit.places.to_string()),
+                                ("Found".to_string(), format!("{} characters, not kept here", find.chars().count())),
+                                ("Put there".to_string(), format!("{} characters, not kept here", replace.chars().count())),
+                                ("Bytes now".to_string(), format!("{}", edit.bytes)),
+                                ("Changed by".to_string(), format!("{} bytes", edit.delta)),
+                            ],
+                        );
+                        json_response(
+                            200,
+                            "OK",
+                            ok(
+                                id,
+                                now_ms,
+                                json!({ "path": edit.path, "places": edit.places, "bytes": edit.bytes, "delta": edit.delta }),
+                            ),
+                        )
+                    }
                     Err(error) => kernel_refusal(error, id, now_ms),
                 }
             }
@@ -697,7 +711,17 @@ impl Server {
                 };
                 let text = string_field(&body, "text").unwrap_or_default();
                 match self.kernel().write(now_ms, &path, text.as_bytes()) {
-                    Ok(()) => json_response(200, "OK", ok(id, now_ms, json!({ "path": path, "bytes": text.len() }))),
+                    Ok(()) => {
+                        self.told(
+                            "write.done".to_string(),
+                            vec![
+                                ("Path".to_string(), path.clone()),
+                                ("Size".to_string(), format!("{} bytes", text.len())),
+                                ("Text".to_string(), format!("{} characters, not kept here", text.chars().count())),
+                            ],
+                        );
+                        json_response(200, "OK", ok(id, now_ms, json!({ "path": path, "bytes": text.len() })))
+                    }
                     Err(error) => kernel_refusal(error, id, now_ms),
                 }
             }
@@ -765,13 +789,30 @@ impl Server {
             return kernel_refusal(error, id, now_ms);
         }
 
+        // The parameters, for the pane. A tool call is the act people most want to open, because it is the one where
+        // the arguments are the whole question: whether that command was the one they meant.
+        let arguments = serde_json::to_string(&Value::Object(args.clone())).unwrap_or_default();
+        let facts = vec![
+            ("Tool".to_string(), tool.clone()),
+            ("Command".to_string(), command.clone()),
+            ("Arguments".to_string(), arguments),
+            ("May use".to_string(), access_word(manifest.access).to_string()),
+            ("Version".to_string(), manifest.version.clone()),
+        ];
         match self.tools.call(&tool, &command, &args) {
             Ok(result) => {
                 self.kernel().end_tool_call(now_ms, &tool, "done");
+                let mut said = facts.clone();
+                said.push(("Outcome".to_string(), "done".to_string()));
+                self.told("tool.done".to_string(), said);
                 json_response(200, "OK", ok(id, now_ms, result))
             }
             Err(error) => {
                 self.kernel().end_tool_call(now_ms, &tool, "failed");
+                let mut said = facts;
+                said.push(("Outcome".to_string(), "failed".to_string()));
+                said.push(("Reason".to_string(), error.message.clone()));
+                self.told("tool.failed".to_string(), said);
                 tool_error_response(error, now_ms, id)
             }
         }
@@ -779,7 +820,7 @@ impl Server {
 
     /// Pull a path out of the body, then hand it to the kernel. The path is never inspected here: whether it is
     /// acceptable is the folder line's decision, and asking twice would mean two answers to one question.
-    fn with_path<F>(&mut self, parsed: &Parsed, now_ms: u64, act: F) -> Response
+    fn with_path<F>(&mut self, parsed: &Parsed, now_ms: u64, op: &'static str, act: F) -> Response
     where
         F: FnOnce(&mut Kernel, &str, u64) -> Result<Response, Response>,
     {
@@ -790,11 +831,68 @@ impl Server {
         let Some(path) = string_field(&body, "path") else {
             return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
         };
-        match act(&mut self.kernel(), &path, now_ms) {
+        let outcome = act(&mut self.kernel(), &path, now_ms);
+        if let Ok(response) = &outcome {
+            // Said after the act and before the answer goes back, so the window has the facts by the time anybody can
+            // press a key on the line they belong to.
+            let facts = path_facts(&path, &response.body);
+            self.told(format!("{}.done", op), facts);
+        }
+        match outcome {
             Ok(response) => response,
             Err(response) => response,
         }
     }
+
+    /// Tell the window what the act was, in label and value pairs.
+    ///
+    /// The record keeps a summary, and a summary is not the parameters. This is the parameters, held only in the
+    /// window's memory, which is why the pane that draws them says it is not the record.
+    fn told(&self, kind: String, facts: Vec<(String, String)>) {
+        let _ = self.notices.send(Notice::Act { kind, facts });
+    }
+}
+
+/// What a response says about the act that produced it, as pairs a pane can draw.
+///
+/// Read out of the answer the agent was given rather than rebuilt from the request: one description of an act, in one
+/// place, so the window cannot come to disagree with the wire. File text is counted and never kept — the record does
+/// not hold it, and a pane that quietly became a copy of the folder would undo the reason the record is a summary.
+fn access_word(access: Access) -> &'static str {
+    match access {
+        Access::Read => "read only",
+        Access::Write => "read and write",
+    }
+}
+
+fn path_facts(path: &str, body: &[u8]) -> Vec<(String, String)> {
+    let mut facts = vec![("Path".to_string(), path.to_string())];
+    let Ok(value) = serde_json::from_slice::<Value>(body) else { return facts };
+    let Some(result) = value.get("result") else { return facts };
+    if let Some(bytes) = result.get("bytes").or_else(|| result.get("size")).and_then(Value::as_u64) {
+        facts.push(("Size".to_string(), format!("{} bytes", bytes)));
+    }
+    if let Some(removed) = result.get("deleted").and_then(Value::as_bool) {
+        facts.push(("Removed".to_string(), if removed { "yes".to_string() } else { "no".to_string() }));
+    }
+    if let Some(made) = result.get("made").and_then(Value::as_bool) {
+        facts.push(("Made".to_string(), if made { "yes".to_string() } else { "no".to_string() }));
+    }
+    if let Some(dir) = result.get("dir").and_then(Value::as_bool) {
+        facts.push(("Kind".to_string(), if dir { "a folder".to_string() } else { "a file".to_string() }));
+    }
+    if let Some(entries) = result.get("entries").and_then(Value::as_array) {
+        facts.push(("Entries".to_string(), entries.len().to_string()));
+        let names: Vec<String> = entries.iter().take(8).filter_map(|e| e.as_str().map(str::to_string)).collect();
+        if !names.is_empty() {
+            let more = if entries.len() > names.len() { format!(" and {} more", entries.len() - names.len()) } else { String::new() };
+            facts.push(("Names".to_string(), format!("{}{}", names.join(", "), more)));
+        }
+    }
+    if let Some(text) = result.get("text").and_then(Value::as_str) {
+        facts.push(("Text".to_string(), format!("{} characters, not kept here", text.chars().count())));
+    }
+    facts
 }
 
 /// How a decision reads to somebody who is not this program.

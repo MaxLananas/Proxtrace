@@ -159,6 +159,71 @@ fn write_body(path: &str, text: &str) -> Vec<u8> {
 
 const NOW: u64 = 1_760_000_000_000;
 
+/// The window's copy of what happened: O-3, where a person presses Enter on a line in the Session tab and expects to
+/// see the parameters rather than `notes.md (18 bytes)`.
+///
+/// The record keeps the summary and this keeps the facts, and neither is the other. What matters here is that the facts
+/// are said once per act, after the act, and that they describe the act that was actually answered — a pane that
+/// describes the request rather than the answer would be able to drift away from the wire.
+#[test]
+fn every_act_tells_the_window_what_it_was() {
+    let base = temp_root("facts");
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[9u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, inbox) = std::sync::mpsc::channel();
+    let mut server = saying_yes(Server::new(
+        kernel_over(&root, read_write_policy().allowing(Cap::Delete)),
+        room,
+        SESSION,
+        notices,
+        Box::new(FakeHost::default()),
+    ));
+
+    // A write: the path, the size, and how many characters were sent — never the characters.
+    let raw = envelope(&key, "POST", "/px1/fs/write", &write_body("notes.md", "eighteen bytes!"), NOW, "f1");
+    assert_eq!(server.handle(&raw, NOW).status, 200);
+    let notice = inbox.recv_timeout(std::time::Duration::from_secs(3)).expect("the window was not told about the write");
+    match notice {
+        Notice::Act { kind, facts } => {
+            assert_eq!(kind, "write.done");
+            let said: Vec<(String, String)> = facts;
+            assert!(said.iter().any(|(label, value)| label == "Path" && value == "notes.md"), "{:?}", said);
+            assert!(said.iter().any(|(label, value)| label == "Size" && value == "15 bytes"), "{:?}", said);
+            assert!(
+                said.iter().any(|(label, value)| label == "Text" && value.contains("15 characters")),
+                "{:?}",
+                said
+            );
+            assert!(said.iter().all(|(_, value)| !value.contains("eighteen")), "the text was kept: {:?}", said);
+        }
+        other => panic!("expected the facts of a write, got {:?}", other),
+    }
+
+    // A delete: said after the act, with what the act removed.
+    let raw = envelope(&key, "POST", "/px1/fs/delete", &read_body("notes.md"), NOW, "f2");
+    assert_eq!(server.handle(&raw, NOW).status, 200);
+    match inbox.recv_timeout(std::time::Duration::from_secs(3)).expect("the window was not told about the delete") {
+        Notice::Act { kind, facts } => {
+            assert_eq!(kind, "delete.done");
+            assert!(facts.iter().any(|(label, value)| label == "Removed" && value == "yes"), "{:?}", facts);
+        }
+        other => panic!("expected the facts of a delete, got {:?}", other),
+    }
+
+    // A refusal says nothing, because nothing happened: an act that did not take place has no facts and inventing a
+    // pane for it would be inventing an act.
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("not-there.txt"), NOW, "f3");
+    assert_ne!(server.handle(&raw, NOW).status, 200);
+    // A short wait rather than `recv`, which would wait for ever to prove that nothing was sent.
+    assert!(
+        inbox.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+        "a refusal told the window about an act that did not happen"
+    );
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
 #[test]
 fn a_signed_read_returns_the_bytes() {
     let (mut server, key, base, _root) = server_for("ok", read_write_policy());

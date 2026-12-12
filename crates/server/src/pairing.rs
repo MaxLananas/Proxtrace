@@ -27,6 +27,16 @@ pub enum Notice {
     Refused { name: String, code: &'static str },
     /// Admitted. From here the agent can make calls.
     Paired { name: String, public: [u8; 32] },
+    /// An act that happened, with the facts the record deliberately does not keep.
+    ///
+    /// The record holds a summary — `notes.md (18 bytes)` — because a record that kept what was written would be a
+    /// second copy of the folder. But a person looking at the Session tab and pressing Enter on a line wants the
+    /// parameters, and the summary is not them. So the server says what it just did, here, once: `read.done`,
+    /// `write.done`, `tool.done` and the rest, with label/value pairs the window can draw.
+    ///
+    /// This is not evidence and is not written down anywhere. It exists in the window's memory for as long as the
+    /// window lives, and the pane that shows it says so.
+    Act { kind: String, facts: Vec<(String, String)> },
 }
 
 #[derive(Clone, Debug)]

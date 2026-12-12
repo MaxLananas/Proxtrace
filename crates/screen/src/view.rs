@@ -60,6 +60,12 @@ pub struct FeedLine {
     pub at: String,
     pub kind: String,
     pub detail: String,
+    /// What the act behind this line was, in label and value pairs, when the window still remembers it.
+    ///
+    /// Empty is the normal case and not an error: the record keeps a summary, the parameters are held only while the
+    /// window is alive, and an act from an hour ago — or from before this window opened — has none. The pane that
+    /// draws these says which of the two it is looking at.
+    pub facts: Vec<(String, String)>,
 }
 
 /// One path in the policy, as the Policy tab draws it: the path, and what may be done inside it.
@@ -250,6 +256,8 @@ pub struct View {
     pub hint: String,
     /// False when motion is turned off, which stops the marquee dead.
     pub motion: bool,
+    /// Whether the Session tab is showing one line in full underneath the list.
+    pub session_open: bool,
 }
 
 impl Default for View {
@@ -281,6 +289,7 @@ impl Default for View {
             selected: 0,
             hint: String::new(),
             motion: true,
+            session_open: false,
         }
     }
 }

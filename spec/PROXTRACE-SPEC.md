@@ -957,6 +957,68 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2r A line in the session can be opened (added in 1.8.6)
+
+The Session tab is one line per act — `14:22:07 fs.write notes.md 18 bytes` — and that summary was all there was to see.
+`Enter` on a line now opens it underneath the list: the path, the size, how many places an edit changed, a tool's
+command and arguments, whether it was done or failed. `Enter` again, or `Escape`, closes it.
+
+**Where the detail comes from, and what it is not.** The record keeps a summary, deliberately: a record that kept what
+was written would be a second copy of the folder, and a secret pasted into a file would then exist twice. So the
+parameters cannot be read back out of the file. They are said once, by the server, at the moment the act happens —
+`Notice::Act { kind, facts }` — and held in the window's memory, matched to the line in the record by kind. The pane's
+heading says *"as the window remembers it, not the record"*, because a person reading a remembered argument must not
+mistake it for evidence.
+
+Three consequences, all intended:
+
+- **An act from before the window opened cannot be opened.** The pane says so in a sentence rather than drawing an
+  empty box, which would read as a fault.
+- **The facts describe the answer, not the request.** They are taken from the response the agent was given, so the
+  window cannot come to disagree with the wire.
+- **A refused act has no facts**, because nothing happened, and inventing a pane for it would be inventing an act.
+  The refusal is on the record and in the feed, where it always was.
+
+### 8.2s The policy tab is one page (added in 1.8.6)
+
+The tab drew one section at a time. The first section is five rows, so the tab opened to answer *"what may this agent
+do"* showed five lines in a body with room for twenty-eight and put the other three quarters of the answer — the paths,
+the patterns kept out, the ten tools and their modes — behind a `]` nobody had been told about.
+
+All four sections are drawn now, one under the other, with a heading each and a blank line between. The rail is still
+the index and `[` / `]` still jump. Three things came with it:
+
+- **A verdict, first, in words** — *"This agent may read and write here, and nothing else." / "4 of 12 tools run without
+  asking, 8 wait for you, 0 are refused."* Built from the rows themselves, so it cannot drift away from the switches
+  underneath it.
+- **A clause beside every capability**, because `Lend` and `Env` mean nothing to somebody opening this tab for the
+  first time: *"reads one folder you lent it, and never writes"*.
+- **The decision drawn as two positions with the live one bracketed** — `[allow] deny` — rather than a word with a
+  colour. Two, not three: a capability row is allow or deny and nothing between. The `A`, `S` and `D` keys belong to
+  the tool modes, where all three exist.
+
+On a window too short for the page, whatever does not fit is summarised in one line — *"▾ 5 more lines. ] jumps to the
+next group, [ to the one before."* — rather than silently dropped, and the page scrolls to keep the cursor in view.
+
+### 8.2t Everything a person has to hand over, in one paste (added in 1.8.6)
+
+While an agent is at the door, the Session tab draws three lines — address, code, session id — and they are now copied
+to the clipboard the moment somebody starts asking, and again if the tunnel address arrives while they are still there
+(a clipboard naming a loopback address looks right on screen and is unreachable from anywhere else).
+
+This departs from the rule in `handoff.rs`, where the long note deliberately carries no code because a note with a code
+in it can be forwarded. **The departure was decided, not overlooked:** the person at the machine has already decided
+which agent they are letting in, and the three lines save them retyping a tunnel address and reading twelve characters
+aloud. The long note keeps its own rule.
+
+### 8.2u The folder list says what it is a list of (added in 1.8.6)
+
+The launcher lists the folders this machine has **opened**, which is not the folders that exist. A folder made by hand,
+or by `proxtrace init` in a terminal, is not on that list until it is opened once — and a person with two such folders
+who sees one concludes the app cannot see them. `o` already opened any folder by picking; nothing on the screen said so.
+The line under the list now says both: *"These are the folders this machine has opened. n makes one, o opens any other
+by path."*
+
 ### 8.2p Four things the window could not do (added in 1.8.5)
 
 Found by watching the owner use 1.8.4 for ten minutes. None of them is a design flaw; all of them are the screen

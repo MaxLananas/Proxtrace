@@ -34,12 +34,18 @@ fn have_script() -> bool {
 /// Run the screen with a pseudo terminal attached, pressing the given keys with a pause between them so a frame is
 /// drawn in between. The pause is what makes this a test of the screen rather than a test of the key parser.
 fn watch(name: &str, keys: &[&str], extra: &[&str]) -> (String, bool) {
+    watch_at(name, 30, keys, extra)
+}
+
+/// The same window, taller. The Policy tab draws its four sections one under the other, so on a 30 line terminal the
+/// last of them is below the fold — which is answered by a line saying so, not by pretending the page is shorter.
+fn watch_at(name: &str, lines: u16, keys: &[&str], extra: &[&str]) -> (String, bool) {
     let base = home(name);
     let mut command = String::new();
     command.push_str("PROXTRACE_APP_DIR=");
     command.push_str(&base.to_string_lossy());
     // The environment is set inside the shell because `script` runs a command line, not a program.
-    command.push_str(" COLUMNS=100 LINES=30 ");
+    command.push_str(&format!(" COLUMNS=100 LINES={} ", lines));
     command.push_str(proxtrace());
     command.push_str(" --workspace ");
     command.push_str(&base.join("ws").to_string_lossy());
@@ -284,15 +290,13 @@ fn the_permission_list_can_be_read_and_changed_from_the_command_line() {
 
 #[test]
 fn the_policy_tab_lists_what_each_tool_does_unasked() {
-    // Three sections down from the top of the tab, which is where the tools are: the rail is how a person gets there
-    // without walking every path and pattern in between.
-    let (text, ok) = watch("modes", &["2", "]", "]", "]", "q"], &[]);
+    // One `]` from the top of the tab lands on the first tool, because the two sections in between have nothing in
+    // them and the jump steps over what it would only have to step through. The page is drawn whole now, so the
+    // question this test asks is whether the tools are on it — not whether they are the only thing on it.
+    let (text, ok) = watch_at("modes", 44, &["2", "]", "q"], &[]);
     assert!(ok, "the window did not close cleanly:\n{}", text);
-    assert!(
-        text.contains("Unasked") && text.contains("what each tool does without asking"),
-        "the section was not opened:\n{}",
-        text
-    );
+    assert!(text.contains("Unasked"), "the rail did not say where the cursor was:\n{}", text);
+    assert!(text.contains("UNASKED"), "the group has no heading on the page:\n{}", text);
     for wanted in ["fs.write", "fs.read", "run", "ask"] {
         assert!(text.contains(wanted), "the policy tab does not show {:?}:\n{}", wanted, text);
     }

@@ -120,6 +120,10 @@ pub struct Live {
     pub selected: usize,
     /// The tool whose detail is open on the Tools tab, by name.
     pub expanded: Option<String>,
+    /// Whether the Session tab is showing the line under the cursor in full. The same idea as `expanded`, for an act
+    /// rather than a program, and separate because the two tabs can be open at once and closing one is not closing
+    /// the other.
+    pub session_open: bool,
     /// Where the last problem report went, if one has been written this session.
     pub reported: Option<PathBuf>,
     /// The contents of the tools folder, as last read. Refreshed by `r` and once when the session starts.
@@ -133,6 +137,12 @@ pub struct Live {
     pub lent_note: String,
     /// The note last handed over: on the clipboard, in the record, and available again on `c`.
     pub handoff_note: String,
+    /// What the server said each act was, waiting for the line in the record it belongs to.
+    ///
+    /// The two arrive by different roads — the record is a file read from a byte offset, the facts come down a channel
+    /// — so they are matched by kind, oldest first, and a fact that never finds its line is dropped rather than
+    /// attached to whatever happens to be next. Nothing here is written down: the record is the record.
+    pub said: std::collections::VecDeque<(String, Vec<(String, String)>)>,
     /// A line being typed on the Policy tab: which list it will go into, and what has been typed so far. `None` when
     /// nothing is being typed, which is most of the time.
     pub typing: Option<Typing>,
@@ -217,10 +227,12 @@ impl Live {
             reported: None,
             tool_rows: Vec::new(),
             expanded: None,
+            session_open: false,
             helper: Helper::None,
             ignoring: Vec::new(),
             lent_note: String::new(),
             handoff_note: String::new(),
+            said: std::collections::VecDeque::new(),
             typing: None,
             lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
             kernel,
@@ -347,7 +359,8 @@ impl Live {
             match notice {
                 Notice::Asking { name, code } => {
                     self.code = Some(code.clone());
-                    self.hint.set(format!("{} is asking. read the code out to it.", name));
+                    self.copy_door();
+                    self.hint.set(format!("{} is asking. the three lines are on the clipboard.", name));
                     self.output.push(format!("pairing: {} is asking. the code is {}", name, code));
                     self.output
                         .push("pairing: read that code to the agent you are talking to. nobody is admitted yet.".to_string());
@@ -367,6 +380,14 @@ impl Live {
                 Notice::Refused { name, code } => {
                     self.hint.set(format!("{} was refused ({})", name, code));
                     self.output.push(format!("pairing: {} was refused ({})", name, code));
+                }
+                Notice::Act { kind, facts } => {
+                    // Held, not written. The line in the record this belongs to may not have been read yet: the
+                    // record is a file the window follows, and the facts come down a channel.
+                    self.said.push_back((kind, facts));
+                    while self.said.len() > 32 {
+                        self.said.pop_front();
+                    }
                 }
                 Notice::Paired { name, public } => {
                     self.agent_name = Some(name.clone());
@@ -398,6 +419,10 @@ impl Live {
                     // survives: the pairing is the agent's key, not the address.
                     self.handoff_printed = true;
                     self.hand_over();
+                    // Somebody may already be at the door while the tunnel is still coming up. The three lines name the
+                    // address, so they are copied again: the ones on the clipboard name an address this machine can
+                    // reach and nobody else can.
+                    self.copy_door();
                 }
                 TunnelEvent::Exited { code } => {
                     self.tunnel = "down".to_string();
@@ -491,7 +516,11 @@ impl Live {
 
     fn pump_record(&mut self) {
         for RecordLine { at_ms, kind, detail } in self.tail.read() {
-            self.feed.push(FeedLine { at: self.tail.elapsed(at_ms), kind, detail });
+            let facts = match self.said.iter().position(|(wanted, _)| *wanted == kind) {
+                Some(at) => self.said.remove(at).map(|(_, facts)| facts).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            self.feed.push(FeedLine { at: self.tail.elapsed(at_ms), kind, detail, facts });
         }
         if self.feed.len() > FEED_LIMIT {
             let extra = self.feed.len() - FEED_LIMIT;
@@ -1159,6 +1188,57 @@ impl Live {
         self.hint.set(format!("{}: {}", sections[target].name.to_lowercase(), sections[target].hint));
     }
 
+    /// The three lines the door is showing — address, code, session — as text.
+    ///
+    /// Decided 2026-12-13 (O-6): all three, automatically, so a person pastes once instead of retyping a tunnel address
+    /// and reading a code aloud. That is a deliberate departure from the rule in `handoff.rs`, where the long note
+    /// still has no code in it, because that note is pasted into a conversation that may be logged. Here the person
+    /// has already decided the agent is the one they are letting in; the code is the last thing between them.
+    pub fn door_lines(&self) -> Option<String> {
+        let code = self.code.clone()?;
+        let view = self.view();
+        let address = view.address.clone().unwrap_or_else(|| view.tunnel.clone());
+        Some(format!(
+            "hand this to the agent, all of it:\n  Address {}\n  Code    {}\n  Session {}\n",
+            address, code, view.session
+        ))
+    }
+
+    /// Put the door's three lines on the clipboard. Called when somebody starts asking, and again if the tunnel
+    /// address arrives while they are still asking — a clipboard holding a loopback address looks right on screen and
+    /// is unreachable from anywhere else, which is the one way this could be worse than nothing.
+    pub fn copy_door(&mut self) {
+        let Some(text) = self.door_lines() else { return };
+        if proxtrace_platform::clipboard::set_text(&text) {
+            self.output
+                .push("pairing: the address, the code and the session are on the clipboard, as three lines.".to_string());
+        } else {
+            self.output
+                .push("pairing: nothing could be copied on this machine, so read the three lines off the screen.".to_string());
+        }
+    }
+
+    /// Open the line under the cursor on the Session tab, or close it again.
+    ///
+    /// What it opens is what the window still remembers, which is not the record and says so. An act from before this
+    /// window opened has nothing to show, and that is answered with a sentence rather than an empty pane, because a
+    /// pane with nothing in it reads as a fault.
+    pub fn open_line(&mut self) {
+        if self.feed.is_empty() {
+            self.hint.set("nothing has happened in this session yet, so there is nothing to open.");
+            return;
+        }
+        self.session_open = !self.session_open;
+        let remembered = self.feed.get(self.selected).map(|line| line.facts.len()).unwrap_or(0);
+        if !self.session_open {
+            self.hint.set("closed. Enter opens it again.");
+        } else if remembered == 0 {
+            self.hint.set("open. this act is not remembered: the parameters are held only while the window is open.");
+        } else {
+            self.hint.set(format!("open: {} things to say about it. Enter closes it.", remembered));
+        }
+    }
+
     /// Open the detail under a tool, or close it if it is the one already open.
     pub fn toggle_expanded_tool(&mut self) {
         let Some(row) = self.tool_rows.get(self.selected) else { return };
@@ -1451,6 +1531,7 @@ impl Screen for Live {
                 None => self.hint.text().to_string(),
             },
             motion: self.settings.motion,
+            session_open: self.session_open,
         }
     }
 
@@ -1551,6 +1632,8 @@ impl Screen for Live {
             Key::Character('i') if self.tab == Tab::Policy => self.keep_out_by_picking(),
             // The row under the cursor, flipped, whatever it is: until 1.8.5 only `read` and `write` had keys, so
             // `delete`, `lend` and `env` were drawn on that tab and could not be turned on from the window at all.
+            Key::Enter | Key::Character(' ') if self.tab == Tab::Session => self.open_line(),
+            Key::Escape if self.tab == Tab::Session && self.session_open => self.open_line(),
             Key::Enter | Key::Character(' ') if self.tab == Tab::Policy => self.flip_row(),
             Key::Character('A') if self.tab == Tab::Policy => self.mode_on_row(Mode::Auto),
             Key::Character('S') if self.tab == Tab::Policy => self.mode_on_row(Mode::Ask),
@@ -1716,6 +1799,78 @@ mod tests {
             Arc::new(Mutex::new(proxtrace_core::perm::Admission::default())),
         );
         (live, desk)
+    }
+
+    /// O-6, as decided: all three lines, automatically, the moment somebody is at the door — and again if the tunnel
+    /// address turns up while they are still there, because the three lines name the address.
+    #[test]
+    fn the_door_hands_over_the_address_the_code_and_the_session_in_one_go() {
+        let (mut live, _desk) = a_window("door");
+        assert_eq!(live.door_lines(), None, "there are three lines to copy with nobody at the door");
+
+        live.address = Some("https://some-tunnel.trycloudflare.com".to_string());
+        live.code = Some("187Y0E8SCZMK".to_string());
+        let text = live.door_lines().expect("three lines");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "not the heading and three lines: {:?}", lines);
+        assert!(lines[0].contains("hand this to the agent"), "{:?}", lines);
+        assert!(lines[1].contains("https://some-tunnel.trycloudflare.com"), "{:?}", lines);
+        assert!(lines[2].contains("187Y0E8SCZMK"), "the code was left out: {:?}", lines);
+        assert!(lines[3].contains("ses_test"), "the session id was left out: {:?}", lines);
+    }
+
+    /// A line opens on Enter and closes on Enter, and what it says about itself is true either way.
+    #[test]
+    fn a_session_line_opens_and_closes_on_the_same_key() {
+        let (mut live, _desk) = a_window("openline");
+        live.feed.push(FeedLine {
+            at: "0:01".to_string(),
+            kind: "write.done".to_string(),
+            detail: "notes.md".to_string(),
+            facts: vec![("Path".to_string(), "notes.md".to_string()), ("Size".to_string(), "18 bytes".to_string())],
+        });
+        live.selected = 0;
+
+        assert!(!live.session_open, "the pane started open");
+        live.key(Key::Enter);
+        assert!(live.session_open, "enter did not open the line");
+        assert!(live.view().session_open);
+        assert!(live.hint.text().contains("open: 2 things"), "{}", live.hint.text());
+
+        live.key(Key::Enter);
+        assert!(!live.session_open, "the same key did not close it");
+
+        // Escape closes it too, for somebody who reached for the way out.
+        live.key(Key::Enter);
+        assert!(live.session_open);
+        live.key(Key::Escape);
+        assert!(!live.session_open, "escape did not close it");
+    }
+
+    /// The facts arrive down a channel and the line arrives by reading a file, so they are matched by kind. A fact that
+    /// finds no line is dropped rather than handed to whatever happened to be next.
+    #[test]
+    fn the_facts_find_their_own_line_and_no_other() {
+        let (mut live, _desk) = a_window("facts");
+        let log = live.app_dir.parent().unwrap().join("audit.log");
+        let record = |seq: u64, kind: &str, detail: &str| {
+            format!(
+                "{{\"seq\":{},\"at_ms\":{},\"kind\":\"{}\",\"detail\":\"{}\",\"prev\":\"\",\"rec\":\"\"}}\n",
+                seq, seq * 1000, kind, detail
+            )
+        };
+        std::fs::write(&log, format!("{}{}", record(0, "read.done", "a.txt"), record(1, "write.done", "b.md"))).unwrap();
+
+        live.said.push_back(("write.done".to_string(), vec![("Path".to_string(), "b.md".to_string())]));
+        live.said.push_back(("nothing.done".to_string(), vec![("Path".to_string(), "c.txt".to_string())]));
+        live.pump_record();
+
+        assert_eq!(live.feed.len(), 2);
+        assert!(live.feed[0].facts.is_empty(), "a read was handed a write's facts: {:?}", live.feed[0].facts);
+        assert_eq!(live.feed[1].facts.len(), 1, "the write did not get its facts: {:?}", live.feed[1].facts);
+        assert_eq!(live.feed[1].facts[0].1, "b.md");
+        // The one that matched nothing is still waiting, and will be dropped rather than guessed at.
+        assert_eq!(live.said.len(), 1);
     }
 
     #[test]

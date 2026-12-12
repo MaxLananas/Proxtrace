@@ -525,14 +525,18 @@ impl Launcher {
             }
         }
 
-        if entries.len() == 2 {
-            let row = body_top + 1;
-            if row < rows.saturating_sub(2) {
-                frame.set(
-                    row,
-                    &format!("{}No folder has been opened on this machine yet.{}", DIM, RESET),
-                );
-            }
+        // This list is what this machine has *opened*, which is not the same as the folders that exist. A folder made
+        // by hand, or by `proxtrace init` in a terminal, is not on it until it is opened once, and a person with two
+        // such folders who sees one concludes the app cannot see them. So the line under the list says both what the
+        // list is and the key that reaches anywhere else.
+        let hint_row = body_top + entries.len().min(visible_rows);
+        if hint_row < rows.saturating_sub(2) {
+            let line = if self.history.opened.is_empty() {
+                "No folder has been opened on this machine yet. n makes one, o opens any folder by path."
+            } else {
+                "These are the folders this machine has opened. n makes one, o opens any other by path."
+            };
+            frame.set(hint_row, &format!("{}{}{}", DIM, fit_text(line, columns.saturating_sub(1)), RESET));
         }
     }
 
@@ -829,6 +833,28 @@ mod tests {
         let frame = launcher.frame(Size::new(90, 20), 0);
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
         assert!(all.contains("No folder has been opened"), "{}", all);
+    }
+
+    /// O-4, as reported: two folders in Documents and the window showed one. Nothing was broken — the list is the
+    /// folders this machine has *opened*, and the other two had never been opened through the window — so the fix is
+    /// the line under the list saying what the list is and which key reaches anywhere else.
+    #[test]
+    fn the_list_says_what_it_is_a_list_of_and_how_to_reach_another_folder() {
+        let app = a_dir("says");
+        let launcher = launcher_with(&app);
+        let frame = launcher.frame(Size::new(100, 20), 0);
+        let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("o opens any folder by path"), "the key was not named:\n{}", all);
+
+        // With something on the list, the same line says what those things are rather than claiming none exists.
+        let folder = app.join("opened");
+        std::fs::create_dir_all(&folder).unwrap();
+        remember(&app, &folder, 5).unwrap();
+        let launcher = launcher_with(&app);
+        let frame = launcher.frame(Size::new(100, 20), 0);
+        let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("These are the folders this machine has opened"), "{}", all);
+        assert!(all.contains("o opens any other by path"), "{}", all);
     }
 
     #[test]

@@ -101,7 +101,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.8.5. All six phases are built, 492 tests pass with no warnings and one more is opt-in, and the app runs.
+1.8.6. All six phases are built, 499 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -185,6 +185,20 @@ replace appears exactly as often as it was told, because an agent that meant one
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
 to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
 programs start with every session, with no flags, which is what makes the double-clicked program have tools.
+
+**Press Enter on a line and see what happened.** The Session tab is one line per act; `Enter` opens it underneath the
+list — the path and size of a write, the number of places an edit changed, a tool's command and arguments, whether a
+request was answered or refused. The parameters are held in the window's memory and are not the record: the heading of
+that pane says so, because an argument somebody remembers and a record that can be verified are different things.
+
+**The policy tab is one page.** All four groups at once — what may be done at all, the paths with their own rule, the
+patterns kept out, what each tool does without asking — with a verdict in plain words at the top: *"This agent may read
+and write here, and nothing else. 4 of 12 tools run without asking, 8 wait for you, 0 are refused."* The sentence is
+built from the rows, so it cannot drift away from them.
+
+**While an agent is at the door, its three lines are on the clipboard** — address, code and session id — so letting
+somebody in is one paste rather than retyping a tunnel address. And the folder list says what it is a list of, because
+it is the folders this machine has *opened*, not the folders that exist: `o` opens any other by path.
 
 **The app tells you when there is a new version.** Once at startup, in the background, it asks the repository what the
 newest release is. If it is newer, one line appears and the *Update* row on the Settings tab says so; `u` offers to
