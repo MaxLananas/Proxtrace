@@ -862,9 +862,11 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         // The request was well formed and asked for nothing. That is the agent's to fix.
         KernelError::EmptyNeedle => 400,
         KernelError::Platform(_) => 500,
+        KernelError::Missing => 404,
     };
     let reason = match status {
         403 => "Forbidden",
+        404 => "Not Found",
         409 => "Conflict",
         429 => "Too Many Requests",
         503 => "Service Unavailable",

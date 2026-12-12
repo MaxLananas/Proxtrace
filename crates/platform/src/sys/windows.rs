@@ -19,6 +19,16 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// The two system errors that mean "there is nothing at that path", told apart from the ones that mean the machine
+/// refused. On Windows they arrive as numbers (`ERROR_FILE_NOT_FOUND` and `ERROR_PATH_NOT_FOUND`), which is exactly the
+/// sort of detail that leaks out of a program as "system error 2" unless something catches it here.
+fn nothing_there(code: u32) -> GuardedError {
+    match code {
+        2 | 3 => GuardedError::Missing,
+        other => GuardedError::Os(other),
+    }
+}
+
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
@@ -120,7 +130,7 @@ pub fn read_guarded(absolute: &str, contained: &dyn Fn(&str) -> bool) -> Result<
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(GuardedError::Os(unsafe { GetLastError() }));
+        return Err(nothing_there(unsafe { GetLastError() }));
     }
 
     let resolved = match final_path_of(handle) {
@@ -209,7 +219,7 @@ pub fn write_guarded(absolute: &str, bytes: &[u8], contained: &dyn Fn(&str) -> b
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(GuardedError::Os(unsafe { GetLastError() }));
+        return Err(nothing_there(unsafe { GetLastError() }));
     }
 
     // 3. Where did that new file actually land, and is it ours to write?

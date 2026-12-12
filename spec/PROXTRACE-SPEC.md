@@ -963,6 +963,35 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2m Nothing is there is an answer (added in 1.8.3)
+
+Found by an agent, over the tunnel, doing the most ordinary thing in the world: it wrote a file, read it back, undid
+the write, and read the file again. The last call came back
+
+```json
+{"ok": false, "error": {"code": "px1.kernel.platform", "detail": "system error 2"}}
+```
+
+with a `500`. Everything about that is wrong for an agent. `500` says the machine broke and the call is worth retrying;
+`system error 2` is `ERROR_FILE_NOT_FOUND`, a Windows number leaking through a boundary that exists so numbers like it
+do not leak. The fact was simple — the file had been undone, so there was nothing there — and the agent had no way to
+learn it.
+
+`KernelError::Missing` is now its own answer: `404 px1.fs.not_found`, with no `detail`, because the code is the whole
+sentence. Three changes make it structural rather than a `match` in one place:
+
+- `GuardedError::Missing` is a variant of the platform boundary, and on Windows `ERROR_FILE_NOT_FOUND` and
+  `ERROR_PATH_NOT_FOUND` become it at the point the number appears.
+- Every platform failure in the kernel goes through one door, `KernelError::platform_or_missing`. It compares against
+  the string `std::io::ErrorKind::NotFound` writes itself as, which is `entity not found`, and a test pins that
+  string: a Rust release that rewords it must fail a test rather than quietly turn every missing file back into a 500.
+- `404` was already the status of an unknown route; it now says "Not Found" rather than falling through to "Internal
+  Server Error".
+
+| code | status | when |
+| --- | --- | --- |
+| `px1.fs.not_found` | 404 | there is nothing at that path |
+
 ### 8.2l Seven things the screen could not do (added in 1.8.2)
 
 All seven came from use rather than from review, and five of them are about the same failure: a control that exists

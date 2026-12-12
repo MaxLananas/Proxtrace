@@ -62,7 +62,7 @@ impl Platform for FakeFs {
     }
     fn read(&self, absolute: &str) -> Result<Vec<u8>, String> {
         self.log.push("platform:read");
-        self.files.lock().unwrap().get(absolute).cloned().ok_or_else(|| "not found".to_string())
+        self.files.lock().unwrap().get(absolute).cloned().ok_or_else(|| std::io::ErrorKind::NotFound.to_string())
     }
     fn write(&self, absolute: &str, bytes: &[u8]) -> Result<(), String> {
         self.log.push("platform:write");
@@ -265,6 +265,36 @@ fn the_budget_stops_the_agent() {
     assert!(kernel.read(1, "notes.txt").is_ok());
     assert!(kernel.read(2, "notes.txt").is_ok());
     assert_eq!(kernel.read(3, "notes.txt").unwrap_err(), KernelError::BudgetExhausted);
+}
+
+#[test]
+fn a_file_that_is_not_there_is_an_answer_rather_than_a_machine_error() {
+    // Found by an agent reading back a file it had just undone, against the real program over the tunnel: the answer
+    // was `500 px1.kernel.platform` with "system error 2", which reads as "the machine broke, try again" about the one
+    // situation where trying again cannot help. Nothing is there is a fact about the folder.
+    let (_log, mut kernel, _fs) = world();
+    kernel.set_state(State::Admitted);
+    let error = kernel.read(1_000_004, "gone.txt").unwrap_err();
+    assert_eq!(error, KernelError::Missing);
+    assert_eq!(error.code(), "px1.fs.not_found");
+
+    // The other half of the door: a real failure is still a failure, and says so.
+    assert_eq!(
+        KernelError::platform_or_missing("the disk is on fire".to_string()),
+        KernelError::Platform("the disk is on fire".to_string())
+    );
+}
+
+#[test]
+fn the_word_that_means_not_found_is_rusts_word_and_is_pinned_here() {
+    // `platform_or_missing` compares against the string `ErrorKind::NotFound` writes itself as. If a Rust release ever
+    // rewords it, this test fails and every missing file goes back to being a 500 — which is exactly the sort of thing
+    // a test is for, rather than a comment.
+    assert_eq!(std::io::ErrorKind::NotFound.to_string(), "entity not found");
+    assert!(matches!(
+        KernelError::platform_or_missing(std::io::ErrorKind::NotFound.to_string()),
+        KernelError::Missing
+    ));
 }
 
 #[test]

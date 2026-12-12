@@ -25,6 +25,10 @@ pub enum GuardedError {
     Io(String),
     /// A system error number, where the platform has one.
     Os(u32),
+    /// There is nothing at that path. Its own variant because "nothing is there" is an answer an agent can act on,
+    /// and a 500 that says the machine broke is not: it reads as "try again", which is the one thing that will not
+    /// help.
+    Missing,
 }
 
 /// The platform boundary. This is where Win32 lands, and the only place it does.
@@ -231,6 +235,9 @@ pub enum KernelError {
     /// A search for nothing. Refused rather than answered with every line in the folder, which is what matching the
     /// empty string would do.
     EmptyNeedle,
+    /// There is nothing at that path. Found by an agent reading a file it had just undone, which got `500
+    /// px1.kernel.platform` and "system error 2" — a machine error for a fact about the folder.
+    Missing,
     /// An environment variable that is not on the list this build will read, or whose name says it is a secret, or
     /// which this machine does not have set.
     Env(crate::env::Refusal),
@@ -248,6 +255,17 @@ pub enum KernelError {
 }
 
 impl KernelError {
+    /// A failure from the platform, sorted into the two things it can mean: the path is not there, or the machine
+    /// gave up. The platforms speak strings (and Windows speaks system error numbers, which are sorted before they get
+    /// here), and `std::io::ErrorKind::NotFound` writes itself as `entity not found` — the exact string, pinned by a
+    /// test below, because a Rust release that rewords it must break a test rather than quietly start answering 500.
+    pub fn platform_or_missing(reason: String) -> KernelError {
+        match reason.as_str() {
+            "entity not found" => KernelError::Missing,
+            _ => KernelError::Platform(reason),
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             KernelError::NotAdmitted => "px1.session.not_admitted",
@@ -263,6 +281,7 @@ impl KernelError {
             KernelError::NothingToUndo => "px1.undo.nothing",
             KernelError::LentReadOnly => "px1.jail.lent_read_only",
             KernelError::EmptyNeedle => "px1.search.empty",
+            KernelError::Missing => "px1.fs.not_found",
             KernelError::Env(refusal) => refusal.code(),
             KernelError::WouldOverwrite => "px1.fs.exists",
             KernelError::Ambiguous(_) => "px1.fs.no_single_match",
@@ -403,12 +422,16 @@ impl Kernel {
             }
             Err(GuardedError::Io(e)) => {
                 let _ = self.chain.finish(at_ms, "read.failed", &e);
-                Err(KernelError::Platform(e))
+                Err(KernelError::platform_or_missing(e))
+            }
+            Err(GuardedError::Missing) => {
+                let _ = self.chain.finish(at_ms, "read.failed", "there is nothing at that path");
+                Err(KernelError::Missing)
             }
             Err(GuardedError::Os(code)) => {
                 let detail = format!("system error {}", code);
                 let _ = self.chain.finish(at_ms, "read.failed", &detail);
-                Err(KernelError::Platform(detail))
+                Err(KernelError::platform_or_missing(detail))
             }
         }
     }
@@ -437,11 +460,11 @@ impl Kernel {
                     Ok(true) => {
                         let reason = "there is a file there that cannot be read";
                         let _ = self.chain.finish(at_ms, "write.refused", reason);
-                        return Err(KernelError::Platform(reason.to_string()));
+                        return Err(KernelError::platform_or_missing(reason.to_string()));
                     }
                     Err(reason) => {
                         let _ = self.chain.finish(at_ms, "write.refused", &reason);
-                        return Err(KernelError::Platform(reason));
+                        return Err(KernelError::platform_or_missing(reason));
                     }
                 }
             }
@@ -466,12 +489,16 @@ impl Kernel {
             }
             Err(GuardedError::Io(e)) => {
                 let _ = self.chain.finish(at_ms, "write.failed", &e);
-                Err(KernelError::Platform(e))
+                Err(KernelError::platform_or_missing(e))
+            }
+            Err(GuardedError::Missing) => {
+                let _ = self.chain.finish(at_ms, "write.failed", "there is nothing at that path");
+                Err(KernelError::Missing)
             }
             Err(GuardedError::Os(code)) => {
                 let detail = format!("system error {}", code);
                 let _ = self.chain.finish(at_ms, "write.failed", &detail);
-                Err(KernelError::Platform(detail))
+                Err(KernelError::platform_or_missing(detail))
             }
         }
     }
@@ -481,12 +508,12 @@ impl Kernel {
         self.spend()?;
         let joined = self.admit_logged(at_ms, "list", requested, Cap::Read)?;
         self.chain.begin(at_ms, "list.intent", requested).map_err(KernelError::Audit)?;
-        let final_path = self.platform.canonical(&joined).map_err(KernelError::Platform)?;
+        let final_path = self.platform.canonical(&joined).map_err(KernelError::platform_or_missing)?;
         if !self.jail.contains_final(&final_path) {
             let _ = self.chain.finish(at_ms, "list.refused", "resolved outside the workspace");
             return Err(KernelError::OutsideRoot);
         }
-        let entries = self.platform.list(&joined).map_err(KernelError::Platform)?;
+        let entries = self.platform.list(&joined).map_err(KernelError::platform_or_missing)?;
         let _ = self.chain.finish(at_ms, "list.done", &format!("{} entries", entries.len()));
         Ok(entries)
     }
@@ -652,7 +679,7 @@ impl Kernel {
             Err(_) => {
                 let reason = "there is nothing readable at that name, so nothing was moved";
                 let _ = self.chain.finish(at_ms, "move.refused", reason);
-                return Err(KernelError::Platform(reason.to_string()));
+                return Err(KernelError::platform_or_missing(reason.to_string()));
             }
         };
         if self.platform.metadata(&to_joined).is_ok() {
@@ -678,17 +705,21 @@ impl Kernel {
             }
             Err(GuardedError::Io(e)) => {
                 let _ = self.chain.finish(at_ms, "move.failed", &e);
-                return Err(KernelError::Platform(e));
+                return Err(KernelError::platform_or_missing(e));
+            }
+            Err(GuardedError::Missing) => {
+                let _ = self.chain.finish(at_ms, "move.failed", "there is nothing at that path");
+                return Err(KernelError::Missing);
             }
             Err(GuardedError::Os(code)) => {
                 let detail = format!("system error {}", code);
                 let _ = self.chain.finish(at_ms, "move.failed", &detail);
-                return Err(KernelError::Platform(detail));
+                return Err(KernelError::platform_or_missing(detail));
             }
         }
         if let Err(reason) = self.platform.remove(&from_joined) {
             let _ = self.chain.finish(at_ms, "move.failed", &reason);
-            return Err(KernelError::Platform(reason));
+            return Err(KernelError::platform_or_missing(reason));
         }
         let _ = self.chain.finish(at_ms, "move.done", &format!("{} to {}", from, to));
         Ok(())
@@ -705,7 +736,7 @@ impl Kernel {
             Ok(info) => info,
             Err(reason) => {
                 let _ = self.chain.finish(at_ms, "stat.failed", &reason);
-                return Err(KernelError::Platform(reason));
+                return Err(KernelError::platform_or_missing(reason));
             }
         };
         let _ = self.chain.finish(at_ms, "stat.done", &format!("{} bytes, folder: {}", info.size, info.is_dir));
@@ -726,7 +757,7 @@ impl Kernel {
             }
             Err(reason) => {
                 let _ = self.chain.finish(at_ms, "mkdir.failed", &reason);
-                Err(KernelError::Platform(reason))
+                Err(KernelError::platform_or_missing(reason))
             }
         }
     }
@@ -753,7 +784,7 @@ impl Kernel {
             Ok(text) => text,
             Err(_) => {
                 let _ = self.chain.finish(at_ms, "edit.refused", "the file is not text");
-                return Err(KernelError::Platform(
+                return Err(KernelError::platform_or_missing(
                     "this file is not text, so it cannot be edited by matching text".to_string(),
                 ));
             }
@@ -800,7 +831,7 @@ impl Kernel {
             Err(_) => {
                 let reason = "there is nothing readable there, so nothing was deleted";
                 let _ = self.chain.finish(at_ms, "delete.refused", reason);
-                return Err(KernelError::Platform(reason.to_string()));
+                return Err(KernelError::platform_or_missing(reason.to_string()));
             }
         };
         let entry = match self.journal.capture(at_ms, requested, Some(&previous)) {
@@ -813,7 +844,7 @@ impl Kernel {
         let _ = self.chain.begin(at_ms, "delete.journalled", &entry.summary());
         if let Err(reason) = self.platform.remove(&joined) {
             let _ = self.chain.finish(at_ms, "delete.failed", &reason);
-            return Err(KernelError::Platform(reason));
+            return Err(KernelError::platform_or_missing(reason));
         }
         let _ = self.chain.finish(at_ms, "delete.done", requested);
         Ok(previous.len() as u64)
@@ -899,7 +930,7 @@ impl Kernel {
         let outcome: Result<Undone, KernelError> = match plan {
             proxtrace_journal::Restore::Remove => match self.platform.remove(&joined) {
                 Ok(()) => Ok(Undone { path: entry.path.clone(), removed: true, bytes: 0 }),
-                Err(reason) => Err(KernelError::Platform(reason)),
+                Err(reason) => Err(KernelError::platform_or_missing(reason)),
             },
             proxtrace_journal::Restore::Move { from, size, hash } => {
                 // The file is read from where the move left it, checked against what was recorded, and then put back
@@ -914,7 +945,7 @@ impl Kernel {
                     Err(_) => {
                         let reason = "the file that was moved is not there any more, so it cannot be put back";
                         let _ = self.chain.finish(at_ms, "undo.refused", reason);
-                        return Err(KernelError::Platform(reason.to_string()));
+                        return Err(KernelError::platform_or_missing(reason.to_string()));
                     }
                 };
                 let digest = proxtrace_journal::hash_of(&bytes);
@@ -933,14 +964,15 @@ impl Kernel {
                 match self.platform.write_guarded(&back, &bytes, &|resolved| self.jail.contains_final(resolved)) {
                     Ok(()) => {}
                     Err(GuardedError::Outside) => return Err(KernelError::OutsideRoot),
-                    Err(GuardedError::Io(reason)) => return Err(KernelError::Platform(reason)),
+                    Err(GuardedError::Io(reason)) => return Err(KernelError::platform_or_missing(reason)),
+                    Err(GuardedError::Missing) => return Err(KernelError::Missing),
                     Err(GuardedError::Os(code)) => {
-                        return Err(KernelError::Platform(format!("system error {}", code)))
+                        return Err(KernelError::platform_or_missing(format!("system error {}", code)))
                     }
                 }
                 match self.platform.remove(&joined) {
                     Ok(()) => Ok(Undone { path: from.clone(), removed: false, bytes: size }),
-                    Err(reason) => Err(KernelError::Platform(reason)),
+                    Err(reason) => Err(KernelError::platform_or_missing(reason)),
                 }
             }
             proxtrace_journal::Restore::Write(bytes) => {
@@ -948,8 +980,9 @@ impl Kernel {
                 match self.platform.write_guarded(&joined, &bytes, &|resolved| self.jail.contains_final(resolved)) {
                     Ok(()) => Ok(Undone { path: entry.path.clone(), removed: false, bytes: len }),
                     Err(GuardedError::Outside) => Err(KernelError::OutsideRoot),
-                    Err(GuardedError::Io(reason)) => Err(KernelError::Platform(reason)),
-                    Err(GuardedError::Os(code)) => Err(KernelError::Platform(format!("system error {}", code))),
+                    Err(GuardedError::Io(reason)) => Err(KernelError::platform_or_missing(reason)),
+                    Err(GuardedError::Missing) => Err(KernelError::Missing),
+                    Err(GuardedError::Os(code)) => Err(KernelError::platform_or_missing(format!("system error {}", code))),
                 }
             }
         };

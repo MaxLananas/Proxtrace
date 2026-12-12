@@ -834,6 +834,20 @@ fn a_made_folder_is_a_folder_and_it_cannot_be_made_outside() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// Reading a file that is not there. Found against the running program, over the tunnel, by an agent doing exactly
+/// this: it got `500 px1.kernel.platform` with "system error 2", which is a machine error for a fact about the folder.
+#[test]
+fn reading_a_file_that_is_not_there_is_a_404_with_its_own_code() {
+    let (mut server, key, base, _root) = server_for("missing", read_write_policy());
+    let body = br#"{"path":"gone.txt"}"#.to_vec();
+    let answer = server.handle(&envelope(&key, "POST", "/px1/fs/read", &body, NOW, "n1"), NOW);
+    assert_eq!(answer.status, 404, "{:?}", body_of(&answer));
+    assert_eq!(body_of(&answer)["error"]["code"], "px1.fs.not_found");
+    // And nothing about the machine is in the answer: an error number is not a fact an agent can act on.
+    assert!(body_of(&answer)["error"].get("detail").is_none(), "{:?}", body_of(&answer));
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// The surgical edit, and the two ways it refuses: text that is not there, and text that is there more than once when
 /// one place was asked for.
 #[test]

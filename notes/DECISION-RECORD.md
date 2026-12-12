@@ -2866,3 +2866,43 @@ test that holds it on two tabs at once.
 a folder that said auto asking nobody), four on the picker's `relative_to`, one on opening and closing a tool row, one
 on stepping between sections and crossing them with the arrows, one on the capitalisation rule, and the two launcher
 tests updated for the row that is always there.
+
+# Part 41 — the answer an agent needed, and got as a system error number (1.8.3)
+
+### D-151. Missing is a fact about the folder, not a failure of the machine
+
+The session that found this was the first real one: an agent paired over the tunnel, was let in by a person, listed an
+empty folder, was refused a write (on purpose, to see the refusal), then was allowed one, read it back, undid it, and
+read the file again to confirm it was gone. The last call answered
+
+```
+500   {"code": "px1.kernel.platform", "detail": "system error 2"}
+```
+
+Three things were wrong with that and only one of them was cosmetic. The status said the machine had failed, which
+invites a retry in exactly the case where a retry cannot help. The detail was a Win32 error number, which is the kind of
+thing the platform boundary exists to keep inside the platform. And the code was the catch-all, so an agent could not
+tell "there is nothing there" from "the disk is full" without parsing English.
+
+Missing is now `KernelError::Missing` → `404 px1.fs.not_found`, with no detail. The guard rails:
+
+- `GuardedError::Missing` on the platform boundary, produced where Windows produces the numbers (`ERROR_FILE_NOT_FOUND`,
+  `ERROR_PATH_NOT_FOUND`) rather than by pattern-matching a string somewhere else.
+- One door for platform failures in the kernel, `platform_or_missing`, which compares against
+  `std::io::ErrorKind::NotFound.to_string()`. That string is `entity not found`, and one test exists only to pin it,
+  because the honest alternative — matching on `ErrorKind` — is not available across a `String` boundary that the
+  platform trait was built with, and a comment is not a guard.
+- `404` already meant "unknown route"; it now answers `Not Found` instead of `Internal Server Error`, which was a
+  small wrong sitting under a big one.
+
+The write path got the same treatment: a `write_guarded` that cannot open the file is a 404 now, not a 500, and the
+journal records "there is nothing at that path" rather than a number.
+
+### Counting
+
+504 tests, one of them opt-in. New this release: the missing-file answer at both ends (kernel and server), the pinned
+`ErrorKind` string, and the door that keeps real failures real failures.
+
+**How it was found.** Not by a test. By being the agent: pairing over a Cloudflare tunnel, reading a code out of a
+person's window, being asked "let arena-agent in", being told no with a note, and then reading back a file it had just
+undone. That is the second release in a row whose most useful fix came from the far side of the wire.
