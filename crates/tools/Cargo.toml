@@ -1,0 +1,16 @@
+[package]
+name = "proxtrace-tools"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[[bin]]
+name = "px-find"
+path = "src/bin/px-find.rs"
+
+[dependencies]
+proxtrace-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

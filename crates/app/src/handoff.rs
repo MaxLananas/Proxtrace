@@ -1,0 +1,113 @@
+//! The note a person pastes to the agent, so the agent is told the same things the app enforces.
+//!
+//! This exists because the alternative is a person describing the protocol from memory. Everything here is checked
+//! by the app whether or not the agent read it, so the note is not a rulebook. It is the shortest honest answer to
+//! "what do I do now", written for a reader who was not in the room when any of it was decided.
+//!
+//! Two things are deliberately absent. There is no pairing code, because the code is read out by a human and a note
+//! with a code in it can be forwarded. There is no key, because the agent brings its own and the app never has the
+//! private half.
+
+/// What a person should hand over once an address exists.
+///
+/// `local_only` is not a detail: an address on loopback is reachable from this machine and from nowhere else, and a
+/// note that said otherwise would have someone waiting for an agent that can never arrive.
+pub fn text(address: &str, tools: &[(String, String)], local_only: bool) -> String {
+    let mut out = String::new();
+    out.push_str("Proxtrace is open on one folder on this machine.\n\n");
+    out.push_str(&format!("Address: {}\n", address));
+    if local_only {
+        out.push_str(
+            "This address is this machine only. Nothing outside it can reach that address, so only run something here.\n",
+        );
+    }
+    out.push_str(
+        "Protocol: px1. Every request is signed with your key and a timestamp, so an unsigned request is refused \
+         before anything is read.\n\n",
+    );
+
+    out.push_str("To get in, two requests and one person.\n");
+    out.push_str("1. POST /px1/pair/begin with {\"name\": \"your name\"}, signed with the key you will use for everything.\n");
+    out.push_str("2. The person at this machine is shown a twelve character code. Ask them to read it to you.\n");
+    out.push_str("3. POST /px1/pair/prove with {\"code\": \"the code\"}, signed by the same key.\n");
+    out.push_str(
+        "Nothing before step 3 is admitted. The code is never sent to you over the network, and guessing is answered \
+         with a refusal that costs you time.\n\n",
+    );
+
+    out.push_str("Once admitted, you may work inside the folder and nowhere else.\n");
+    out.push_str("POST /px1/fs/list with {\"path\": \"sub/folder\"}\n");
+    out.push_str("POST /px1/fs/read with {\"path\": \"file.txt\"}\n");
+    out.push_str("POST /px1/fs/write with {\"path\": \"file.txt\", \"text\": \"contents\"}\n");
+    out.push_str("POST /px1/undo with {} to take back your most recent write\n");
+    out.push_str("GET /px1/hello to ask where this stands\n");
+
+    if tools.is_empty() {
+        out.push_str("\nNo tools are offered in this session, so the folder is all there is.\n");
+    } else {
+        out.push_str("\nTools are listed by GET /px1/tools and called with POST /px1/tools/call, giving the tool, the \
+                     command and the arguments.\n");
+        for (name, summary) in tools {
+            out.push_str(&format!("{}: {}\n", name, summary));
+        }
+    }
+
+    out.push_str(
+        "\nA path that leaves the folder is refused. The refusal is the answer, so a different spelling of the same \
+         path is the same refusal.\n",
+    );
+    out.push_str(
+        "Every write is recorded before it happens, and the record is kept outside the folder, so you cannot read it \
+         or change it. Every write can be taken back, including yours.\n",
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tools() -> Vec<(String, String)> {
+        vec![("px-find".to_string(), "find files by name".to_string())]
+    }
+
+    #[test]
+    fn the_note_names_the_address_and_the_protocol() {
+        let note = text("https://quiet-rain.trycloudflare.com", &tools(), false);
+        assert!(note.contains("https://quiet-rain.trycloudflare.com"));
+        assert!(note.contains("px1"));
+        assert!(note.contains("/px1/pair/begin") && note.contains("/px1/pair/prove"));
+    }
+
+    /// A note with a code in it can be forwarded, which turns a code the human reads out into a code that travelled
+    /// over the network. So the shape of a code is what is refused here, not a particular code.
+    #[test]
+    fn the_note_never_carries_a_code_or_a_key() {
+        let note = text("https://quiet-rain.trycloudflare.com", &tools(), false);
+        for word in note.split_whitespace() {
+            let bare: String = word.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            let looks_like_a_code = bare.len() == proxtrace_core::pairing::CODE_LEN
+                && bare.chars().all(|c| proxtrace_core::ids::ALPHABET.contains(&(c as u8)));
+            assert!(!looks_like_a_code, "the note carries something shaped like a pairing code: {}", word);
+        }
+        assert!(!note.contains("PRIVATE KEY"), "{}", note);
+    }
+
+    #[test]
+    fn a_loopback_address_says_it_is_reachable_from_here_only() {
+        let note = text("http://127.0.0.1:34567", &tools(), true);
+        assert!(note.contains("this machine only"), "{}", note);
+    }
+
+    #[test]
+    fn tools_are_named_with_what_they_do() {
+        let note = text("http://127.0.0.1:1", &tools(), true);
+        assert!(note.contains("px-find: find files by name"), "{}", note);
+    }
+
+    #[test]
+    fn a_session_with_no_tools_says_so_instead_of_printing_a_heading_and_nothing_else() {
+        let note = text("http://127.0.0.1:1", &[], true);
+        assert!(note.contains("No tools are offered in this session"), "{}", note);
+    }
+}

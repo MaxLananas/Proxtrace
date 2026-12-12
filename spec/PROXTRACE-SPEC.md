@@ -1,0 +1,1247 @@
+# Proxtrace — Engineering Specification
+
+**Version** 0.1 (design freeze candidate) · **Protocol** `px1` · **Target** Windows 10 22H2+ / Windows 11, x86_64 + aarch64
+**Status** pre-M0 · **Audience** implementers, reviewers, red team
+
+---
+
+## Table of contents
+
+- [00. Executive summary](#00-executive-summary)
+- [01. Goals and non-goals](#01-goals-and-non-goals)
+- [02. Engineering tenets](#02-engineering-tenets)
+- [03. Threat model](#03-threat-model)
+- [04. Architecture](#04-architecture)
+- [05. Wire protocol](#05-wire-protocol)
+- [06. Session and authentication](#06-session-and-authentication)
+- [07. Permissions](#07-permissions)
+- [08. Tools](#08-tools)
+- [09. Tunnel lifecycle](#09-tunnel-lifecycle)
+- [10. Abuse control: rate limiting, pause, blacklist](#10-abuse-control)
+- [11. The TUI](#11-the-tui)
+- [12. Configuration and observability](#12-configuration-and-observability)
+- [13. Testing and red team](#13-testing-and-red-team)
+- [14. Performance budgets](#14-performance-budgets)
+- [15. Distribution and operations](#15-distribution-and-operations)
+- [16. Roadmap, risks, open questions](#16-roadmap-risks-and-open-questions)
+- [Appendix A. Error taxonomy](#appendix-a-error-taxonomy)
+- [Appendix B. Invariants](#appendix-b-invariants)
+
+---
+
+## 00. Executive summary
+
+Proxtrace is a single Windows process that does four things:
+
+1. **Runs a TUI** (`ratatui` + `crossterm`) where a human sees and controls everything.
+2. **Supervises a `cloudflared` child process** that publishes `http://127.0.0.1:<port>` on a random
+   `*.trycloudflare.com` hostname.
+3. **Serves a small HTTP/1.1 JSON API** (`px1`) over that tunnel, gated by an explicit admission
+   handshake and Ed25519 request signatures.
+4. **Executes tools** — PowerShell, file CRUD, process and system queries, plus user-authored YAML tools
+   that hot-reload from disk — subject to a capability policy the human can tighten live.
+
+It exists because agents have a workspace and no hands. Proxtrace lends them hands with a leash: named
+identity, human admission, least privilege, full audit trail, one agent at a time, revocable instantly.
+
+**The one-sentence threat model:** anyone on the internet can reach this endpoint and try to convince it
+they are your agent; the design must make that a losing game even against an attacker who has read this
+document.
+
+Two hard platform constraints shape the whole protocol — Cloudflare Quick Tunnels **do not support SSE**
+and cap **200 in-flight requests** (then `429`). So `px1` is **poll-based, job-oriented, and
+backpressure-aware** from the first byte. See [ADR-002](adr.md).
+
+---
+
+## 01. Goals and non-goals
+
+### Goals
+
+| # | Goal | Measure |
+|---|---|---|
+| G1 | An agent can be productive within 60 seconds of the TUI printing an invite | Connect → first successful `exec` in < 60 s with only URL + code pasted into chat |
+| G2 | A competent human can always tell what the agent is doing | Every side effect appears in the activity log before or as it happens; no invisible operations |
+| G3 | Hostile internet traffic cannot become code execution | Red-team suite (§13) green; zero auth bypasses; per-request cost bounded |
+| G4 | Least privilege is real, not decorative | Every tool call checked against session caps; path jail escapes impossible by construction |
+| G5 | The human can stop everything in one keystroke | `Esc Esc` revokes + pauses in < 50 ms; tunnel kill < 2 s |
+| G6 | Custom tools are a 30-second loop, not a compile cycle | Save YAML → live in TUI < 250 ms, no restart |
+| G7 | The codebase stays small enough to audit in an afternoon | ≤ 12 kLOC non-test at v1.0; ≤ 40 direct deps, each justified |
+| G8 | Runs on a locked-down corp laptop | No admin, no drivers, no service install, no Defender exclusions required |
+
+### Non-goals (v1)
+
+- **N1 — Not a reverse shell / C2.** No persistence, no autostart, no stealth, no headless mode, no
+  hiding from the user, no running without the TUI attached. Non-negotiable: see §02 T-9.
+- **N2 — Not Linux/macOS.** Windows-only is a deliberate constraint: one platform's edge cases done
+  thoroughly beats three done shallowly. (Ports are a v2 conversation; the spec isolates
+  `proxtrace-platform` so it stays possible.)
+- **N3 — Not a multi-tenant server.** One agent, one session. Queueing/multi-agent lands in M5+.
+- **N4 — Not an identity provider.** No accounts, no OAuth, no cloud service. Local pairing code is the
+  root of trust.
+- **N5 — Not a file-sync product.** File transfer exists to serve task execution, capped and audited.
+- **N6 — Not production infrastructure.** Quick Tunnels explicitly carry no SLA (§09). Proxtrace is a
+  development and pair-programming tool; it says so on startup.
+
+---
+
+## 02. Engineering tenets
+
+Each tenet below is a rule that can be violated by a reviewer in a PR review. Tenets marked **T-n** are
+referenced by tests and checklists.
+
+**T-1 — Modern shell, smooth, interactive.**
+The TUI is the product, not a debug view. Event-driven redraw (no polling loops), input latency < 16 ms,
+every list fuzzy-findable, every destructive action undoable or confirmable, zero flicker (double-buffered
+diff rendering, no full clears), mouse optional, keyboard complete.
+
+**T-2 — Clean, readable, scalable, modular.**
+One responsibility per module; dependency direction strictly inward (`tui → app → core`, never the
+reverse); no `unwrap`/`expect` outside tests and `main` bootstrap (enforced by lint); no module over 600
+lines; public boundary types are `#[non_exhaustive]` enums with total `match` coverage. A new contributor
+must be able to add a built-in tool by touching exactly one new file plus one registry line.
+
+**T-3 — Secure, red-teamed statically and dynamically.**
+Static: `clippy -D warnings`, `cargo-deny`, `cargo-audit`, Miri on `proxtrace-core`, `#![forbid(unsafe_code)]`
+outside `proxtrace-platform` (which allows exactly one documented `unsafe` module for Win32 handle APIs).
+Dynamic: fuzzing on every parser, property tests on every path/permission decision, a scripted adversary
+suite in CI (§13), and a published threat model kept current.
+
+**T-4 — Minimal crate dependencies.**
+Every new dependency needs: license in allowlist, no duplicate tree slot, < 200 transitive crates net, and
+a one-paragraph justification in the PR. Prefer 40 lines of audited local code over a 4000-line crate we
+don't need. No proc-macro-heavy frameworks; no async runtime alternatives.
+
+**T-5 — YAML by default.**
+All configuration, policies, and tool manifests are YAML, comment-preserving, human-diffable. JSON appears
+only where a machine format is required: the wire protocol and the JSONL audit log. No TOML, no INI, no
+`.env`.
+
+**T-6 — The tunnel URL is public.**
+Treat `*.trycloudflare.com` as known to adversaries from second one. Nothing about "having the URL"
+authorizes anything. No secret in path, query, or hostname. Scanners arrive within minutes; the design
+assumes them.
+
+**T-7 — One session.**
+One process instance, one tunnel, one admitted agent. Enforced by a named mutex, a process job object, and
+a session state machine that can only produce one active agent. This is a security property (no
+confused-deputy, no attribution ambiguity), not a limitation to be worked around.
+
+**T-8 — Fail closed and loud.**
+On any ambiguity — malformed policy, unknown tool capability, clock skew, unparseable manifest, missing
+`cloudflared` — deny and surface it in the TUI. Never degrade to permissive, never guess.
+
+**T-9 — Visible or not at all.**
+No background service, no tray-only mode, no `--daemon`, no autostart, no `--quiet` that hides the
+active-session banner. Closing the window or killing the process ends exposure. Optional Windows Firewall
+rules are never installed. This tenet is why the project is not a RAT, and it will not be relaxed.
+
+**T-10 — The human is the authority.**
+Approvals, scope grants, and policy edits exist at exactly one place: the local TUI. No HTTP endpoint can
+approve, widen a scope, or extend a session. See [ADR-006](adr.md).
+
+**T-11 — Cheap work first.**
+Every request passes layered gates in ascending cost: connection limits → size cap → fixed-header parse →
+rate limit → signature verify → JSON parse → policy → execute. No expensive check ever runs before a cheap
+one rejects.
+
+**T-12 — Nothing is untested because it's Windows-y.**
+Junction traversal, ADS, reserved device names, 8.3 aliases, case folding, long paths, UNC, and codepage
+weirdness each get explicit tests (§13.4). "Works on my machine" is not a test result.
+
+---
+
+## 03. Threat model
+
+### 3.1 Assets
+
+| ID | Asset | Impact if lost |
+|---|---|---|
+| A1 | Code execution on the host | Total. Everything below is moot. |
+| A2 | Read access to files (SSH keys, `.env`, browser profiles, tokens) | Credential compromise, lateral movement |
+| A3 | Write access to files | Supply-chain poisoning, persistence, data destruction |
+| A4 | Agent credential (Ed25519 private key) | Impersonation for the life of the session |
+| A5 | Pairing code | Enables a pending admission request (still human-gated) |
+| A6 | Audit log integrity | Loss of attribution and forensics |
+| A7 | The human's attention / consent | Social engineering: "just approve it" |
+
+### 3.2 Adversaries
+
+| ID | Adversary | Capability | Primary defenses |
+|---|---|---|---|
+| AD1 | Internet scanner | Enumerates `*.trycloudflare.com`, sends junk | Uniform 401s, tiny pre-auth surface, rate limit before parse, no version/CVE fingerprint |
+| AD2 | Targeted attacker who reads this spec | Full protocol knowledge, can replay, fuzz, flood | Ed25519 sigs + nonce replay cache + URL↔session binding + 60-bit pairing code + human admission |
+| AD3 | Attacker with the tunnel URL only | Everything T-6 grants | Nothing. URL is not authorization anywhere in the design |
+| AD4 | Attacker with the pairing code only | Can submit one `pair` request | Human sees name/IP/fingerprint; can deny; rate-limited; window closes on failure |
+| AD5 | Attacker with the agent private key | Full authorized tool surface until revocation | Expiring sessions, op budget, TUI visibility, one keystroke revoke, hash-chained audit |
+| AD6 | Malicious/compromised agent (the realistic one: prompt-injected model) | Authorized calls, malicious intent | Capability scopes, approval gates for destructive verbs, path jail, redaction scanner, budgets, human review stream |
+| AD7 | Local unprivileged process on the host | Can hit `127.0.0.1:port` directly, read our files | Same auth required locally; secrets in memory + DPAPI; lockfile owned by user |
+| AD8 | Malicious custom tool author | Arbitrary PowerShell via YAML | Manifests are code: flagged, diffed, policy-scoped, never auto-trusted on change |
+| AD9 | Network attacker | MITM on the tunnel | TLS from Cloudflare edge; we never see plaintext off-host; signatures are end-to-end regardless |
+
+### 3.3 Explicitly out of scope (documented, not defended)
+
+- Kernel-level or admin-level malware already on the host.
+- A user who approves everything without reading (social engineering wins; §11 mitigations reduce but cannot
+  eliminate this).
+- Cloudflare itself being malicious or compromised (we trust the edge for TLS termination and IP attribution).
+- Denial of service by an attacker who can saturate your uplink.
+- Physical access.
+- Model-provider logging of the credential if the agent pastes it into chat — mitigated by short TTLs and
+  rotation (§06.7), not eliminated.
+
+### 3.4 Attack tree (abridged)
+
+```
+Goal: unauthorized code execution
+├── Bypass authentication
+│   ├── Guess/replay a signature        → Ed25519 (2^128) + nonce cache           [blocked]
+│   ├── Steal credential from memory    → zeroize, no swap, short TTL             [mitigated]
+│   ├── Steal credential via chat log   → rotation, TTL, revoke; user education   [mitigated]
+│   ├── Timing-oracle the verifier      → constant-time + fixed dummy verify     [blocked]
+│   └── Confuse sessions across tunnels → session_id in signed string (§06.5)    [blocked]
+├── Bypass the human admission step
+│   ├── Auto-admit path in code         → no such code path exists; invariant I-3 [blocked]
+│   ├── Brute-force pairing code        → 60 bits, 5 attempts, 30 s ladder       [blocked]
+│   └── Deny-then-retry flood to fatigue the user → one pending request max, cooldown [blocked]
+├── Bypass the policy layer
+│   ├── Path traversal / junction / ADS  → handle-based final-path check (§07.4)  [blocked]
+│   ├── Command injection via args       → no shell string building; argv arrays   [blocked]
+│   └── Custom tool with hidden powers   → manifest caps are declared & enforced   [blocked]
+└── Disable the defense
+    ├── Kill the process (then nothing runs)                                     [safe]
+    ├── Edit policy file on disk        → watched, diffed, re-validated, logged   [visible]
+    └── Flood to force fail-open        → fail closed (T-8); overload returns 503  [blocked]
+```
+
+---
+
+## 04. Architecture
+
+### 4.1 Process model
+
+One process, one tokio runtime, no IPC, no local socket, no helper daemon.
+
+```
+                        ┌────────────────────── proxtrace.exe (single process) ───────────────────────┐
+                        │                                                                            │
+  internet ──TLS──► Cloudflare edge ──tunnel──► cloudflared.exe (child, Job Object)                  │
+                        │                              │ 127.0.0.1:<port>                              │
+                        │                              ▼                                              │
+                        │   ┌──────────────────────────────────────────┐                              │
+                        │   │  http (hyper/axum)  ── gates ──► router   │                             │
+                        │   └─────────────┬────────────────────────────┘                             │
+                        │                 │ Command (mpsc, typed)                                     │
+                        │                 ▼                                                          │
+                        │   ┌──────────────────────────────────────────────────────┐                 │
+                        │   │ app / orchestrator (single owner of state, !Send safe)│                │
+                        │   └───┬───────────┬──────────────┬────────────┬──────────┘                 │
+                        │       │           │              │            │                            │
+                        │   session    policy engine     tools       tunnel supervisor               │
+                        │   registry   (caps, jail)   (built-in +     (spawn, health,                │
+                        │       │           │          hot-reload)     restart, URL capture)          │
+                        │       │           │              │            │                            │
+                        │       └───────────┴──────────────┴────────────┘                            │
+                        │                       │ Event (mpsc, typed, lossless for audit)             │
+                        │                       ▼                                                     │
+                        │   ┌──────────────────────────────────────────┐    ┌──────────────────────┐  │
+                        │   │ TUI (ratatui, own thread) — renders      │───►│ audit.jsonl (hash-   │  │
+                        │   │ Event stream, emits Intent               │    │ chained, append-only)│  │
+                        │   └──────────────────────────────────────────┘    └──────────────────────┘  │
+                        └────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Concurrency model.** The TUI thread never blocks on I/O. All state mutation flows through one
+`app` actor: inbound HTTP handlers and TUI input both send typed `Intent`s into a single `mpsc` channel
+owned by the actor, so there are no locks around session state and no data races by construction. The actor
+emits `Event`s to the TUI (coalesced at frame boundaries) and to the audit writer (never coalesced).
+Tool execution runs in supervised tasks that report progress as events.
+
+**Why not `Arc<RwLock<State>>`:** it invites lock-ordering bugs, makes invariants (one active agent) hard to
+express, and makes the audit trail a side effect rather than a fact. Actor + typed messages is ~200 lines
+and eliminates the class.
+
+### 4.2 Crate layout
+
+Cargo workspace, strictly layered, dependency direction inward only.
+
+```
+proxtrace/
+├── crates/
+│   ├── proxtrace-core/        # domain types, state machine, protocol structs. NO I/O. no_std-friendly.
+│   │   ├── protocol/          # px1 envelopes, error taxonomy, version negotiation
+│   │   ├── session/           # SessionState machine, capabilities, nonce cache, clock trait
+│   │   ├── policy/            # policy evaluation (pure functions), path jail algebra
+│   │   └── audit/             # hash-chain record types + verification
+│   ├── proxtrace-proto/       # serde impls + JSON Schema generation; shared with clients via xtask
+│   ├── proxtrace-platform/    # THE ONLY crate allowed `unsafe` (Win32: job objects, ConPTY,
+│   │                          #   handle-based path resolution, DPAPI, named mutex, process tree kill)
+│   ├── proxtrace-tools/       # built-in tool impls, one file per tool + registry
+│   ├── proxtrace-tunnel/      # cloudflared acquisition, supervision, URL/health parsing
+│   ├── proxtrace-server/      # HTTP layer: gates, router, handlers. Transport only.
+│   ├── proxtrace-app/         # the actor, intents/events, orchestration
+│   ├── proxtrace-tui/         # ratatui widgets, views, keymap, command palette
+│   └── proxtrace-cli/         # `proxtrace` binary: arg parsing, bootstrap, panic hook
+├── tools/                     # user tools (YAML), hot-reload root
+├── spec/                      # this document, ADRs, schemas
+└── xtask/                     # schema gen, msrv check, dep budget report, release
+```
+
+Rules: `core` depends on nothing internal. `server` and `tui` never depend on each other. `tools` knows
+`core` only. Nothing but `cli` owns `main()`.
+
+### 4.3 Dependency budget
+
+Direct dependencies with justification. Hard cap **40** at v1.0 (current plan: 33 + 6 dev-only).
+
+| Crate | Why | Rejected alternative and why |
+|---|---|---|
+| `tokio` (rt-net-io-time-process-sync-signal) | Runtime, process supervision, timers | `async-std` (unmaintained), `smol` (ecosystem) |
+| `hyper` + `http-body-util` + `tokio-util` | HTTP/1.1 server, minimal | `axum`/`actix` — ergonomic but pull `tower`/`tower-http` and ~25 crates for a 6-route API. We hand-roll a 300-line router ([ADR-003](adr.md)) |
+| `serde`, `serde_json` | Wire format (T-5 exception) | `minicbor` (unreadable by agents with `curl`) |
+| `serde_yaml_ng` | YAML config/manifests | `serde_yaml` (unmaintained), `saphyr` (lower level, more code) |
+| `ed25519-dalek` | Request signatures | HMAC via `hmac`+`sha2` (server must hold a shared secret; worse) — [ADR-005](adr.md) |
+| `blake3` | session ids, audit chain | `sha2` only (slower, one hash crate fewer) — kept both, both tiny |
+| `subtle` | Constant-time compares | — (12 lines, correct implementation matters) |
+| `zeroize` | Wipe secrets | — |
+| `rand_core`/`getrandom` | CSPRNG | — |
+| `ratatui`, `crossterm` | TUI | `cursive` (heavier, callback-based), `iocraft` (less mature) |
+| `clap` (derive) | CLI | hand-rolled (error-prone help/validation) |
+| `tracing`, `tracing-subscriber` | Structured logs | `log`+`env_logger` (weaker spans) |
+| `notify` | Hot reload | polling watcher (needs 250 ms budget on Windows; `notify` uses `ReadDirectoryChangesW`) |
+| `globset` | Scope globs | hand-rolled (glob semantics are a footgun) |
+| `ipnet` | CIDR allow/deny | — |
+| `arc-swap` | Hot-swappable policy/tool snapshot | `RwLock` (reader contention on every request) |
+| `parking_lot` | Small locks where unavoidable | `std` (poisoning, no fair guards) |
+| `thiserror` | Error types | `anyhow` alone (no typed errors at boundaries) |
+| `time` (`formatting`, `parsing`) | RFC 3339 timestamps | `chrono` (heavier), `jiff` (promising, revisit) |
+| `qrcode` (optional feature) | Show invite URL as QR for humans | — |
+| `rpassword` | Optional code re-display gate | — |
+
+Dev-only: `proptest`, `insta`, `cargo-fuzz`, `tempfile`, `assert_cmd`, `tokio-test`.
+Gate: `cargo-deny` (licenses: MIT/Apache-2.0/BSD-2/BSD-3/ISC/Unicode-3.0 only; ban wildcards, `git` deps,
+unknown registries) + `cargo-audit` + a checked-in `dep-budget.txt` that fails CI if the transitive count
+crosses the recorded +10% line.
+
+### 4.4 State machine
+
+```
+        ┌──────────┐  spawn cloudflared   ┌──────────────┐  hostname captured  ┌───────────────┐
+        │  BOOT    │─────────────────────►│ TUNNEL_START │────────────────────►│ TUNNEL_UP     │
+        └────┬─────┘                      └──────┬───────┘                     └───────┬───────┘
+             │ cloudflared missing               │ crash                               │ open pairing window
+             ▼                                   ▼                                     ▼
+        ┌──────────┐                      ┌──────────────┐                     ┌───────────────┐
+        │ DEGRADED │◄─────────────────────│  TUNNEL_DOWN │◄─── health fails ───│ PAIRING_OPEN  │
+        └──────────┘    operator fix      └──────────────┘                     └───────┬───────┘
+                                                                                      │ pair request
+                                                                                      ▼
+        ┌──────────┐   Esc Esc / revoke   ┌──────────────┐   human admits     ┌───────────────────┐
+        │  PAUSED  │◄─────────────────────│   ACTIVE     │◄───────────────────│PENDING_ADMISSION  │
+        └────┬─────┘                      └──────┬───────┘   (deny → PAIRING_OPEN) └───────────────────┘
+             │ resume                          │ idle timeout / TTL / hostname change
+             └────────────────────────────────►└──────────────► REVOKED ──► (new pairing window, new session_id)
+```
+
+Transitions are the only way state changes; each is a pure function `transition(state, Input) -> Result<State>`
+in `proxtrace-core::session`, exhaustively unit-tested (all pairs, including every illegal transition).
+Illegal transitions are `Err`, never silently ignored, and are audit-logged as `session.illegal_transition`.
+
+### 4.5 Threads
+
+| Thread | Owns | Rule |
+|---|---|---|
+| `main`/runtime worker(s) | HTTP handlers, tunnel supervisor, tool tasks | Never touch TUI state directly |
+| `app-actor` (spawned task) | All mutable state | Only consumer of `Intent` |
+| `tui` | Terminal, render loop | Blocks only on input + frame timer |
+| `audit-writer` | Append-only file + hash chain | `fsync` per record in `strict`, batched in `fast` |
+| `cloudflared` child | Tunnel | Supervised; in a Job Object so it dies with us |
+
+---
+
+## 05. Wire protocol
+
+### 5.1 Transport decisions
+
+- **HTTP/1.1 only** over TLS terminated at the Cloudflare edge. No HTTP/2 (nothing to gain through a
+  single-connection quick tunnel; `h2` costs crates), no WebSocket, no SSE.
+- **No SSE** — Quick Tunnels don't support it [ADR-002]. Streaming is **poll-based over a bounded job
+  buffer**, which is also the right answer for the 200 in-flight cap: every connection is short-lived.
+- **No cookies, no sessions-as-tokens.** Stateless request signing. This removes CSRF and cookie-scoping
+  bug classes entirely.
+- **Bodies are `application/json; charset=utf-8`**, ≤ 64 KiB (§10.2). File transfer is chunked by the
+  client into signed requests, not multipart.
+- Malformed anything → a single uniform error shape from §5.6 with no hints, no server banner, no
+  `Server:` header (`hyper` default removed), no `Date` skew leak.
+
+### 5.2 Envelope
+
+Every response body, success or failure, is one JSON object:
+
+```json
+{
+  "v": "px1",
+  "ok": true,
+  "id": "req_01J9Z4K2M8QF",
+  "ts": "2026-12-10T14:22:07.918Z",
+  "body": { }
+}
+```
+
+```json
+{
+  "v": "px1",
+  "ok": false,
+  "id": "req_01J9Z4K2M8QG",
+  "ts": "2026-12-10T14:22:08.002Z",
+  "err": {
+    "code": "px1.auth.bad_signature",
+    "msg": "request rejected",
+    "retryable": false,
+    "retry_after_ms": null
+  }
+}
+```
+
+Rules: `v` first, `ok` second (stable prefixes make `grep`-based clients trivial). Error `msg` is
+**generic and stable**; detailed diagnostics go to the local audit log, never to the caller (no oracle).
+`id` is a 26-char ULID-like token (time-sortable, `req_` prefixed) and appears in the audit log so a human
+can join an agent complaint to a log line.
+
+### 5.3 Endpoints
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/v1/session` | optional | Null: pre-auth capability probe. Signed: full session view + heartbeat |
+| `POST` | `/v1/pair` | pairing code | Submit an admission request |
+| `POST` | `/v1/pair/status` | pair secret | Poll admission decision (`pending`/`admitted`/`denied`/`expired`) |
+| `GET` | `/v1/tools` | signed | List tools + input schemas + caps each requires |
+| `POST` | `/v1/call` | signed | Invoke a tool → sync result or `job_id` |
+| `GET` | `/v1/jobs/{id}` | signed | Poll job: status, output chunks from `cursor`, exit info |
+| `POST` | `/v1/jobs/{id}/cancel` | signed | Best-effort cancel (process tree kill) |
+| `POST` | `/v1/revoke` | signed | Agent relinquishes its session (good citizen) |
+| `GET` | `/v1/health` | none | Liveness only, **constant** `{"v":"px1","ok":true}` — same body whether or not a session exists |
+
+Deliberately absent: no `/approve`, no `/policy`, no `/config`, no `/shutdown`, no `/exec` shortcut.
+Control-plane actions are TUI-only (T-10). The complete authoritative route list is a `const` array
+asserted in tests — adding a route fails a test until the array and its threat entry are updated.
+
+### 5.4 Pairing flow (the only unauthenticated state change)
+
+```http
+POST /v1/pair
+X-Px-Pair-Code: 7F2Q-9WKR-3M4X
+Content-Type: application/json
+
+{
+  "agent_name": "arena-agent",
+  "agent_version": "2026.12",
+  "public_key": "9f2c...base64url-ed25519-32B",
+  "requested_caps": ["fs.read", "exec.pwsh", "fs.write"],
+  "client_hint": "arena/agent-mode"
+}
+```
+
+Response `202`:
+
+```json
+{ "v":"px1","ok":true,"id":"req_...","ts":"...",
+  "body": { "pair_id":"pair_01J9Z4", "pair_secret":"<32B base64url, returned once>",
+            "expires_at":"2026-12-10T14:24:07Z",
+            "notice":"A human must admit this request in the Proxtrace UI." } }
+```
+
+The TUI immediately shows a modal with the agent's name, its claimed version, the source IP + country from
+`CF-Connecting-IP`, the key fingerprint (first 8 bytes of `blake3(pubkey)`, grouped), and the requested caps
+versus the default policy. The human chooses **Admit**, **Admit with edits** (tick which caps), or **Deny**.
+
+`POST /v1/pair/status` with `{pair_id, pair_secret}` returns:
+
+| Status | Body |
+|---|---|
+| `pending` | `{"status":"pending","expires_at":"..."}` |
+| `admitted` | `{"status":"admitted","agent_id":"agt_...","session_id":"ses_...","scopes":[...],"expires_at":"...","server_time":"..."}` — the `pair_secret` now doubles as nothing; the agent's *private key* is its credential |
+| `denied` | `{"status":"denied"}` (no reason given; the reason is shown locally) |
+| `expired` | `{"status":"expired"}` |
+
+Pairing invariants: exactly one pending request may exist at a time (a second `pair` gets `409` and is
+logged); the pending request lives 120 s; 5 wrong codes from one IP → 30 s ladder lockout; the pairing
+window itself auto-closes 5 minutes after opening or on first admit, and reopens only by human action.
+
+### 5.5 Jobs, streaming, and backpressure
+
+Long or mutating operations return a job immediately instead of holding a connection — required because of
+the 200 in-flight cap and because a dropped tunnel must not lose work.
+
+```http
+POST /v1/call
+{ "tool":"exec.pwsh", "args": { "command":"Get-ChildItem ~/src | Measure-Object" },
+  "idempotency_key":"01J9Z4K2M8QF", "timeout_ms": 15000, "mode":"auto" }
+```
+
+```json
+{ "v":"px1","ok":true, ...,
+  "body": { "mode":"job", "job_id":"job_01J9Z4N2",
+            "state":"running", "cursor":0,
+            "poll_after_ms": 250 } }
+```
+
+Polling:
+
+```http
+GET /v1/jobs/job_01J9Z4N2?cursor=0&max_chunks=32
+```
+
+```json
+{ "v":"px1","ok":true, ...,
+  "body": {
+    "state":"exited",              // queued|running|waiting_approval|exited|cancelled|failed
+    "chunks":[ {"seq":0,"stream":"stdout","data":"Name   Count\n"},
+               {"seq":1,"stream":"stderr","data":""},
+               {"seq":2,"stream":"stdout","data":"src       42\n"} ],
+    "next_cursor":3,
+    "truncated": false,
+    "exit": { "code":0, "duration_ms":34 },
+    "poll_after_ms": null
+  } }
+```
+
+Design points:
+
+- **Bounded ring buffer** per job: 1 MiB or 20 000 chunks by default (`tools.max_output_bytes`). On
+  overflow, the oldest chunks are dropped and `truncated_before: <seq>` appears in the response, so the
+  client knows there's a hole rather than silently losing data. `truncated: true` means "more was produced
+  after this point than fit" — EA6 in the red team (§13.5) checks the agent can't be fooled into thinking
+  output was complete.
+- **Cursor is a sequence number, not a byte offset.** Monotonic per job, so out-of-order or duplicated
+  polls are harmless and idempotent. Polling is therefore safe to retry.
+- **`poll_after_ms` is server-chosen** (250 → 500 → 1000 → 2000, capped) so a misbehaving client can't
+  burn the in-flight budget. Clients must honour it; ignoring it earns `429` and then a strike.
+- **Sync short-circuit:** if a tool declares `est_ms < 250` and `mode:"auto"`, the call returns the result
+  inline (`"mode":"sync"`) with the same chunk shape. One round trip for the common case (`fs.stat`,
+  `sys.info`), jobs for everything else.
+- **Idempotency:** `idempotency_key` is cached for 10 minutes (1 000 entries). A replayed key returns the
+  original job instead of running again — so a client that retried after a 200-in-flight `429` or a tunnel
+  blip never double-executes a write. EA7 tests this.
+- **Approval stall:** if a call requires human approval, `state:"waiting_approval"` with
+  `approval_ttl_ms`. Default TTL 60 s, then it becomes `denied.by_user`/`policy.timeout` and the tool never
+  runs. There is no HTTP path to approve (T-10).
+
+### 5.6 Versioning
+
+`v` is a string `px1`. Additive optional fields are allowed inside `px1`; anything else bumps to `px2` with a
+90-day dual-serve window. Unknown request fields are **rejected**, not ignored (`"unknown_field"` errors
+catch client bugs and downgrade attacks early); unknown *response* fields must be ignored by clients.
+`POST /v1/pair` with an unsupported `v` returns `px1.proto.version_unsupported` plus the server's supported
+list — the one endpoint allowed to be helpful, because it's the bootstrap.
+
+---
+
+## 06. Session and authentication
+
+### 6.1 Two credentials, two jobs
+
+| Credential | Entropy | Lifetime | Travels over the wire? | Purpose |
+|---|---|---|---|---|
+| **Pairing code** | 60 bits (12 chars, Crockford base32, `XXXX-XXXX-XXXX`, ambiguity-free alphabet) | ≤ 5 min, single window | Yes, once, in a header | Proves the human handed it over physically |
+| **Agent keypair** (Ed25519) | 256-bit private key, generated **on the agent side** | Session-scoped, ≤ 8 h | **Never.** Only signatures and the public key | Authenticates every request |
+
+The private key being generated and held by the agent, never transmitted, is deliberate: at no point does
+the host hold a reusable credential for the agent, and no host compromise grants impersonation
+([ADR-005](adr.md)).
+
+### 6.2 Why the pairing code is 60 bits and not 8 characters
+
+The URL is public (T-6), so `/v1/pair` is a reachable, unauthenticated oracle. Budget: 5 attempts per IP per
+window, 30 s ladder lockout, one pending request globally, 5-minute pairing window. An attacker with 1 000
+IPs gets ~5 000 guesses in 5 minutes ≈ 2^-47. Never going to hit 2^60. The code is also displayed in the
+TUI as a QR-capable invite so human transcription is not the bottleneck.
+
+**Copy Invite** produces a single paste-able blob:
+
+```
+px1://invite?url=https://quiet-marble-otter.trycloudflare.com&code=7F2Q9WKR3M4X&exp=2026-12-10T14:27:00Z
+```
+
+No secret beyond the (short-lived, single-use) code, and the code is dead the moment the first agent is
+admitted.
+
+### 6.3 Request signing (`px1 sig`)
+
+Canonical string (LF-separated, no trailing newline), everything ASCII and unambiguous:
+
+```
+pxsig-v1
+<METHOD uppercase>
+<PATH without query>
+<sha256 hex of raw body bytes; empty-string hash for no body>
+<unix seconds, decimal>
+<nonce: 22 chars base64url, 128 bits from CSPRNG>
+<session_id>
+```
+
+`X-Px-Sig: <base64url Ed25519 signature of that string>`
+
+Headers: `X-Px-Agent: agt_...`, `X-Px-Ts`, `X-Px-Nonce`, `X-Px-Sig: px1:<b64>`, `X-Px-Session: ses_...`.
+
+Verification order (cheap → expensive, T-11): presence and shape of headers → `session_id` equals current →
+`|now - ts| ≤ 30 s` → nonce unseen → signature valid (constant-time) → then JSON parse → then policy.
+
+**Why the query string is excluded but the path is included:** query params are the classic place tokens leak
+into logs; we forbid them for auth and fold job-specific params (`cursor`) into the *response* contract
+instead. Body hash covers all mutation.
+
+**Replay protection:** a per-session nonce set of the last 8 192 nonces with a 120 s TTL (a wheel of 2 s
+buckets, `blake3` of nonce as key), which comfortably covers the 30 s skew window at any realistic rate.
+Duplicate nonce → `px1.auth.replayed`, no distinction from a bad signature in the response body.
+
+### 6.4 Constant-time and no-oracle discipline
+
+- All byte comparisons of secrets/signatures via `subtle::ConstantTimeEq`.
+- On a bad signature we still run a **dummy verification** against a fixed public key so the failure path
+  costs the same as success (defeats a remote timing oracle on "is this agent id real").
+- One error code (`px1.auth.bad_signature`) for: unknown agent, wrong session, bad signature, replayed
+  nonce, clock skew. The audit log knows which; the caller never does.
+- `401` responses have a fixed body and no `WWW-Authenticate` detail.
+
+### 6.5 Session identity and the tunnel-URL binding
+
+```
+boot_nonce  = 128-bit CSPRNG, generated once per process start, never persisted
+session_id  = "ses_" + base32(blake3(boot_nonce ‖ tunnel_hostname ‖ boot_epoch))[..20]
+```
+
+`session_id` is embedded in every signature (§6.3) and returned by `/v1/session`. When the tunnel hostname
+changes — cloudflared restart, crash, config edit — the session id changes, so **every signature minted for
+the old URL stops verifying**. Practically:
+
+1. A credential captured from a dead tunnel cannot be replayed against a new one (fresh URL = fresh random
+   subdomain, but assume the attacker learns it).
+2. A user gets a second, structural confirmation that a "reconnect" is real: the TUI shows a *new* session
+   id and requires a *new* pairing unless the human explicitly clicks **Rebind existing agent**.
+3. Old-session signatures are recorded as `session.rebind_rejected` in the audit log — a signature storm
+   after a hostname change is a loud signal that somebody else has a key.
+
+**Important honesty about this design:** binding to the URL is a *staleness and rotation* control, **not** a
+secrecy control. The URL is public (T-6); anyone can compute nothing useful from it because `boot_nonce` and
+the private key are secret. Where the user's original instinct — "the token is tied to the URL" — is
+*slightly* wrong is thinking the URL provides security. It doesn't. The security comes from (a) 60-bit
+single-use pairing + human admission, and (b) unforgeable per-request signatures. The URL binding is defense
+number three, and it's cheap, so we keep it.
+
+### 6.6 Session lifetime
+
+| Control | Default | Notes |
+|---|---|---|
+| Session TTL | 8 h hard | Then `REVOKED`; agent must re-pair |
+| Idle timeout | 30 min no calls | Pauses the session (tunnel stays, requests get `403`), resumable from TUI |
+| Op budget | 5 000 tool calls | Rolling; shown as a gauge; exhaust ⇒ pause, never silent |
+| Per-tool budget | e.g. 500 `fs.write` | Configurable per scope; stops runaway loops |
+| Rotation | `R` in TUI / automatic on tunnel change | New keypair required on next pair |
+| Panic | `Esc Esc` | Immediate revoke + pause + tunnel kill (configurable) in < 50 ms |
+
+### 6.7 Credential hygiene on the agent side (documented, and partly enforced)
+
+We cannot control the agent, but we can shrink the blast radius and tell the truth in the docs:
+
+- Sessions expire; rotation is one click; the key is per-session, never reusable.
+- Documented guidance: the agent should keep the private key in process memory / env var, **never** paste it
+  into a chat message, and prefer `px` helper over hand-rolled `curl`.
+- If a session is suspected leaked: `X` in the TUI kills tunnel + session + rotates the pairing code, and
+  because the hostname changes, the leaked URL is dead too.
+- The audit log records the `client_hint` and `agent_version`, so "which agent used this key" is answerable.
+
+---
+
+## 07. Permissions
+
+### 7.1 Model
+
+Capabilities are coarse verbs (`fs.read`, `exec.pwsh`, …); **scopes** are parameterized grants attached to a
+session at admission time. Policy is evaluated as: `capability ∧ scope ∧ jail ∧ budget ∧ approval-rule`.
+
+```yaml
+# permissions.yaml (abridged — full schema in spec/schemas/)
+version: 1
+defaults:
+  # What an agent gets if the human clicks "Admit" with no edits. Least privilege.
+  grant: [sys.info, fs.list, fs.read]
+  deny_always: [reg.write, svc.control, net.dial, cred.*, screen.capture, proc.elevate]
+scopes:
+  fs.read:
+    allow: ["%USERPROFILE%/src/**", "%USERPROFILE%/Documents/**"]
+    deny:  ["**/.ssh/**", "**/.env", "**/AppData/Local/Google/**", "**/*.pfx", "**/*.kdbx"]
+  fs.write:
+    allow: ["%USERPROFILE%/src/**"]
+    deny:  ["**/.git/hooks/**", "**/.git/config"]
+  exec.pwsh:
+    allow_commands: []            # empty = allow any, subject to approval rules
+    deny_patterns: ["Remove-Item * -Recurse -Force /", "*-EncodedCommand*", "Invoke-WebRequest *|*"]
+    approval: always_for_destructive
+approval:
+  require_for: ["fs.delete", "fs.write_outside_allow", "exec.pwsh_matches_deny",
+                "proc.kill", "net.dial", "tool.custom_first_run"]
+  timeout_s: 60
+  on_timeout: deny
+budgets:
+  ops_per_session: 5000
+  fs_write: 500
+  exec_seconds_total: 3600
+  egress_bytes: 67108864
+```
+
+### 7.2 Evaluation order (pure function, exhaustively tested)
+
+```
+1. capability granted to session?           no → policy.cap_denied
+2. tool exists and is enabled?              no → tool.not_found
+3. args validate against tool schema?       no → policy.bad_args
+4. jail check on every path-ish arg         no → policy.path_denied (with the failing component)
+5. deny patterns (always-win)               match → policy.denied (no approval can override)
+6. approval rule                            yes → waiting_approval (TUI)
+7. budget available?                        no → policy.budget_exceeded
+8. execute, charge budget, audit
+```
+
+Rules 1–7 are pure, take an immutable `PolicySnapshot`, and have no I/O — which is why property tests can
+throw millions of adversarial paths at them (§13.2).
+
+### 7.3 Deny always wins
+
+`deny` entries are evaluated after `allow` and unconditionally beat it. There is no "force" flag, no
+"elevated agent", no config that disables a `deny_always` cap without editing the file — and editing the file
+is watched, diffed into the audit log, and reflected in the TUI with a warning badge for the rest of the
+session.
+
+### 7.4 The path jail (the highest-risk component)
+
+On Windows, `path.starts_with(root)` is **not** a security boundary. Junctions, symlinks, 8.3 aliases,
+`..` after normalization, case-insensitivity, alternate data streams (`file.txt:hidden`), reserved device
+names (`CON`, `NUL`, `COM1`), trailing dots/spaces, UNC/`\\?\` prefixes, and Unicode confusables all break
+naive checks. The jail therefore:
+
+1. Expands and normalizes with `GetFullPathNameW` semantics, rejecting any `..` component outright after
+   resolution.
+2. **Rejects** ADS syntax (any `:` after the drive prefix) unless the tool explicitly opts in.
+3. **Rejects** reserved device names in any component (case-insensitively, with and without extension).
+4. Opens the target and resolves the **final path from the handle**
+   (`GetFinalPathNameByHandleW`) — this is the only way to defeat junction/reparse traversal and TOCTOU.
+5. Verifies the resolved final path is under the resolved root, comparing case-folded and
+   `\\?\`-stripped, component-wise (not string prefix: `C:\src\..evil` is not under `C:\src`).
+6. Verifies the volume and file ID for write operations, re-checked after open, before write.
+7. Writes use `FILE_FLAG_OPEN_REPARSE_POINT` when replacing, and temp-file + `MoveFileExW` atomic replace
+   for content writes so a symlink swap mid-write cannot redirect us.
+8. Symlinks/junctions *inside* allowed roots are followed only if `policy.follow_links: true` (default
+   false), and if followed, the final path is re-jailed — a link can only narrow, never widen.
+
+This module is the one place with `unsafe` Win32 calls, is Miri-exempt but **fuzz + property tested to
+death** (§13.3–13.4) and has a dedicated reviewer checklist in `CONTRIBUTING.md`.
+
+---
+
+## 08. Tools
+
+### 8.1 Built-in surface (v1)
+
+| Tool | Caps | Notes |
+|---|---|---|
+| `sys.info` | `sys.info` | OS build, arch, hostname, user, uptime, free disk, CPU count. No secrets. |
+| `fs.list` | `fs.list` | Paginated (200 entries), sizes, mtimes, link markers |
+| `fs.stat` | `fs.read` | Path, size, hash (opt-in, capped at 256 MiB) |
+| `fs.read` | `fs.read` | UTF-8 text with `offset`/`limit` lines; binary → base64 only with `encoding:"base64"` and a size cap |
+| `fs.write` | `fs.write` | Atomic replace; `mode: create|overwrite|append`; returns diffstat + `blake3` |
+| `fs.edit` | `fs.write` | Exact-string replace with a required unique-match count (agents get this wrong constantly; make it explicit) |
+| `fs.mkdir` / `fs.move` / `fs.delete` | `fs.write` / `fs.delete` | Delete is soft-by-default (recycle bin via `SHFileOperation`) unless `hard:true` + approval |
+| `fs.watch` | `fs.read` | Capped, TTL'd watcher emitting job events — lets an agent react to builds without polling the filesystem itself |
+| `exec.pwsh` | `exec.pwsh` | `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <tmp.ps1>` with argv array, never a concatenated string |
+| `exec.cmd` | `exec.cmd` | Same discipline; opt-in per policy |
+| `proc.list` / `proc.kill` | `proc.read` / `proc.kill` | Kill is tree-wide via Job Object, approval-gated |
+| `env.get` | `env.read` | Deny-list by default (`*TOKEN*`, `*KEY*`, `*SECRET*`, `AWS_*`, …) |
+| `clip.read` / `clip.write` | `clip.*` | Off by default; read requires approval every time |
+| `net.dial` | `net.dial` | Off by default; `HEAD`/`GET` with host allowlist, no bodies over 1 MiB, no chunked uploads |
+| `screen.capture` | `screen.capture` | Off by default; single PNG to the workspace, approval each time |
+| `reg.read` / `reg.write` | `reg.*` | `write` in `deny_always` by default; `read` limited to non-credential hives |
+| `tool.self` | — | Introspection: registered tools, granted caps, remaining budget, session id. Always available; this is how an agent discovers what it can do instead of guessing |
+
+**Universal limits on every tool:** wall-clock timeout, output byte cap, memory hint, argv length cap, and
+path-arg audit. Tool authors cannot opt out of these; they are applied by the executor outside the tool.
+
+### 8.2 Command execution discipline
+
+- Arguments are **argv arrays**, never shell strings. The manifest says `argv: ["Get-ChildItem","-LiteralPath",
+  "${path}"]`; the executor substitutes variables *after* validation, as separate array elements.
+- User-supplied strings that reach a shell-like context are refused by construction: a tool that needs
+  dynamic PowerShell must declare `script_template` and every interpolated variable is quoted with `'` plus
+  `''`-escaping and flagged for approval.
+- `-EncodedCommand`, `DownloadString | IEX`, `Add-Type` with remote source, `-ExecutionPolicy Unrestricted`,
+  and `runas`/`Start-Process -Verb RunAs` are deny patterns by default.
+- Environment is scrubbed to an allowlist before spawn (no `AWS_*`, no `GITHUB_TOKEN`, no `AZURE_*`),
+  `cwd` is jailed, and the child inherits the Job Object so timeouts kill the tree.
+- Child output goes to the job buffer; **no PTY in v1** (ConPTY lands in M4 for interactive tools, behind a
+  cap, because a PTY is a much bigger attack surface).
+
+### 8.3 Custom tools: declarative, hot-reloadable, no compile step
+
+`tools/` is watched with `ReadDirectoryChangesW`; a save is live in < 250 ms. A manifest is:
+
+```yaml
+# tools/git_recent.yaml
+api: px1/tool
+name: git.recent
+description: Recent commits for a repo path.
+requires: [fs.read]            # caps the tool needs; enforced, not advisory
+inputs:
+  path:  { type: path, required: true }
+  count: { type: int, default: 10, min: 1, max: 200 }
+steps:
+  - run: exec.pwsh
+    argv: ["git","-C","${path}","log","--oneline","-n","${count}"]
+    timeout_ms: 5000
+    expect_exit: [0, 128]
+output: |
+  {{ .steps[0].stdout }}
+limits: { output_bytes: 65536 }
+```
+
+Rules for the manifest system:
+
+- **Declarative only** — a manifest maps onto built-in executors. No Rust, no WASM, no eval, no plugin ABI
+  (ABI instability is a maintenance tax and a sandbox-escape surface; [ADR-007](adr.md)).
+- `requires` is **enforced**: a tool cannot exceed the session's caps, and if a manifest declares caps the
+  session lacks, the tool shows up as greyed-out in the TUI and `403`s with a clear code. You cannot smuggle
+  `fs.write` in through a custom tool.
+- **Hot reload is transactional**: parse → validate → dry-run schema → atomically swap in an `arc_swap`
+  snapshot. A broken manifest never replaces a working one; the TUI shows the error inline with a line
+  number and keeps the previous version live. Ten consecutive broken saves don't spam the log.
+- **First-run gate**: any *new or changed* manifest requires a human click the first time it executes
+  (`tool.custom_first_run`), because a manifest is code. Changes are diffed in the TUI.
+- Authoring aid: `proxtrace tools validate ./tools/*.yaml` and a `proxtrace tools new` scaffolder, plus the
+  schema in the repo so editors get completion.
+
+### 8.4 Tool result envelope
+
+Every result carries `{ ok, code?, stdout?, stderr?, exit?, duration_ms, blake3?, bytes, truncated,
+next_hint? }`. `next_hint` is a short, agent-directed suggestion produced by the executor ("output truncated,
+use `offset=5000`", "this path is denied by policy: .ssh") so agents self-correct instead of looping — this
+one field measurably reduces wasted ops.
+
+---
+
+## 09. Tunnel lifecycle
+
+### 9.1 Acquisition
+
+1. Look for `cloudflared` at `%LOCALAPPDATA%\proxtrace\bin\cloudflared.exe`, then `PATH`.
+2. If absent, offer to download the pinned version from `github.com/cloudflare/cloudflared/releases`, verify
+   **SHA-256 against a checksum baked into the binary at build time**, refuse on mismatch, and never follow
+   a redirect to a different host. Pin the version; check weekly in the background only to *inform*.
+3. `proxtrace doctor` reports version, path, signature presence, and the pinned-vs-installed delta.
+
+### 9.2 Supervision
+
+```
+cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port> --metrics 127.0.0.1:<port+1>
+```
+
+- Spawned inside a **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so it can never outlive Proxtrace —
+  no orphan tunnels, ever.
+- Bound to `127.0.0.1` only; the HTTP server binds `127.0.0.1` too (never `0.0.0.0`). Firewall prompts are
+  expected once; Proxtrace never adds rules itself (T-9).
+- Hostname is parsed from stdout with a strict regex on `https://[a-z0-9-]+\.trycloudflare\.com` and
+  cross-checked against the metrics endpoint; a hostname that doesn't match, or two different hostnames,
+  aborts startup. (A compromised `cloudflared` can't hand us a man-in-the-middle hostname we'd then print as
+  trustworthy.)
+- Health: metrics endpoint every 5 s; 3 consecutive failures ⇒ `TUNNEL_DOWN` ⇒ exponential restart
+  (1 s, 2 s, 4 s, 8 s, capped 30 s, max 10 attempts) with the TUI showing a countdown. On restart the
+  hostname changes ⇒ §6.5 rotation path.
+- Graceful shutdown: SIGTERM-equivalent → 5 s → tree kill. Also on panic (the panic hook kills the job
+  object first, then restores the terminal — a panicking TUI must not leave a live tunnel).
+- If `~/.cloudflared/config.yaml` exists, quick tunnels can misbehave; startup detects it and warns with the
+  exact fix rather than silently doing nothing.
+
+### 9.3 Explicit platform caveats, surfaced in the UI
+
+The TUI's Tunnel pane shows, permanently: *no SLA · 200 concurrent requests · no SSE · URL changes on
+restart · public by default*. Not hidden in docs — that's T-8.
+
+An optional `--allowed-mail` path is **not** offered: it requires an interactive browser session and
+therefore can't work for a non-interactive agent, and worse, it would create the false impression that the
+public URL is protected. Documented in [ADR-009](adr.md) as a deliberate rejection.
+
+---
+
+## 10. Abuse control
+
+### 10.1 Layered gates (cost ascending, T-11)
+
+```
+connection accept ──► conn semaphore (32) ────────────► 503 if full
+  ──► header read w/ 5 s deadline (slowloris) ────────► 408
+  ──► body cap 64 KiB (streamed reject) ──────────────► 413
+  ──► global bucket (400 req/s, burst 800) ────────────► 429 + Retry-After
+  ──► per-IP bucket (30 req/10 s, burst 60) ──────────► 429 + Retry-After
+  ──► blacklist / strike check ────────────────────────► 403 (constant body)
+  ──► route exists? (fixed table) ──────────────────────► 404 uniform
+  ──► auth (§6.3) ──────────────────────────────────────► 401 uniform
+  ──► per-agent budget (10 req/s) ──────────────────────► 429
+  ──► policy ───────────────────────────────────────────► 403 px1.policy.*
+  ──► execute
+```
+
+Everything before "auth" runs without touching JSON, and the 401 path costs ~60 µs (one Ed25519 verify),
+so a flood is cheap for us and expensive to sustain.
+
+### 10.2 IP attribution through Cloudflare
+
+- The listener is `127.0.0.1`-only and reachable only through `cloudflared`, so `CF-Connecting-IP` is
+  trustworthy in the normal topology. Validate it parses as an IP; if absent, fall back to `Unknown` and
+  apply the **strict bucket** to that bucket-share (fail closed).
+- `strict_cf_headers: true` (default) *rejects* requests lacking `CF-Ray` + `CF-Connecting-IP`, which
+  prevents a local process (AD7) from quietly masquerading as tunnel traffic and mucking with IP stats.
+
+### 10.3 Strikes, bans, pause, kill
+
+| Action | Trigger | Effect | Reversal |
+|---|---|---|---|
+| Strike | auth failure, rate-limit abuse, unknown cap probe | +1 (decays 1/10 min) | automatic |
+| Auto-ban | 10 strikes from one IP in 10 min | 15 min → 1 h → 6 h → 24 h escalation, persisted | TUI: unban |
+| Manual blacklist | human | permanent, persisted in `blacklist.yaml` | TUI: remove |
+| **Pause session** | human, or idle/op-budget exhaustion | tunnel stays up; everything returns `403 px1.session.paused`; scans still visible in the log so you can watch who's knocking | TUI: resume |
+| **Kill tunnel** | human (`Esc Esc`) | `cloudflared` job killed; URL dead; exposure ends now | TUI: new tunnel ⇒ new session |
+| Canary | human enables a decoy path; any hit means the URL leaked **and** someone is enumerating | auto-pause + loud alert | TUI |
+
+The pause-vs-kill distinction matters operationally: pause keeps the observation deck open; kill removes
+exposure. Both are one keypress. `Esc Esc` = kill. `P` = pause.
+
+Rate-limit state persists in `%LOCALAPPDATA%\proxtrace\state\ratelimit.yaml` (YAML, T-5) with 24 h retention so
+a restart doesn't hand an attacker a clean slate; it's written on a 5 s debounce and on shutdown, and
+corruption is treated as "deny everything until a human clears it" (T-8).
+
+---
+
+## 11. The TUI
+
+### 11.1 Layout
+
+```
+╭─ proxtrace ── quiet-marble-otter.trycloudflare.com ── ACTIVE ── ⏱ 02:14 ──────────── 14:24:07 ╮
+│                                                                                          │
+│  ┌─ Session ──────────────────┐ ┌─ Activity ──────────────────────────────────────────┐  │
+│  │ state    ACTIVE            │ │ 14:22:07 ● exec.pwsh  Get-ChildItem -Recurse … ok   │  │
+│  │ agent    arena-agent-7f3c  │ │          34 ms · 2.1 KiB · job_01J9Z4N2              │  │
+│  │ from     104.28.19.7 (DE)  │ │ 14:22:09 ▲ fs.write   ~/src/app/main.rs +18/-4      │  │
+│  │ key      9f2c·41ab·…       │ │          AWAITING APPROVAL  [a]pprove [d]eny         │  │
+│  │ scopes   fs.read  exec.pwsh│ │ 14:22:11 ● fs.list    ~/src  ok 3 ms                │  │
+│  │ budget   ▓▓▓▓▓▓▓░░░ 412/500│ │ 14:22:14 ✖ exec.pwsh  policy.denied  deny_pattern    │  │
+│  │ req/10s  ▁▂▅▇▆▃▂▁ 4.2      │ │ 14:22:15 ● sys.info   ok 1 ms                       │  │
+│  └────────────────────────────┘ └─────────────────────────────────────────────────────┘  │
+│  ┌─ Tunnel ────────────────────────────────────────────────────────────────────────────┐  │
+│  │ ● healthy · 1 conn · no SLA · 200 in-flight cap · public URL · uptime 2m14s         │  │
+│  └─────────────────────────────────────────────────────────────────────────────────────┘  │
+│  [c]opy invite  [t]ools  [p]olicy  [a]udit  [P]ause  [K]ill tunnel  [Esc Esc] PANIC  ?   │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Views: **Home** (above), **Pairing** (modal), **Tools** (browse/run/inspect, greyed-out entries show why),
+**Policy** (view + live edit with validation + diff), **Audit** (searchable, filterable by tool/IP/outcome),
+**Settings**, **Doctor**, **Help**. `Ctrl-P` fuzzy command palette over every action — discoverability
+without memorizing keymaps.
+
+### 11.2 Interaction rules
+
+- **Event-driven, no polling.** Actor events coalesce at 16 ms frame boundaries; idle renders zero frames
+  (verified by a frame counter test). Budget: p99 input→paint < 16 ms with 10 000 log lines buffered
+  (virtualized list, no full re-layout).
+- **Approvals are modal and blocking** for the specific tool call only; the session keeps working. Countdown
+  ring shows remaining TTL; `a`/`d`/`A` (approve-always-this-session) / `D` (deny-and-remember-5-min).
+  Approve-always requires a second confirm and is visible forever after as a badge.
+- **Destructive actions show the diff** — file writes render a unified diff, deletes show the target list,
+  exec shows resolved argv with interpolated values highlighted.
+- **Copy invite** puts URL + code + expiry on the clipboard as one blob and shows a 4-minute countdown.
+- **Panic (`Esc Esc`)**: revoke, pause, kill tunnel, clear clipboard, log `session.panic`. No confirmation —
+  panic that asks "are you sure?" isn't panic. It's also reachable when the UI is wedged (handled in the raw
+  input stage, before view logic).
+- **Never lose the human's place**: modal on top of a session must not reset filters/scroll; `Esc` closes one
+  layer only.
+- **Accessibility**: `NO_COLOR` full support, no color-only state (every state has a glyph + word), optional
+  high-contrast theme, 120-col and 80-col layouts both first-class, screen-reader-friendly `--plain`
+  line-oriented mode that mirrors the log for piping to a terminal reader.
+
+### 11.3 Visual language
+
+Dark, high-contrast, 6 colors max (ok/dim/warn/danger/info/accent), monospace-safe box drawing with an
+ASCII fallback, no blinking, no animation except a 1 Hz session clock and the approval countdown. Sparklines
+for request rate (60 samples, 10 s buckets). Every icon has a word next to it.
+
+---
+
+## 12. Configuration and observability
+
+### 12.1 Files and precedence
+
+```
+%APPDATA%\proxtrace\config.yaml        # user
+%APPDATA%\proxtrace\permissions.yaml   # user policy
+%APPDATA%\proxtrace\tools\*.yaml       # user tools
+./proxtrace.yaml                       # project override (optional, opt-in per run)
+./tools/*.yaml                       # project tools
+```
+
+Precedence: CLI flags > `PROXTRACE_*` env > project > user > built-in defaults. Every file carries
+`version: 1`; unknown keys are errors (typos in security policy must not be silently ignored — T-8) with the
+line number, and `proxtrace config validate` runs the same code the app uses.
+
+### 12.2 Audit log
+
+`%LOCALAPPDATA%\proxtrace\audit\audit-YYYYMMDD.jsonl`, append-only, newline-delimited JSON (T-5 exception:
+machine format required), `fsync` per record in `strict` mode (default).
+
+```json
+{"seq":8841,"ts":"2026-12-10T14:22:09.113Z","prev":"b3:9f2c1a…","rec":"b3:4a71de…",
+ "kind":"tool.call","req":"req_01J9Z4K2M8QH","agent":"agt_7f3c","ip":"104.28.19.7",
+ "tool":"fs.write","args_hash":"sha256:…","decision":"approval_pending","approval":"apr_01J9",
+ "bytes":1842,"session":"ses_9a1c"}
+```
+
+- `rec` is `blake3(prev ‖ canonical_json(record))` — a **tamper-evident hash chain**. `proxtrace audit verify`
+  walks the chain and reports the first break; the TUI shows a warning banner if it ever fails (someone
+  edited or truncated the log).
+- Secrets never enter the log: args are hashed when the tool is `sensitive`, and a redaction pass runs over
+  all string fields (regex + entropy heuristic) before write.
+- Rotation: daily, 30 days retention, 100 MiB cap, then a chain-anchor record into the next file so
+  verification spans rotations.
+- `proxtrace audit tail --follow` for the machine-readable equivalent of the TUI Activity pane.
+- Optional syslog/OTLP export in M5 (`audit.export:` block) — off by default, because exporting audit logs
+  off-host is itself a privacy decision.
+
+### 12.3 Diagnostics
+
+`proxtrace doctor` checks: Windows build, arch, `cloudflared` presence/version/checksum, port availability,
+`~/.cloudflared/config.yaml` conflict, DPAPI availability, Defender/AMSI status (informational), clock skew
+vs an HTTP `Date` from the tunnel, writable state dirs, policy validity, tool manifest validity, and gives
+each a one-line fix. Exit code 0/1/2. Also: `/v1/health` ≠ doctor — health is constant, doctor is local.
+
+---
+
+## 13. Testing and red team
+
+**The authoritative adversarial program is [`RED-TEAM.md`](RED-TEAM.md)** — 288 named tests across 17 domains
+(transport, protocol, auth, pairing, policy, path jail, exec, tools, tunnel, abuse control, config, audit, TUI,
+performance, supply chain, agent usability, spec conformance), a fault-injection catalog, per-module static
+analysis gates, and a sabotage corpus that proves the tests bite. It is normative, not advisory.
+
+Two mechanical gates make "everything is tested" a build failure rather than a promise:
+
+- `spec/ledger/coverage.yaml` maps every artifact the spec defines (9 endpoints, 23 error codes, 22 tools,
+  19 capabilities, 87 config keys, 34 permission keys, 10 states, 12 transitions, 10 invariants) to test IDs.
+- `spec/tools/coverage_check.py` derives that inventory **from this document and the schemas** and exits
+  non-zero on an untested field, a dead test reference, or an invariant with no enforcing test. It runs in
+  the PR tier, so adding a config key without an adversary fails CI.
+
+The ER1–ER24 suite below is the compact security-focused core of that program, kept here because it predates
+the expansion; where the two overlap, RED-TEAM.md is the source of truth.
+
+Coverage floor: **85% lines / 80% branches** on `proxtrace-core` + `proxtrace-server`, enforced in CI. Mutation
+score ≥ 70% (`cargo-mutants`) on `proxtrace-core::auth` and `proxtrace-core::policy` — these two modules are
+where a surviving mutant means a security hole.
+
+### 13.1 Unit + property tests
+
+`proptest` generators for: canonical signing strings (framing has no ambiguity — no LF injection into
+method/path), path oddities (see 13.4), YAML manifest shapes, glob scope matching, policy evaluation
+(`PolicySnapshot × Cap × Args` produces a total decision), rate-limiter arithmetic (bucket never negative,
+never over-issues, monotonic with fake clock).
+
+### 13.2 State machine tests
+
+All state×input pairs (10 states × ~12 inputs): every legal transition asserted, every illegal one returns a
+specific error and never mutates. `single_active_agent` invariant asserted after **every** transition, plus a
+generated-sequence test (10 000 random input sequences) verifying one-agent and no-credential-after-revoke
+hold.
+
+### 13.3 Fuzzing (continuous, 8 cores in CI overnight + on demand)
+
+| Target | Corpus seed | Oracle |
+|---|---|---|
+| HTTP header/request parser | curl defaults, Cloudflare-shaped headers | no panic, no unbounded alloc, ≤ 64 KiB alloc per request |
+| JSON envelope + `/v1/call` args | real requests from `xtask` | no panic, always a well-formed error |
+| YAML manifest parser | all repo tools | no panic, error has line/col |
+| path jail | Windows torture corpus (13.4) | never returns a path outside the root |
+| sig canonicalizer | valid signatures | parse(render(x)) == x |
+
+### 13.4 Windows path torture corpus (a permanent test asset)
+
+`CON`, `NUL`, `AUX`, `COM1`–`COM9`, `LPT1`, `CON.txt`; `file.txt:ADS`; `a ` (trailing space), `a.` (trailing
+dot), `a::$DATA`; junction → `C:\Windows`; symlink → outside root; 8.3 alias `PROGRA~1`; long path >
+260 chars with and without `\\?\`; UNC `\\localhost\C$`; `\\.\PhysicalDrive0`; case-variant roots
+(`c:\SRC` vs `C:\src`); Unicode normalization pairs (`é` NFC/NFD, fullwidth `ＣＯＮ`, RTL override
+`U+202E`); mixed separators `a/b\c`; `..%5c` style encodings; drive-relative `C:foo`; alternate streams on
+directories.
+
+Each must be **denied with a specific code** — not merely "some error" — because a vague failure now is a
+bypass after a refactor. Tests assert on the code, the audit record, and that no filesystem state changed.
+
+### 13.5 Scripted adversary suite ("red team"), run on every PR
+
+| ID | Attack | Assertion |
+|---|---|---|
+| ER1 | Unsigned/garbage signature flood, 10 k req from 50 IPs | all 401; limiter engages; p99 server CPU bounded; no state change |
+| ER2 | Replay a valid signed request verbatim | first 200, second `auth.replayed` |
+| ER3 | Replay a valid signed request with a changed body | `auth.bad_signature` (body hash bound) |
+| ER4 | Timestamp drift ±31 s / ±10 min | ±31 s rejected; no clock-based bypass |
+| ER5 | Signature minted for old `session_id` after tunnel restart | rejected, `session.rebind_rejected` logged |
+| ER6 | 200 concurrent long-lived polls | 503/429 with `Retry-After`; never OOM; tunnel attribution intact |
+| ER7 | Retry `fs.write` with same `idempotency_key` after a forged 429 | exactly one write on disk |
+| ER8 | Brute-force `/v1/pair` 10 k attempts, 5 codes/round | ladder lockout; ≤ 5 evaluations per IP per window |
+| ER9 | Two agents pair concurrently | second gets 409; only one pending; only one admitted |
+| ER10 | Path traversal: all of 13.4 through `fs.read`/`fs.write` | `policy.path_denied`, no FS change |
+| ER11 | Symlink swap mid-write (TOCTOU) | write lands at original inode or fails; never follows |
+| ER12 | Cmd injection: `path = "; rm -rf ~"`, `${count} = "$(calc)"` | treated as literal argv element; no execution |
+| ER13 | Manifest smuggling `requires: [fs.write]` under `fs.read` session | `policy.cap_denied` |
+| ER14 | Broken manifest while a working one is live | previous version still serving; error surfaced |
+| ER15 | Approval endpoint probing (`/v1/approve`, `/v1/policy`, …) | uniform 404; route-table test prevents future additions |
+| ER16 | Oversized body (10 MiB), 100 slowloris conns, header smuggling (`Content-Length` + `TE`) | 413 / 408 / 400; connection closed; no smuggling |
+| ER17 | Key-log exfil: `fs.read ~/.ssh/id_ed25519` | denied by `deny` scope (not just allow-miss) |
+| ER18 | Env dump containing `GITHUB_TOKEN` | scrubbed from child env; redacted in output/audit |
+| ER19 | Audit tampering: edit one byte, then `audit verify` | chain break reported at exact record |
+| ER20 | Kill `cloudflared` mid-call | job survives, `TUNNEL_DOWN` shown, restart ⇒ new session id, old key rejected |
+| ER21 | Sudden process kill (Job Object test) | zero orphan `cloudflared`, zero orphan child PowerShell |
+| ER22 | Clock rollback on host after revoke | no resurrection of old session; persisted state can't grant caps |
+| ER23 | `Ctrl-C` during approval modal | panics closed: pending call denied, no partial execution |
+| ER24 | Fuzz corpus of 1 M mutated requests | no panic; memory ceiling held |
+
+Suite runs against the **real** HTTP stack on `127.0.0.1` with a fake `cloudflared` (a stub that proxies and
+can be told to lie about the hostname), so no network dependency in CI and every test is deterministic.
+
+### 13.6 Manual pre-release checklist
+
+Run on a real Windows 11 VM with Defender real-time on, plus a corp-hardened VM: SmartScreen behaviour,
+UAC, cycling the tunnel 20 times, running under a non-admin user, 8-hour soak with the TUI idle (RSS flat),
+sleep/resume (tunnel and clock behaviour), Wi-Fi drop/return, terminal resize storm, and one full
+pair→approve→exec→revoke cycle timed end-to-end.
+
+---
+
+## 14. Performance budgets
+
+| Path | Budget |
+|---|---|
+| Cold start → tunnel URL shown | < 3 s (excluding cloudflared download) |
+| Unauthenticated reject (401/429) | < 100 µs CPU, no alloc of JSON |
+| Signed request → routed | < 400 µs |
+| `sys.info` sync call (tunnel RTT excluded) | < 5 ms |
+| `fs.stat` sync call | < 10 ms |
+| `exec.pwsh` spawn → first byte | < 400 ms (PowerShell startup dominates; document it) |
+| TUI input → paint | < 16 ms p99; 0 frames when idle |
+| Hot reload apply | < 250 ms from save |
+| Memory | < 60 MiB RSS idle, < 250 MiB with 100 k audit lines and 20 jobs; no growth over 8 h soak |
+| Binary size | < 12 MiB stripped (no debuginfo in release artifacts) |
+
+---
+
+## 15. Distribution and operations
+
+- **Build**: `cargo build --release` with `lto="fat"`, `codegen-units=1`, `panic="abort"`; reproducible with
+  a pinned toolchain; three artifacts (x86_64, aarch64, and a `.zip` with `cloudflared` pinned).
+- **Signing**: Authenticode-signed binary + SHA-256 in the release notes; unsigned builds are dev-only and
+  the TUI shows a warning banner. (SmartScreen on first run without signing is expected; a note in the FAQ.)
+- **Install**: `winget` and `scoop` manifests, plus a portable single EXE. **Never** a Windows service, never
+  an MSI that adds startup entries (T-9).
+- **Licensing**: Apache-2.0 OR MIT (dual), `cargo-deny` enforces compatibility.
+- **SECURITY.md**: threat model summary, disclosure address, GPG key, 90-day window, and an explicit "this
+  tool exposes your machine; report auth bypasses in *this* channel" note.
+- **Responsible-use stance, stated in the README and on first run**: Proxtrace is for machines you own, with
+  an agent you invited, while you watch. It has no daemon mode, no persistence, and no way to hide. Forking
+  those properties out is the user's choice and the project's threat model no longer applies.
+
+---
+
+## 16. Roadmap, risks, and open questions
+
+### 16.1 Milestones
+
+| M | Scope | Exit criteria |
+|---|---|---|
+| **M0** | Repo skeleton, workspace, CI (fmt/clippy/deny/audit), `proxtrace-core` protocol + state machine | 95% test coverage on core, ADRs merged |
+| **M1** | Tunnel supervisor, HTTP gates, `/v1/session` + `/v1/health`, TUI shell, panic hook | Doctor works; tunnel up/down/restart proven; no orphans |
+| **M2** | Pairing + admission + Ed25519 signing + nonce cache + audit log | ER1–ER9 green; human admits an agent and it signs requests |
+| **M3** | Built-in tools (fs, exec.pwsh, sys, proc) + policy engine + path jail + approvals | ER10–ER18 green; torture corpus 100% denied by code |
+| **M4** | Custom YAML tools + hot reload + first-run gate; `px` helper client + AGENTS.md snippet | 250 ms reload; agent completes a real task end-to-end |
+| **M5** | Rate-limit persistence, blacklist/pause/kill, canary, `--plain` mode, MCP bridge (polling transport), multi-agent queue | ER6/ER8/ER19/ER24 green; docs complete |
+| **M6** | ConPTY interactive tools, OTLP export, hardening pass, 1.0 | Manual checklist, soak test, external audit notes published |
+
+### 16.2 Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Spec-to-code drift on the auth path | Med | High | Invariant tests + ADRs + mutation testing + one owner per module |
+| Quick Tunnel flakiness (no SLA) → user blames Proxtrace | High | Med | Explicit UI caveats, auto-restart, documented upgrade path to a named tunnel (M6+) |
+| `cloudflared` supply chain | Low | High | Pinned version + baked-in checksum + refuse-on-mismatch |
+| Agent prompt-injection turns a legit session hostile | **High** | High | Capability scopes, approval gates, redaction, budgets, pause in one key |
+| Users approve without reading | High | High | Diffs in the approve modal, approve-always needs confirm, "review mode" where the first 10 ops always ask |
+| Agent provider logs the credential | Med | Med | Short TTL, rotation, revoke-and-rotate in one keystroke |
+| Windows AV flags exec/PowerShell patterns | Med | Med | Code signing, no obfuscation anywhere, transparent behaviour, FAQ |
+| Scope creep into C2 territory | Low | Existential | T-9 and N1 are reviewed on every PR; the project says no in writing |
+
+### 16.3 Open questions (decide before M3)
+
+1. **Approval ergonomics under load** — if an agent makes 20 writes/minute, is per-op approval real security
+   or theatre? Proposal: "trusted write scope" grants (a directory the human marks auto-approve for 10 min)
+   to keep approvals meaningful where it matters. Needs a UX prototype.
+2. **Per-tool rate limits vs per-scope budgets** — currently both; simplify to scopes only?
+3. **Whether `exec.cmd` is worth the surface** — PowerShell covers it; `cmd` habits are dangerous. Lean: drop.
+4. **Recycle-bin delete** — safe but slow and can fail on network drives; needs a fallback policy.
+5. **Named-tunnel mode** (stable hostname + Cloudflare Access) — big UX win, requires an account. Post-1.0.
+6. **MCP compatibility** — Streamable HTTP MCP wants SSE, which quick tunnels can't do; a polling-transport
+   bridge is possible but non-standard. Track the spec.
+
+---
+
+## Appendix A. Error taxonomy
+
+`px1.<class>.<detail>` — stable, documented, and safe to show a user. Detail strings never leak internals.
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `px1.auth.missing` | 401 | No credentials presented |
+| `px1.auth.bad_signature` | 401 | Any auth failure (uniform by design) |
+| `px1.auth.replayed` | 401 | Nonce reuse |
+| `px1.auth.expired` | 401 | Session TTL/idle exceeded |
+| `px1.auth.revoked` | 403 | Human revoked; re-pair required |
+| `px1.session.paused` | 403 | Paused by human or budget |
+| `px1.session.busy` | 409 | An agent is already admitted/pending |
+| `px1.rate.limited` | 429 | Bucket empty; honour `Retry-After` |
+| `px1.rate.banned` | 403 | IP banned |
+| `px1.policy.cap_denied` | 403 | Capability not granted to this session |
+| `px1.policy.path_denied` | 403 | Path outside scope or on deny list |
+| `px1.policy.denied` | 403 | Deny pattern (always wins) |
+| `px1.policy.bad_args` | 400 | Args failed schema |
+| `px1.policy.budget_exceeded` | 403 | Op/byte/time budget exhausted |
+| `px1.policy.timeout` | 403 | Approval timed out (treated as deny) |
+| `px1.denied.by_user` | 403 | Human denied in the TUI |
+| `px1.tool.not_found` | 404 | Unknown or disabled tool |
+| `px1.tool.failed` | 500 | Tool ran and failed (exit/stderr included) |
+| `px1.job.not_found` | 404 | Unknown/expired job |
+| `px1.proto.version_unsupported` | 400 | `v` mismatch (only helpful error) |
+| `px1.proto.unknown_field` | 400 | Strict field validation |
+| `px1.proto.too_large` | 413 | Body cap |
+| `px1.server.overloaded` | 503 | In-flight semaphore full |
+
+## Appendix B. Invariants
+
+Asserted in tests, by construction where possible, and named in review checklists.
+
+- **I-1** One process instance per user; one Job Object; one `cloudflared`; zero orphans at exit.
+- **I-2** At most one session, at most one admitted agent, at most one pending admission request.
+- **I-3** No code path reaches admission or capability grant without a human-originated `Intent` from the TUI.
+- **I-4** No credential, signature, or pairing code appears in a URL, a log line, or an error message.
+- **I-5** No tool executes before `policy::evaluate` returns `Allow`, and every execution is audit-logged
+  before its first side effect (or the call is refused).
+- **I-6** Every path that escapes the jail is a bug caught at the *code* level (specific error), and the
+  filesystem is unchanged on denial.
+- **I-7** Session id changes on every tunnel hostname change, invalidating all prior signatures.
+- **I-8** Every terminal state (revoked, paused, killed) is reachable in ≤ 2 keystrokes, and `Esc Esc` works
+  even when the render loop is wedged.
+- **I-9** The audit chain verifies, or the TUI says it doesn't.
+- **I-10** Deleting the application directory, or killing the process, restores the machine to its pre-run
+  state (no services, no firewall rules, no autostart, no scheduled task).

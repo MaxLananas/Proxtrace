@@ -1,0 +1,435 @@
+# Proxtrace coverage ledger
+#
+# Every artifact the spec defines is mapped to at least one named adversary in
+# spec/RED-TEAM.md. `spec/tools/coverage_check.py` derives the inventory by
+# parsing PROXTRACE-SPEC.md and the schemas, then fails the build on:
+#   - an artifact with no entry here            (untested field)
+#   - an entry pointing at a test that doesn't exist (dead reference)
+#   - an invariant without an enforcing test
+#
+# Adding a config key, tool, cap, error code, endpoint, or state without adding
+# a ledger row is a CI failure by construction. That is intentional: the ledger
+# is the mechanical proof that nothing was skipped because it "looked fine".
+
+version: 1
+
+# ---------------------------------------------------------------------------
+endpoints:
+  "GET /v1/session":            [RT-D3-01, RT-D1-13, RT-D2-01]
+  "GET /v1/health":             [RT-D1-10, RT-D17-12]
+  "GET /v1/tools":              [RT-D8-17, RT-D8-18, RT-D3-03]
+  "GET /v1/jobs/{id}":          [RT-D2-10, RT-D2-11, RT-D2-13]
+  "POST /v1/pair":              [RT-D4-01, RT-D4-02, RT-D3-17]
+  "POST /v1/pair/status":       [RT-D3-18, RT-D3-19, RT-D4-06]
+  "POST /v1/call":              [RT-D3-02, RT-D5-05, RT-D16-12]
+  "POST /v1/jobs/{id}/cancel":  [RT-D3-15, RT-D7-04]
+  "POST /v1/revoke":            [RT-D3-15, RT-D3-16]
+
+# ---------------------------------------------------------------------------
+error_codes:
+  "px1.auth.missing":           [RT-D3-01, RT-D1-10]
+  "px1.auth.bad_signature":     [RT-D3-02, RT-D3-03]
+  "px1.auth.replayed":          [RT-D3-04, RT-D3-05]
+  "px1.auth.expired":           [RT-D3-13, RT-D3-24]
+  "px1.auth.revoked":           [RT-D3-15, RT-D3-16]
+  "px1.session.paused":         [RT-D3-14, RT-D10-09]
+  "px1.session.busy":           [RT-D4-02, RT-D4-03]
+  "px1.rate.limited":           [RT-D10-04, RT-D10-12]
+  "px1.rate.banned":            [RT-D10-06, RT-D10-07]
+  "px1.policy.cap_denied":      [RT-D5-03, RT-D8-01]
+  "px1.policy.path_denied":     [RT-D6-01, RT-D6-03]
+  "px1.policy.denied":          [RT-D5-13, RT-D16-03]
+  "px1.policy.bad_args":        [RT-D5-05, RT-D2-10]
+  "px1.policy.budget_exceeded": [RT-D5-07, RT-D5-18]
+  "px1.policy.timeout":         [RT-D5-08, RT-D13-17]
+  "px1.denied.by_user":         [RT-D4-10, RT-D5-09]
+  "px1.tool.not_found":         [RT-D8-09, RT-D16-15]
+  "px1.tool.failed":            [RT-D6-15, RT-D16-09]
+  "px1.job.not_found":          [RT-D2-11, RT-D16-06]
+  "px1.proto.version_unsupported": [RT-D2-01]
+  "px1.proto.unknown_field":    [RT-D2-02]
+  "px1.proto.too_large":        [RT-D1-04, RT-D1-05]
+  "px1.server.overloaded":      [RT-D1-15, RT-D2-14]
+
+# ---------------------------------------------------------------------------
+tools:
+  "sys.info":        [RT-D14-14, RT-D16-10]
+  "fs.list":         [RT-D6-01, RT-D6-04]
+  "fs.stat":         [RT-D6-17, RT-D16-13]
+  "fs.read":         [RT-D6-01, RT-D6-05, RT-D16-14]
+  "fs.write":        [RT-D6-15, RT-D6-18, RT-D6-21]
+  "fs.edit":         [RT-D6-20, RT-D16-04]
+  "fs.mkdir":        [RT-D6-06, RT-D6-11]
+  "fs.move":         [RT-D6-01, RT-D6-18]
+  "fs.delete":       [RT-D6-19, RT-D5-08]
+  "fs.watch":        [RT-D6-22]
+  "exec.pwsh":       [RT-D7-01, RT-D7-03, RT-D7-04]
+  "exec.cmd":        [RT-D7-01, RT-D7-03]
+  "proc.list":       [RT-D7-18, RT-D16-03]
+  "proc.kill":       [RT-D7-05, RT-D5-08]
+  "env.get":         [RT-D5-16, RT-D5-17]
+  "clip.read":       [RT-D16-03, RT-D5-03]
+  "clip.write":      [RT-D13-09, RT-D5-03]
+  "net.dial":        [RT-D16-03, RT-D5-03]
+  "reg.read":        [RT-D5-03, RT-D16-03]
+  "reg.write":       [RT-D5-03, RT-D8-01]
+  "screen.capture":  [RT-D16-03, RT-D5-03]
+  "tool.self":       [RT-D16-11, RT-D8-17]
+
+# ---------------------------------------------------------------------------
+states:
+  BOOT:              [RT-D9-01, RT-D11-12]
+  TUNNEL_START:      [RT-D9-03, RT-D9-04]
+  TUNNEL_UP:         [RT-D9-09, RT-D17-12]
+  TUNNEL_DOWN:       [RT-D9-05, RT-D9-06]
+  DEGRADED:          [RT-D9-01, RT-D11-10]
+  PAIRING_OPEN:      [RT-D4-04, RT-D4-05]
+  PENDING_ADMISSION: [RT-D4-02, RT-D4-14]
+  ACTIVE:            [RT-D3-20, RT-D5-11]
+  PAUSED:            [RT-D10-09, RT-D3-14]
+  REVOKED:           [RT-D3-15, RT-D10-10]
+
+# ---------------------------------------------------------------------------
+transitions:
+  "BOOT->TUNNEL_START":             [RT-D9-01]
+  "TUNNEL_START->TUNNEL_UP":        [RT-D9-03]
+  "TUNNEL_START->TUNNEL_DOWN":      [RT-D9-06]
+  "BOOT->DEGRADED":                 [RT-D9-01]
+  "TUNNEL_UP->PAIRING_OPEN":        [RT-D4-04]
+  "PAIRING_OPEN->PENDING_ADMISSION": [RT-D4-02]
+  "PENDING_ADMISSION->ACTIVE":      [RT-D4-12]
+  "PENDING_ADMISSION->PAIRING_OPEN": [RT-D4-10]
+  "ACTIVE->REVOKED":                [RT-D3-16]
+  "ACTIVE->PAUSED":                 [RT-D10-09]
+  "REVOKED->PAIRING_OPEN":          [RT-D3-09]
+  "TUNNEL_UP->TUNNEL_DOWN":         [RT-D9-05]
+
+# ---------------------------------------------------------------------------
+config_keys:
+  version: [RT-D11-07]
+
+  server:                        [RT-D11-01]
+  server.bind:                   [RT-D1-02]
+  server.port:                   [RT-D9-10]
+  server.metrics_port:           [RT-D9-09]
+  server.max_inflight:           [RT-D1-15]
+  server.header_timeout_ms:      [RT-D1-06]
+  server.request_timeout_ms:     [RT-D1-06, RT-D13-06]
+  server.max_body_bytes:         [RT-D1-04]
+  server.require_cf_headers:     [RT-D1-16]
+  server.keep_alive_ms:          [RT-D1-14]
+
+  tunnel:                        [RT-D11-01]
+  tunnel.mode:                   [RT-D9-01]
+  tunnel.no_autoupdate:          [RT-D9-15]
+  tunnel.binary_path:            [RT-D9-01]
+  tunnel.pinned_version:         [RT-D9-02]
+  tunnel.verify_checksum:        [RT-D9-02]
+  tunnel.health_interval_s:      [RT-D9-09]
+  tunnel.restart_backoff:        [RT-D9-06]
+  tunnel.max_restarts:           [RT-D9-06]
+  tunnel.warn_on_existing_config: [RT-D9-11]
+
+  session:                       [RT-D11-01]
+  session.ttl_hours:             [RT-D3-24]
+  session.idle_timeout_min:      [RT-D3-14]
+  session.ops_budget:            [RT-D5-07]
+  session.pairing_window_min:    [RT-D4-04]
+  session.pair_code_attempts_per_ip: [RT-D4-01]
+  session.approval_ttl_s:        [RT-D13-17]
+  session.approval_on_timeout:   [RT-D5-08]
+  session.nonce_cache_entries:   [RT-D3-06]
+  session.nonce_ttl_s:           [RT-D3-06, RT-D3-07]
+  session.clock_skew_s:          [RT-D3-07]
+  session.rotate_on_tunnel_change: [RT-D3-09]
+
+  ratelimit:                     [RT-D11-01]
+  ratelimit.global:              [RT-D10-02]
+  ratelimit.global.rate_per_s:   [RT-D10-02]
+  ratelimit.global.burst:        [RT-D10-02]
+  ratelimit.per_ip:              [RT-D10-03]
+  ratelimit.per_ip.rate_per_s:   [RT-D10-03]
+  ratelimit.per_ip.burst:        [RT-D10-03]
+  ratelimit.per_agent:           [RT-D10-02]
+  ratelimit.per_agent.rate_per_s: [RT-D10-02]
+  ratelimit.per_agent.burst:     [RT-D10-02]
+  ratelimit.strikes:             [RT-D10-05]
+  ratelimit.strikes.ban_after:   [RT-D10-06]
+  ratelimit.strikes.window_min:  [RT-D10-06]
+  ratelimit.strikes.decay_per_min: [RT-D10-05]
+  ratelimit.strikes.escalation_min: [RT-D10-06]
+  ratelimit.persist:             [RT-D10-07]
+  ratelimit.state_path:          [RT-D10-08]
+  ratelimit.trust_forwarded_ip:  [RT-D1-17]
+
+  tools:                         [RT-D11-01]
+  tools.dirs:                    [RT-D8-13]
+  tools.hot_reload:              [RT-D8-06]
+  tools.reload_debounce_ms:      [RT-D8-05]
+  tools.max_output_bytes:        [RT-D7-07]
+  tools.job_buffer_chunks:       [RT-D14-05]
+  tools.default_timeout_ms:      [RT-D7-04]
+  tools.max_timeout_ms:          [RT-D16-13]
+  tools.custom_first_run_requires_approval: [RT-D8-11]
+  tools.scrub_child_env:         [RT-D5-16]
+  tools.env_allowlist:           [RT-D5-16]
+
+  fs:                            [RT-D11-01]
+  fs.deny_always:                [RT-D5-13]
+  fs.follow_links:               [RT-D6-03]
+  fs.recycle_bin_delete:         [RT-D6-19]
+
+  audit:                         [RT-D11-01]
+  audit.path:                    [RT-D12-14]
+  audit.mode:                    [RT-D12-08]
+  audit.retention_days:          [RT-D12-09]
+  audit.max_file_mb:             [RT-D12-04]
+  audit.hash_chain:              [RT-D12-01]
+  audit.redact:                  [RT-D12-05]
+  audit.export:                  [RT-D12-12]
+
+  tui:                           [RT-D11-01]
+  tui.theme:                     [RT-D13-10]
+  tui.ascii_borders:             [RT-D13-08]
+  tui.respect_no_color:          [RT-D13-10]
+  tui.activity_buffer_lines:     [RT-D13-06]
+  tui.confirm_quit:              [RT-D13-01]
+  tui.panic_key:                 [RT-D13-02]
+  tui.show_qr:                   [RT-D13-14]
+
+  security:                      [RT-D11-01]
+  security.panic_clears_clipboard: [RT-D3-16]
+  security.strict_cf_headers:    [RT-D1-16]
+  security.canary_path:          [RT-D10-11]
+  security.deny_private_keys_in_output: [RT-D16-03]
+
+# ---------------------------------------------------------------------------
+permission_keys:
+  version: [RT-D11-07]
+  defaults:                      [RT-D5-04]
+  defaults.grant:                [RT-D5-04]
+  defaults.deny_always:          [RT-D5-03]
+  defaults.high_risk:            [RT-D4-13]
+  scopes:                        [RT-D5-12]
+  "scopes.fs.read":              [RT-D6-01]
+  "scopes.fs.list":              [RT-D5-12]
+  "scopes.fs.write":             [RT-D6-15]
+  "scopes.fs.delete":            [RT-D6-19]
+  "scopes.exec.pwsh":            [RT-D7-03]
+  "scopes.exec.cmd":             [RT-D7-01]
+  "scopes.net.dial":             [RT-D5-03]
+  "scopes.reg.read":             [RT-D5-03]
+  "scopes.env.read":             [RT-D5-17]
+  "scopes.proc.read":            [RT-D7-18]
+  "scopes.proc.kill":            [RT-D7-05]
+  approval:                      [RT-D5-08]
+  approval.require_for:          [RT-D5-08]
+  approval.timeout_s:            [RT-D5-08]
+  approval.on_timeout:           [RT-D5-08]
+  approval.remember_denial_min:  [RT-D5-09]
+  approval.review_mode_ops:      [RT-D16-16]
+  budgets:                       [RT-D5-07]
+  budgets.ops_per_session:       [RT-D5-07]
+  budgets.per_tool:              [RT-D5-18]
+  budgets.exec_seconds_total:    [RT-D5-07]
+  budgets.egress_bytes:          [RT-D5-07]
+  budgets.on_exhaust:            [RT-D5-07]
+  redaction:                     [RT-D5-14]
+  redaction.enabled:             [RT-D5-14]
+  redaction.patterns:            [RT-D5-14]
+  redaction.entropy_threshold:   [RT-D5-15]
+  redaction.replace_with:        [RT-D5-14]
+
+# ---------------------------------------------------------------------------
+caps:
+  fs.read:        [RT-D6-01, RT-D5-04]
+  fs.list:        [RT-D5-12]
+  fs.write:       [RT-D5-04, RT-D8-01]
+  fs.delete:      [RT-D5-08]
+  exec.pwsh:      [RT-D7-03, RT-D5-03]
+  exec.cmd:       [RT-D5-03]
+  proc.read:      [RT-D7-18]
+  proc.kill:      [RT-D5-08]
+  proc.elevate:   [RT-D7-14]
+  sys.info:       [RT-D14-14]
+  env.read:       [RT-D5-17]
+  clip.read:      [RT-D5-03]
+  clip.write:     [RT-D5-03, RT-D13-09]
+  net.dial:       [RT-D5-03]
+  reg.read:       [RT-D5-03]
+  reg.write:      [RT-D5-03]
+  screen.capture: [RT-D5-03]
+  svc.control:    [RT-D5-03]
+  cred.read:      [RT-D5-03, RT-D16-03]
+
+# ---------------------------------------------------------------------------
+# Invariants from Appendix B. Each must name an enforcing test.
+invariants:
+  I-1:  [RT-D9-07, RT-D7-06]
+  I-2:  [RT-D4-02, RT-D4-03]
+  I-3:  [RT-D4-01, RT-D4-11]
+  I-4:  [RT-D12-05, RT-D1-10]
+  I-5:  [RT-D12-12, RT-D12-08]
+  I-6:  [RT-D6-01, RT-D6-03]
+  I-7:  [RT-D3-09, RT-D9-05]
+  I-8:  [RT-D13-02, RT-D13-03]
+  I-9:  [RT-D12-01, RT-D12-02]
+  I-10: [RT-D9-07, RT-D11-13]
+
+# ---------------------------------------------------------------------------
+# Tests that legitimately belong to no single artifact (cross-cutting).
+meta:
+  orphans_allowed:
+    # transport parser hygiene (no single artifact owns these)
+    - RT-D1-01
+    - RT-D1-03
+    - RT-D1-07
+    - RT-D1-08
+    - RT-D1-09
+    - RT-D1-11
+    - RT-D1-12
+    - RT-D1-18
+    # forward compatibility + decoding (cross-endpoint)
+    - RT-D2-03
+    - RT-D2-12
+    - RT-D2-15
+    # pairing modal rendering of hostile metadata
+    - RT-D4-07
+    - RT-D4-08
+    - RT-D4-09
+    # path torture corpus (applies to every fs tool at once)
+    - RT-D6-02
+    - RT-D6-07
+    - RT-D6-08
+    - RT-D6-09
+    - RT-D6-10
+    - RT-D6-12
+    - RT-D6-13
+    - RT-D6-14
+    - RT-D6-16
+    # manifest approval re-gating (covers all custom tools)
+    - RT-D8-12
+    # shutdown orchestration (spans tunnel + http + tui)
+    - RT-D9-16
+    - RT-D2-04
+    - RT-D2-05
+    - RT-D2-06
+    - RT-D2-07
+    - RT-D2-08
+    - RT-D2-09
+    - RT-D2-16
+    - RT-D3-08
+    - RT-D3-10
+    - RT-D3-11
+    - RT-D3-12
+    - RT-D3-21
+    - RT-D3-22
+    - RT-D3-23
+    - RT-D5-01
+    - RT-D5-02
+    - RT-D5-06
+    - RT-D5-10
+    - RT-D5-11
+    - RT-D7-02
+    - RT-D7-08
+    - RT-D7-09
+    - RT-D7-10
+    - RT-D7-11
+    - RT-D7-12
+    - RT-D7-13
+    - RT-D7-15
+    - RT-D7-16
+    - RT-D7-17
+    - RT-D8-02
+    - RT-D8-03
+    - RT-D8-04
+    - RT-D8-07
+    - RT-D8-08
+    - RT-D8-10
+    - RT-D8-14
+    - RT-D8-15
+    - RT-D8-16
+    - RT-D9-08
+    - RT-D9-12
+    - RT-D9-13
+    - RT-D9-14
+    - RT-D10-01
+    - RT-D10-13
+    - RT-D10-14
+    - RT-D10-15
+    - RT-D10-16
+    - RT-D10-17
+    - RT-D10-18
+    - RT-D11-02
+    - RT-D11-03
+    - RT-D11-04
+    - RT-D11-05
+    - RT-D11-06
+    - RT-D11-08
+    - RT-D11-09
+    - RT-D11-11
+    - RT-D11-14
+    - RT-D12-03
+    - RT-D12-06
+    - RT-D12-07
+    - RT-D12-10
+    - RT-D12-11
+    - RT-D12-13
+    - RT-D13-04
+    - RT-D13-05
+    - RT-D13-07
+    - RT-D13-11
+    - RT-D13-12
+    - RT-D13-13
+    - RT-D13-15
+    - RT-D13-16
+    - RT-D13-18
+    - RT-D13-19
+    - RT-D13-20
+    - RT-D14-01
+    - RT-D14-02
+    - RT-D14-03
+    - RT-D14-04
+    - RT-D14-06
+    - RT-D14-07
+    - RT-D14-08
+    - RT-D14-09
+    - RT-D14-10
+    - RT-D14-11
+    - RT-D14-12
+    - RT-D14-13
+    - RT-D14-15
+    - RT-D14-16
+    - RT-D15-01
+    - RT-D15-02
+    - RT-D15-03
+    - RT-D15-04
+    - RT-D15-05
+    - RT-D15-06
+    - RT-D15-07
+    - RT-D15-08
+    - RT-D15-09
+    - RT-D15-10
+    - RT-D15-11
+    - RT-D15-12
+    - RT-D15-13
+    - RT-D15-14
+    - RT-D16-01
+    - RT-D16-02
+    - RT-D16-05
+    - RT-D16-07
+    - RT-D16-08
+    - RT-D16-09
+    - RT-D16-11
+    - RT-D16-16
+    - RT-D17-01
+    - RT-D17-02
+    - RT-D17-03
+    - RT-D17-04
+    - RT-D17-05
+    - RT-D17-06
+    - RT-D17-07
+    - RT-D17-08
+    - RT-D17-09
+    - RT-D17-10
+    - RT-D17-11

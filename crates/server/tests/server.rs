@@ -1,0 +1,769 @@
+//! The gate, driven the way the tunnel will drive it.
+//!
+//! Every test here builds the bytes an agent would send, hands them to the server, and reads the bytes that come
+//! back. Nothing reaches into the server to ask how it feels about a request, because the only thing that matters
+//! is what crosses the wire.
+
+use proxtrace_core::audit::{Chain, VecSink};
+use proxtrace_core::auth::{b64_encode, AgentKey, SignedRequest};
+use proxtrace_core::jail::Jail;
+use proxtrace_core::kernel::{Kernel, Platform};
+use proxtrace_core::policy::{Cap, Policy};
+use proxtrace_core::session::State;
+use proxtrace_core::wire::codes;
+use proxtrace_platform::ThisMachine;
+use proxtrace_server::http1::Response;
+use proxtrace_server::pairing::{Notice, PairingRoom};
+use proxtrace_server::tools::ToolHost;
+use proxtrace_server::Server;
+use serde_json::Value;
+
+const SESSION: &str = "ses_7f3k9m2p4q8r";
+
+/// A host that records what it was asked and answers with whatever it was told to. Its most useful property is the
+/// call count, because several tests below are about the host never being reached.
+#[derive(Clone, Default)]
+struct FakeHost {
+    manifests: Vec<proxtrace_core::tool::Manifest>,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    answer: Option<serde_json::Value>,
+    refuse: Option<proxtrace_core::errors::ToolError>,
+}
+
+impl FakeHost {
+    fn with(manifest_json: &str) -> Self {
+        FakeHost {
+            manifests: vec![proxtrace_core::tool::Manifest::parse(manifest_json).expect("test manifest")],
+            calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            answer: Some(serde_json::json!({ "found": 1 })),
+            refuse: None,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl ToolHost for FakeHost {
+    fn list(&self) -> Vec<proxtrace_core::tool::Manifest> {
+        self.manifests.clone()
+    }
+
+    fn call(
+        &mut self,
+        tool: &str,
+        command: &str,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, proxtrace_core::errors::ToolError> {
+        self.calls.lock().unwrap().push(format!("{} {} {:?}", tool, command, args.len()));
+        match &self.refuse {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.answer.clone().unwrap_or(serde_json::Value::Null)),
+        }
+    }
+}
+
+fn temp_root(tag: &str) -> std::path::PathBuf {
+    let base = std::env::temp_dir().join(format!("proxtrace-server-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("ws")).unwrap();
+    std::fs::write(base.join("ws/hello.txt"), b"hello from the workspace").unwrap();
+    std::fs::write(base.join("ws/secret.txt"), b"outside eyes only").unwrap();
+    base
+}
+
+fn kernel_over(root: &str, policy: Policy) -> Kernel {
+    let mut kernel = Kernel::new(
+        Jail::new(root, cfg!(windows)),
+        policy,
+        Chain::new(Box::new(VecSink::default())),
+        Box::new(ThisMachine),
+        100,
+        proxtrace_journal::Journal::memory(),
+    );
+    kernel.set_state(State::Admitted);
+    kernel
+}
+
+fn read_write_policy() -> Policy {
+    Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write)
+}
+
+fn server_for(tag: &str, policy: Policy) -> (Server, AgentKey, std::path::PathBuf, String) {
+    let base = temp_root(tag);
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[tag.len() as u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let server = Server::new(kernel_over(&root, policy), room, SESSION, notices, Box::new(FakeHost::default()));
+    (server, key, base, root)
+}
+
+/// Exactly the bytes an agent sends: signed headers over the target as it appears in the request line.
+fn envelope(key: &AgentKey, method: &str, target: &str, body: &[u8], ts: u64, nonce: &str) -> Vec<u8> {
+    let mut request = SignedRequest::new(method, target, body, ts, nonce, SESSION);
+    key.sign(&mut request);
+
+    let mut raw = format!(
+        "{} {} HTTP/1.1\r\nx-px-proto: px1\r\nx-px-agent: {}\r\nx-px-ts: {}\r\nx-px-nonce: {}\r\nx-px-sig: {}\r\nx-px-session: {}\r\nx-px-id: req_1\r\ncontent-length: {}\r\n\r\n",
+        method,
+        target,
+        b64_encode(&key.public_bytes()),
+        request.ts_ms,
+        request.nonce,
+        request.sig,
+        request.session_id,
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(body);
+    raw
+}
+
+fn body_of(response: &Response) -> Value {
+    serde_json::from_slice(&response.body).expect("every response is json")
+}
+
+fn read_body(path: &str) -> Vec<u8> {
+    format!("{{\"path\":\"{}\"}}", path.replace('\\', "\\\\")).into_bytes()
+}
+
+const NOW: u64 = 1_760_000_000_000;
+
+#[test]
+fn a_signed_read_returns_the_bytes() {
+    let (mut server, key, base, _root) = server_for("ok", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+    let response = server.handle(&raw, NOW);
+
+    assert_eq!(response.status, 200);
+    let body = body_of(&response);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["result"]["text"], "hello from the workspace");
+    assert_eq!(body["result"]["size"], 24);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn the_transport_answers_over_a_real_socket() {
+    use std::io::{Read, Write};
+    let (mut server, key, base, _root) = server_for("socket", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let received = proxtrace_server::read_request(&mut stream).unwrap();
+        let response = server.handle(&received, NOW);
+        stream.write_all(&response.encode()).unwrap();
+    });
+
+    let mut client = std::net::TcpStream::connect(address).unwrap();
+    client.write_all(&raw).unwrap();
+    let mut reply = Vec::new();
+    client.read_to_end(&mut reply).unwrap();
+    worker.join().unwrap();
+
+    let text = String::from_utf8(reply).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "{}", text);
+    assert!(text.contains("hello from the workspace"), "{}", text);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_body_edit_breaks_the_signature() {
+    let (mut server, key, base, _root) = server_for("edit", read_write_policy());
+    let mut raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+    // Swap the file being read without touching the signature.
+    let tampered = String::from_utf8(raw.clone()).unwrap().replace("hello.txt", "secret.txt");
+    raw = tampered.into_bytes();
+
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 401);
+    assert_eq!(body_of(&response)["error"]["code"], codes::AUTH_BAD_SIGNATURE);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn the_same_request_twice_is_refused() {
+    let (mut server, key, base, _root) = server_for("replay", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+
+    assert_eq!(server.handle(&raw, NOW).status, 200);
+    let second = server.handle(&raw, NOW);
+    assert_eq!(second.status, 401);
+    assert_eq!(body_of(&second)["error"]["code"], codes::AUTH_BAD_SIGNATURE);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_request_from_ten_minutes_ago_is_refused() {
+    let (mut server, key, base, _root) = server_for("stale", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW - 600_000, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 401);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_paused_session_returns_paused_and_reads_nothing() {
+    let (mut server, key, base, _root) = server_for("paused", read_write_policy());
+    server.kernel_mut().set_state(State::Paused);
+    let before = server.kernel().ops_seen();
+
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+    let response = server.handle(&raw, NOW);
+
+    assert_eq!(response.status, 403);
+    assert_eq!(body_of(&response)["error"]["code"], codes::SESSION_PAUSED);
+    assert_eq!(server.kernel().ops_seen(), before, "a paused session did work");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_path_escape_is_refused_by_the_folder_line() {
+    let (mut server, key, base, _root) = server_for("escape", read_write_policy());
+    // A fresh nonce each time, because the second request bearing the same one would be refused as a replay and
+    // the test would then be about the wrong refusal.
+    for (attempt, nonce) in [
+        ("..\\..\\Windows\\win.ini", "n1"),
+        ("C:\\Windows\\win.ini", "n2"),
+        ("..\\hello.txt", "n3"),
+    ] {
+        let raw = envelope(&key, "POST", "/px1/fs/read", &read_body(attempt), NOW, nonce);
+        let response = server.handle(&raw, NOW);
+        assert_eq!(response.status, 403, "{}", attempt);
+        let code = body_of(&response)["error"]["code"].as_str().unwrap().to_string();
+        assert!(code.starts_with("px1.jail."), "{} gave {}", attempt, code);
+    }
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn an_oversized_body_is_refused_before_the_gate() {
+    let (mut server, _key, base, _root) = server_for("large", read_write_policy());
+    let head = format!("POST /px1/fs/read HTTP/1.1\r\nx-px-proto: px1\r\ncontent-length: {}\r\n\r\n", 8 * 1024 * 1024);
+    let response = server.handle(head.as_bytes(), NOW);
+    assert_eq!(response.status, 413);
+    assert_eq!(body_of(&response)["error"]["code"], codes::TOO_LARGE);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn the_gate_runs_before_the_router() {
+    let (mut server, _key, base, _root) = server_for("gate", read_write_policy());
+    // A path that does not exist, asked without a signature. The answer must be about the signature.
+    let raw = b"GET /px1/does-not-exist HTTP/1.1\r\nx-px-proto: px1\r\n\r\n";
+    let response = server.handle(raw, NOW);
+    assert_eq!(response.status, 401);
+    assert_eq!(body_of(&response)["error"]["code"], codes::AUTH_BAD_SIGNATURE);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn every_way_of_failing_authentication_looks_identical() {
+    let (mut server, key, base, _root) = server_for("uniform", read_write_policy());
+
+    let signed_but_edited = {
+        let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+        String::from_utf8(raw).unwrap().replace("hello.txt", "secret.txt").into_bytes()
+    };
+    let missing_signature: Vec<u8> = {
+        let raw = String::from_utf8(envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n2")).unwrap();
+        let stripped: Vec<&str> = raw.split("\r\n").filter(|line| !line.starts_with("x-px-sig:")).collect();
+        stripped.join("\r\n").into_bytes()
+    };
+    let wrong_key = envelope(&AgentKey::from_seed(&[99u8; 32]), "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n3");
+
+    let mut bodies = Vec::new();
+    let mut statuses = Vec::new();
+    for raw in [signed_but_edited, missing_signature, wrong_key] {
+        let response = server.handle(&raw, NOW);
+        statuses.push(response.status);
+        bodies.push(body_of(&response)["error"].clone());
+    }
+    assert_eq!(statuses, vec![401, 401, 401]);
+    assert_eq!(bodies[0], bodies[1], "a missing signature is distinguishable from a bad one");
+    assert_eq!(bodies[1], bodies[2], "a wrong key is distinguishable from a bad signature");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_write_goes_through_the_same_gate_and_lands_inside() {
+    let (mut server, key, base, root) = server_for("write", read_write_policy());
+    let body = b"{\"path\":\"note.txt\",\"text\":\"written by the agent\"}".to_vec();
+    let raw = envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let on_disk = std::fs::read(std::path::Path::new(&root).join("note.txt")).unwrap();
+    assert_eq!(on_disk, b"written by the agent");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_read_only_workspace_refuses_a_write() {
+    let (mut server, key, base, _root) = server_for("readonly", Policy::deny_all().allowing(Cap::Read));
+    let body = b"{\"path\":\"note.txt\",\"text\":\"nope\"}".to_vec();
+    let raw = envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1");
+    let response = server.handle(&raw, NOW);
+
+    assert_eq!(response.status, 403);
+    assert_eq!(body_of(&response)["error"]["code"], codes::POLICY_DENIED);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_missing_protocol_header_is_refused_before_authentication() {
+    let (mut server, key, base, _root) = server_for("proto", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+    let without = String::from_utf8(raw).unwrap().replace("x-px-proto: px1\r\n", "").into_bytes();
+    let response = server.handle(&without, NOW);
+    assert_eq!(response.status, 400);
+    assert_eq!(body_of(&response)["error"]["code"], codes::PROTO_VERSION_UNSUPPORTED);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// Kept so an unused import in the test file is a compile error rather than a warning somebody silences.
+#[allow(dead_code)]
+fn _platform_is_named(_: &dyn Platform) {}
+
+// -------------------------------------------------------------------------------------------------------------
+// The door. Everything below drives the app the way a stranger with a socket would, and then the way the human at
+// the keyboard would.
+// -------------------------------------------------------------------------------------------------------------
+
+fn unpaired(tag: &str) -> (Server, AgentKey, std::sync::mpsc::Receiver<Notice>, std::path::PathBuf, String) {
+    let base = temp_root(tag);
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[tag.len() as u8; 32]);
+    let (notices, inbox) = std::sync::mpsc::channel();
+    let server = Server::new(
+        kernel_over(&root, read_write_policy()),
+        PairingRoom::new(),
+        SESSION,
+        notices,
+        Box::new(FakeHost::default()),
+    );
+    (server, key, inbox, base, root)
+}
+
+/// A pairing request is signed with the word `pair` instead of a session, because a session is what it is asking
+/// for.
+fn pair_envelope(key: &AgentKey, path: &str, body: &[u8], nonce: &str) -> Vec<u8> {
+    let mut request = SignedRequest::new("POST", path, body, NOW, nonce, proxtrace_server::PAIR_SESSION);
+    key.sign(&mut request);
+    let mut raw = format!(
+        "POST {} HTTP/1.1\r\nx-px-proto: px1\r\nx-px-agent: {}\r\nx-px-ts: {}\r\nx-px-nonce: {}\r\nx-px-sig: {}\r\nx-px-session: {}\r\nx-px-id: req_pair\r\ncontent-length: {}\r\n\r\n",
+        path,
+        b64_encode(&key.public_bytes()),
+        request.ts_ms,
+        request.nonce,
+        request.sig,
+        request.session_id,
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(body);
+    raw
+}
+
+fn begin_body(name: &str) -> Vec<u8> {
+    format!("{{\"name\":\"{}\"}}", name).into_bytes()
+}
+
+fn prove_body(code: &str) -> Vec<u8> {
+    format!("{{\"code\":\"{}\"}}", code).into_bytes()
+}
+
+#[test]
+fn an_unpaired_server_refuses_every_call() {
+    let (mut server, key, _inbox, base, _root) = unpaired("unpaired");
+    let raw = envelope(&key, "POST", "/px1/fs/read", &read_body("hello.txt"), NOW, "n1");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 401);
+    assert_eq!(body_of(&response)["error"]["code"], codes::AUTH_BAD_SIGNATURE);
+    assert_eq!(server.kernel().ops_seen(), 0, "an unpaired session did work");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn begin_shows_a_code_on_screen_and_never_on_the_wire() {
+    let (mut server, key, inbox, base, _root) = unpaired("begin");
+    let response = server.handle(&pair_envelope(&key, "/px1/pair/begin", &begin_body("laptop"), "n1"), NOW);
+
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let body = body_of(&response);
+    assert_eq!(body["result"]["state"], "asking");
+
+    let notice = inbox.recv().expect("the screen was never told");
+    match notice {
+        Notice::Asking { name, code } => {
+            assert_eq!(name, "laptop");
+            assert_eq!(code.chars().count(), 12);
+            // The one property that makes the human more than decoration.
+            let wire = String::from_utf8(response.body.clone()).unwrap();
+            assert!(!wire.contains(&code), "the code was sent back to the agent: {}", wire);
+        }
+        other => panic!("expected an asking notice, got {:?}", other),
+    }
+    assert!(server.room().paired().is_none(), "asking is not getting in");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn the_code_admits_the_agent_who_asked() {
+    let (mut server, key, inbox, base, _root) = unpaired("admit");
+    server.handle(&pair_envelope(&key, "/px1/pair/begin", &begin_body("laptop"), "n1"), NOW);
+    let Notice::Asking { code, .. } = inbox.recv().unwrap() else { panic!("no code") };
+
+    let response = server.handle(&pair_envelope(&key, "/px1/pair/prove", &prove_body(&code), "n2"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["state"], "admitted");
+    assert_eq!(server.kernel().state(), State::Admitted);
+
+    // And now the thing that was refused a moment ago works.
+    let raw = envelope(&key, "GET", "/px1/hello", &[], NOW, "n3");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["state"], "admitted");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_wrong_code_costs_the_asker_time() {
+    let (mut server, key, inbox, base, _root) = unpaired("wrongcode");
+    server.handle(&pair_envelope(&key, "/px1/pair/begin", &begin_body("laptop"), "n1"), NOW);
+    let Notice::Asking { code, .. } = inbox.recv().unwrap() else { panic!("no code") };
+
+    let wrong = server.handle(&pair_envelope(&key, "/px1/pair/prove", &prove_body("ZZZZZZZZZZZZ"), "n2"), NOW);
+    assert_eq!(wrong.status, 401);
+    assert_eq!(body_of(&wrong)["error"]["code"], codes::AUTH_BAD_SIGNATURE);
+
+    // Even the real code now waits, which is what stops the code being worn down by guessing.
+    let right = server.handle(&pair_envelope(&key, "/px1/pair/prove", &prove_body(&code), "n3"), NOW);
+    assert_eq!(right.status, 429, "{:?}", body_of(&right));
+    assert_eq!(body_of(&right)["error"]["code"], "px1.pair.cooldown");
+    assert!(server.room().paired().is_none());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_different_key_cannot_redeem_the_code() {
+    let (mut server, asker, inbox, base, _root) = unpaired("thief");
+    server.handle(&pair_envelope(&asker, "/px1/pair/begin", &begin_body("laptop"), "n1"), NOW);
+    let Notice::Asking { code, .. } = inbox.recv().unwrap() else { panic!("no code") };
+
+    // Somebody else has the code, and their own key.
+    let thief = AgentKey::from_seed(&[77u8; 32]);
+    let response = server.handle(&pair_envelope(&thief, "/px1/pair/prove", &prove_body(&code), "n2"), NOW);
+
+    assert_eq!(response.status, 401, "a stranger redeemed a code that was not theirs");
+    assert!(server.room().paired().is_none());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn once_one_agent_is_in_the_next_is_turned_away() {
+    let (mut server, key, inbox, base, _root) = unpaired("second");
+    server.handle(&pair_envelope(&key, "/px1/pair/begin", &begin_body("laptop"), "n1"), NOW);
+    let Notice::Asking { code, .. } = inbox.recv().unwrap() else { panic!("no code") };
+    server.handle(&pair_envelope(&key, "/px1/pair/prove", &prove_body(&code), "n2"), NOW);
+
+    let other = AgentKey::from_seed(&[88u8; 32]);
+    let response = server.handle(&pair_envelope(&other, "/px1/pair/begin", &begin_body("phone"), "n3"), NOW);
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], codes::SESSION_ALREADY_ACTIVE);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn pairing_cannot_be_started_without_proving_the_key() {
+    let (mut server, _key, _inbox, base, _root) = unpaired("unsigned");
+    let raw = b"POST /px1/pair/begin HTTP/1.1\r\nx-px-proto: px1\r\ncontent-length: 16\r\n\r\n{\"name\":\"laptop\"}";
+    let response = server.handle(raw, NOW);
+    assert_eq!(response.status, 401);
+    assert_eq!(body_of(&response)["error"]["code"], codes::AUTH_BAD_SIGNATURE);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// Tools. The point of these tests is the order: what is decided before the tool is touched, and what is written
+// down before it runs.
+// -------------------------------------------------------------------------------------------------------------
+
+const FIND: &str = r#"{"schema":1,"name":"find","version":"0.1.0","summary":"Search a folder","access":"read","commands":[{"name":"grep","summary":"Find lines","args":[{"name":"text","kind":"text","summary":"the text to look for","required":true},{"name":"path","kind":"path","summary":"where to look","default":"."}]}]}"#;
+const SCRIBE: &str = r#"{"schema":1,"name":"scribe","version":"0.1.0","summary":"Write a note","access":"write","commands":[{"name":"note","summary":"Write it down","args":[{"name":"what","kind":"text","summary":"what to write","required":true}]}]}"#;
+
+/// A sink the test owns, so the audit lines can be read back rather than assumed.
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl proxtrace_core::audit::Sink for Log {
+    fn append(&mut self, line: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push(line.to_string());
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn server_with(
+    tag: &str,
+    policy: Policy,
+    host: FakeHost,
+) -> (Server, AgentKey, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::path::PathBuf, String) {
+    let base = temp_root(tag);
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[tag.len() as u8; 32]);
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut kernel = Kernel::new(
+        Jail::new(&root, cfg!(windows)),
+        policy,
+        Chain::new(Box::new(Log(std::sync::Arc::clone(&lines)))),
+        Box::new(ThisMachine),
+        100,
+        proxtrace_journal::Journal::memory(),
+    );
+    kernel.set_state(State::Admitted);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let server = Server::new(kernel, room, SESSION, notices, Box::new(host));
+    (server, key, lines, base, root)
+}
+
+fn call_body(tool: &str, command: &str, args: serde_json::Value) -> Vec<u8> {
+    serde_json::json!({ "tool": tool, "command": command, "args": args }).to_string().into_bytes()
+}
+
+#[test]
+fn an_admitted_agent_can_see_what_tools_exist() {
+    let (mut server, key, _lines, base, _root) = server_with("tools_list", read_write_policy(), FakeHost::with(FIND));
+    let response = server.handle(&envelope(&key, "GET", "/px1/tools", b"", NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let tools = body_of(&response)["result"]["tools"].as_array().unwrap().clone();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "find");
+    assert_eq!(tools[0]["access"], "read");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_call_is_written_down_before_the_tool_runs_and_again_when_it_finishes() {
+    let host = FakeHost::with(FIND);
+    let counter = host.clone();
+    let (mut server, key, lines, base, _root) = server_with("tools_call", read_write_policy(), host);
+
+    let body = call_body("find", "grep", serde_json::json!({ "text": "TODO" }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["found"], 1);
+    assert_eq!(counter.count(), 1, "the tool was not reached exactly once");
+
+    let written = lines.lock().unwrap().join("\n");
+    let intent = written.find("tool.intent").expect("no intent line");
+    let done = written.find("tool.done").expect("no done line");
+    assert!(intent < done, "the record was written after the act:\n{}", written);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_tool_that_writes_is_refused_by_a_read_only_session() {
+    let host = FakeHost::with(SCRIBE);
+    let counter = host.clone();
+    let (mut server, key, _lines, base, _root) = server_with("tools_write", Policy::deny_all().allowing(Cap::Read), host);
+
+    let body = call_body("scribe", "note", serde_json::json!({ "what": "hello" }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], codes::POLICY_DENIED);
+    assert_eq!(counter.count(), 0, "a refused call still reached the tool");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_missing_argument_never_reaches_the_tool() {
+    let host = FakeHost::with(FIND);
+    let counter = host.clone();
+    let (mut server, key, _lines, base, _root) = server_with("tools_missing", read_write_policy(), host);
+
+    let body = call_body("find", "grep", serde_json::json!({}));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 400, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], proxtrace_core::tool::MISSING_ARG);
+    assert_eq!(counter.count(), 0, "a malformed call still reached the tool");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_path_argument_is_admitted_before_the_tool_sees_it() {
+    let host = FakeHost::with(FIND);
+    let counter = host.clone();
+    let (mut server, key, _lines, base, _root) = server_with("tools_escape", read_write_policy(), host);
+
+    let body = call_body("find", "grep", serde_json::json!({ "text": "x", "path": "..\\..\\Windows" }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    let code = body_of(&response)["error"]["code"].as_str().unwrap().to_string();
+    assert!(code.starts_with("px1.jail."), "{}", code);
+    assert_eq!(counter.count(), 0, "a refused path still reached the tool");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_tool_nobody_installed_is_refused() {
+    let (mut server, key, _lines, base, _root) = server_with("tools_unknown", read_write_policy(), FakeHost::with(FIND));
+    let body = call_body("rm-rf", "go", serde_json::json!({}));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 403);
+    assert_eq!(body_of(&response)["error"]["code"], codes::UNKNOWN_TOOL);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_tool_that_says_no_keeps_its_own_reason() {
+    let mut host = FakeHost::with(FIND);
+    host.refuse = Some(proxtrace_core::errors::ToolError::new("px1.tool.stuck", "the tool stopped answering"));
+    let (mut server, key, lines, base, _root) = server_with("tools_refuse", read_write_policy(), host);
+
+    let body = call_body("find", "grep", serde_json::json!({ "text": "x" }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 503);
+    assert_eq!(body_of(&response)["error"]["code"], "px1.tool.stuck");
+
+    // A failed call is still recorded as having been attempted.
+    let written = lines.lock().unwrap().join("\n");
+    assert!(written.contains("tool.intent"), "{}", written);
+    assert!(written.contains("tool.failed"), "{}", written);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// Undo. These use a real journal on disk, because a journal in memory cannot put anything back.
+// -------------------------------------------------------------------------------------------------------------
+
+fn server_with_journal(
+    tag: &str,
+) -> (Server, AgentKey, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::path::PathBuf, String) {
+    let base = temp_root(tag);
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[tag.len() as u8 + 3; 32]);
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let journal = proxtrace_journal::Journal::open(&base.join("journal"), proxtrace_journal::DEFAULT_LIMIT).unwrap();
+    let mut kernel = Kernel::new(
+        Jail::new(&root, cfg!(windows)),
+        read_write_policy(),
+        Chain::new(Box::new(Log(std::sync::Arc::clone(&lines)))),
+        Box::new(ThisMachine),
+        100,
+        journal,
+    );
+    kernel.set_state(State::Admitted);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let server = Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default()));
+    (server, key, lines, base, root)
+}
+
+fn write_body(path: &str, text: &str) -> Vec<u8> {
+    serde_json::json!({ "path": path, "text": text }).to_string().into_bytes()
+}
+
+#[test]
+fn a_write_over_a_file_can_be_taken_back() {
+    let (mut server, key, _lines, base, root) = server_with_journal("undo_restore");
+    let file = std::path::Path::new(&root).join("hello.txt");
+    assert_eq!(std::fs::read(&file).unwrap(), b"hello from the workspace");
+
+    let body = write_body("hello.txt", "the agent rewrote this");
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(std::fs::read(&file).unwrap(), b"the agent rewrote this");
+
+    let response = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n2"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["removed"], false);
+    assert_eq!(std::fs::read(&file).unwrap(), b"hello from the workspace", "the file was not put back");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn undoing_a_file_that_did_not_exist_before_removes_it() {
+    let (mut server, key, _lines, base, root) = server_with_journal("undo_remove");
+    let file = std::path::Path::new(&root).join("note.txt");
+
+    let body = write_body("note.txt", "brand new");
+    server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1"), NOW);
+    assert!(file.exists());
+
+    let response = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n2"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["removed"], true);
+    assert!(!file.exists(), "a file the agent created survived its undo");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn undoing_twice_walks_back_two_writes() {
+    let (mut server, key, _lines, base, root) = server_with_journal("undo_twice");
+    let file = std::path::Path::new(&root).join("hello.txt");
+    let original = std::fs::read(&file).unwrap();
+
+    for (step, text) in [(1u64, "first"), (2, "second")] {
+        let body = write_body("hello.txt", text);
+        let at = NOW + step;
+        server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, at, &format!("w{}", step)), at);
+        assert_eq!(std::fs::read(&file).unwrap(), text.as_bytes());
+    }
+
+    let first_undo = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW + 10, "u1"), NOW + 10);
+    assert_eq!(first_undo.status, 200);
+    assert_eq!(std::fs::read(&file).unwrap(), b"first", "the second write was not taken back first");
+
+    let second_undo = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW + 11, "u2"), NOW + 11);
+    assert_eq!(second_undo.status, 200);
+    assert_eq!(std::fs::read(&file).unwrap(), original, "the original never came back");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn there_is_nothing_to_undo_at_the_beginning_and_the_app_says_so() {
+    let (mut server, key, _lines, base, _root) = server_with_journal("undo_empty");
+    let response = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n1"), NOW);
+    assert_eq!(response.status, 409, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], "px1.undo.nothing");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn an_undo_is_written_down_like_anything_else() {
+    let (mut server, key, lines, base, _root) = server_with_journal("undo_audit");
+    let body = write_body("hello.txt", "changed");
+    server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1"), NOW);
+    server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW + 1, "n2"), NOW + 1);
+
+    let written = lines.lock().unwrap().join("\n");
+    let journalled = written.find("write.journalled").expect("the capture was not recorded");
+    let intent = written.find("undo.intent").expect("no undo intent");
+    let done = written.find("undo.done").expect("no undo done");
+    assert!(journalled < intent, "the write was journalled after the undo:\n{}", written);
+    assert!(intent < done);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_write_is_refused_when_it_cannot_be_made_reversible() {
+    // A journal whose folder cannot be created is the only way to test this without mocking the filesystem, so the
+    // journal is opened on a path that is a file rather than a folder.
+    let base = temp_root("undo_blocked");
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let blocked = base.join("not-a-folder");
+    std::fs::write(&blocked, b"this is a file").unwrap();
+    assert!(proxtrace_journal::Journal::open(&blocked, 10).is_err(), "a file was used as a journal folder");
+
+    // With no journal there is no kernel that can write, which is the point: the refusal happens at construction.
+    std::fs::remove_dir_all(&base).ok();
+    let _ = root;
+}

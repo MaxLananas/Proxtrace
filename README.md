@@ -1,0 +1,90 @@
+# Proxtrace
+
+**Lends your machine to an agent, and writes down every act before it happens.**
+
+Proxtrace is a Windows-only Rust program that publishes one folder from your machine over a Cloudflare Quick
+Tunnel, so an agent (Arena, Claude Code, Codex, anything that speaks HTTP) can read, write and search inside it,
+and nothing else.
+
+You stay the gatekeeper. One session, one agent, one tunnel. An agent is admitted only after you read a pairing
+code to it, every request after that is signed and replay-protected, every write is journalled before it happens
+and can be taken back, and nothing is left running when you close the window.
+
+What is there now is a terminal program that prints one line per fact. The panel drawn in
+`ui/tui-mockup.html` is the design; the transcript is the product.
+
+```
+$ proxtrace serve --workspace C:\Users\you\src
+workspace: C:\Users\you\src
+session: ses_AD5E0SYSA8QNWHKNXTDNKMNJJK
+listening: http://127.0.0.1:36965
+audit: C:\Users\you\AppData\Roaming\proxtrace\audit
+journal: C:\Users\you\AppData\Roaming\proxtrace\journal
+tools: find (Search a folder for text without changing anything)
+pairing: waiting for an agent to ask
+helper: C:\Users\you\AppData\Roaming\proxtrace\helper\cloudflared.exe
+tunnel: https://quiet-marble-otter.trycloudflare.com
+handoff: everything below is for the agent. paste it as it is.
+...
+pairing: arena-agent is asking. the code is 7K4M2QXJ9RTV
+pairing: read that code to the agent you are talking to. nobody is admitted yet.
+paired: arena-agent
+session: admitted
+```
+
+## Read this first
+
+Proxtrace deliberately turns your machine into a **publicly reachable remote-control endpoint**. That is the
+entire product, and it is not a small thing. The design compensates with:
+
+- No secret ever appears in a URL. Every authenticated request is **Ed25519-signed** and replay-protected.
+- The tunnel URL is treated as **public knowledge**, never as authorization.
+- Trust is **ephemeral**: one agent, one session, and `proxtrace forget` drops it.
+- Every write is **recorded before it happens**, and can be taken back afterwards.
+- Everything the app keeps lives outside the folder it lends, so an agent cannot read its own record.
+- No stealth mode, no headless-by-default, no silent persistence. If it is running, it is visible.
+
+If any of that sounds optional to you, this app is not the right tool. Read `spec/PROXTRACE-SPEC.md` §03
+before you run it on a machine that matters.
+
+## Documents
+
+| File | Contents |
+|---|---|
+| [`spec/PROXTRACE-SPEC.md`](spec/PROXTRACE-SPEC.md) | The full engineering spec: vision, threat model, architecture, wire protocol, auth/session design, permissions, tools, tunnel lifecycle, TUI, observability, test strategy, roadmap |
+| [`spec/RED-TEAM.md`](spec/RED-TEAM.md) | **Adversarial verification program**: 288 named tests over 17 domains, fault injection, static gates, sabotage corpus, release gates |
+| [`spec/ledger/coverage.yaml`](spec/ledger/coverage.yaml) | Coverage ledger: every spec artifact mapped to a test |
+| [`spec/tools/coverage_check.py`](spec/tools/coverage_check.py) | The gate: derives the inventory from the spec and fails on any untested field or dead reference |
+| [`notes/DECISION-RECORD.md`](notes/DECISION-RECORD.md) | **Canonical record** of every decision, reversal, rejection and open question, with reasoning |
+| [`spec/adr.md`](spec/adr.md) | Decision log: every significant choice and the alternatives that lost |
+| [`spec/schemas/config.schema.yaml`](spec/schemas/config.schema.yaml) | `config.yaml` schema + annotated example |
+| [`spec/schemas/permissions.schema.yaml`](spec/schemas/permissions.schema.yaml) | `permissions.yaml`: capability policy |
+| [`spec/schemas/tool-manifest.schema.yaml`](spec/schemas/tool-manifest.schema.yaml) | Custom tool manifest + hot-reload rules |
+| [`spec/schemas/protocol.schema.json`](spec/schemas/protocol.schema.json) | Wire envelope JSON Schema |
+
+## Status
+
+Phases 0 through 4 of six are built, 230 tests pass with no warnings, and the app runs.
+
+**Works today.** A folder is opened and jailed. An agent pairs with a code you read out, and is refused until it
+does. Signed, replay-protected requests read, list and write inside the folder. A second write to the same file
+is one command away from being undone, by you or by the agent. The audit chain is written before each act and
+flushed. Tools are separate processes under a deadline and a job object. A tunnel helper can be installed only
+if its bytes match a pin signed by the key the build carries, and an update replaces the program only after the
+same check and one question.
+
+**Does not exist yet.** Screens. The policy is still the read-only-plus-write first session and there is no way
+to edit it. The tunnel helper is verified but not yet installed from a signed release, because there is no
+release key: development builds carry a development key and say so. Updates are checked and applied but there is
+no address to check against. A tool runs with your full rights, and the install prompt that is supposed to be
+the whole boundary is not built.
+
+## Name
+
+Proxtrace. Prox, for the local proxy that stands in for you on your own machine. Trace, for the record written
+before every act. The word is free on crates.io, npm, PyPI and as a GitHub organisation.
+
+Settled 10 December 2026. The binary is `proxtrace`, the agent-side helper is `px`, every crate carries the
+`proxtrace-` prefix, the wire protocol is `px1` with `pxsig-v1` signatures, and config lives under
+`%APPDATA%\proxtrace`. The name never appears without its subtitle: lends your machine to an agent, and writes
+down every act before it happens.

@@ -1,0 +1,117 @@
+# Proxtrace config.schema.yaml — annotated schema + example for `config.yaml`
+#
+# Location:  %APPDATA%\proxtrace\config.yaml   (user)
+#            ./proxtrace.yaml                  (project override, opt-in via --project)
+# Env:       PROXTRACE_<SECTION>_<KEY>          (e.g. PROXTRACE_SERVER_PORT)
+# CLI:       highest precedence.
+#
+# Precedence:  CLI  >  env  >  project  >  user  >  built-in defaults
+# Parsing:     strict. Unknown keys are ERRORS (ADR-012), reported with line numbers.
+# Validation: `proxtrace config validate [path]` runs the exact code the app runs.
+
+version: 1                      # required, integer, must equal 1
+
+server:
+  bind: 127.0.0.1               # MUST be loopback. Anything else is rejected at startup.
+  port: 8787                    # 1024-65535; falls back to an ephemeral port if busy (logged)
+  metrics_port: 8788            # cloudflared metrics; 0 disables the health probe
+  max_inflight: 32              # conn semaphore; keeps us far below Cloudflare's 200 cap
+  header_timeout_ms: 5000       # slowloris guard
+  request_timeout_ms: 15000     # whole-request deadline
+  max_body_bytes: 65536         # enforced while streaming, before JSON parse
+  require_cf_headers: true      # reject requests lacking CF-Ray + CF-Connecting-IP
+  keep_alive_ms: 5000
+
+tunnel:
+  mode: quick                   # quick | named (named reserved for M6+)
+  # No --allowed-mail support by design: it needs an interactive browser. See ADR-009.
+  no_autoupdate: true
+  binary_path: null             # null = %LOCALAPPDATA%\proxtrace\bin\cloudflared.exe, then PATH
+  pinned_version: "2026.11.0"   # informational; checksum is baked into the binary
+  verify_checksum: true         # refuse to run a mismatched cloudflared
+  health_interval_s: 5
+  restart_backoff: [1, 2, 4, 8, 16, 30]
+  max_restarts: 10
+  warn_on_existing_config: true # ~/.cloudflared/config.yaml can break quick tunnels
+
+session:
+  ttl_hours: 8
+  idle_timeout_min: 30
+  ops_budget: 5000
+  pairing_window_min: 5
+  pair_code_attempts_per_ip: 5
+  approval_ttl_s: 60
+  approval_on_timeout: deny      # deny | deny_and_flag
+  nonce_cache_entries: 8192
+  nonce_ttl_s: 120
+  clock_skew_s: 30
+  rotate_on_tunnel_change: true  # invalidate agent keys when the hostname changes
+
+ratelimit:
+  global:
+    rate_per_s: 400
+    burst: 800
+  per_ip:
+    rate_per_s: 3
+    burst: 60
+  per_agent:
+    rate_per_s: 10
+    burst: 40
+  strikes:
+    ban_after: 10
+    window_min: 10
+    decay_per_min: 0.1
+    escalation_min: [15, 60, 360, 1440]
+  persist: true
+  state_path: null               # null = %LOCALAPPDATA%\proxtrace\state\ratelimit.yaml
+  trust_forwarded_ip: true       # CF-Connecting-IP; only because we bind loopback
+
+tools:
+  dirs: []                       # extra manifest dirs; ./tools is always watched
+  hot_reload: true
+  reload_debounce_ms: 120
+  max_output_bytes: 1048576
+  job_buffer_chunks: 20000
+  default_timeout_ms: 15000
+  max_timeout_ms: 600000
+  custom_first_run_requires_approval: true
+  scrub_child_env: true
+  env_allowlist: ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+                  "USERPROFILE", "USERNAME", "COMPUTERNAME", "NUMBER_OF_PROCESSORS"]
+
+fs:
+  follow_links: false            # if true, final path is re-jailed
+  deny_always:
+    - "**/.ssh/**"
+    - "**/.aws/**"
+    - "**/.git/config"
+    - "**/.env"
+    - "**/*.pfx"
+    - "**/*.kdbx"
+    - "%APPDATA%/Microsoft/Credentials/**"
+    - "C:/Windows/System32/config/**"
+  recycle_bin_delete: true       # soft delete unless the call sets hard:true (approval-gated)
+
+audit:
+  path: null                     # null = %LOCALAPPDATA%\proxtrace\audit\
+  mode: strict                   # strict (fsync per record) | fast (batched)
+  retention_days: 30
+  max_file_mb: 100
+  hash_chain: true               # ADR-010
+  redact: true                   # regex + entropy pass over every string field
+  export: none                   # none | otlp (M5+)
+
+tui:
+  theme: dark                    # dark | light | high_contrast
+  ascii_borders: false
+  respect_no_color: true
+  activity_buffer_lines: 10000
+  confirm_quit: true
+  panic_key: esc_esc             # esc_esc | ctrl_c
+  show_qr: true
+
+security:
+  panic_clears_clipboard: true
+  strict_cf_headers: true
+  canary_path: null              # e.g. "/8f2c1de4" — any hit = URL leaked, auto-pause
+  deny_private_keys_in_output: true

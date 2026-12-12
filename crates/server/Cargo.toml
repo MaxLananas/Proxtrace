@@ -1,0 +1,16 @@
+[package]
+name = "proxtrace-server"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+proxtrace-core = { path = "../core" }
+proxtrace-platform = { path = "../platform" }
+serde_json = "1"
+ed25519-dalek = "2"
+
+[dev-dependencies]
+proxtrace-journal = { path = "../journal" }

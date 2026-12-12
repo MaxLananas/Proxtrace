@@ -1,0 +1,27 @@
+[package]
+name = "proxtrace-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The only crate allowed unsafe. Final paths from handles, job objects, hidden children."
+publish = false
+
+[dependencies]
+proxtrace-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+proxtrace-journal = { path = "../journal" }

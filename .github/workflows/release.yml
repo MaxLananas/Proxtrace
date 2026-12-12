@@ -1,0 +1,88 @@
+name: release
+
+# A tag makes a release. The manual run builds the same files and attaches them to the run instead, so the pipeline
+# can be proved before a version is published.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: build the windows binary
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: toolchain
+        shell: pwsh
+        run: |
+          rustup show
+          cargo --version
+
+      # The tag and the declared version have to agree. A release named 0.0.2 that contains a 0.0.1 binary is the
+      # kind of mistake that is invisible until somebody reports a bug that was already fixed.
+      - name: check the tag against the declared version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $declared = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          Write-Host "tag: $tag, declared: $declared"
+          if ($declared -ne $tag) {
+            throw "the tag $tag does not match the declared version $declared"
+          }
+
+      - name: build
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --workspace --release --locked
+
+      - name: package
+        shell: pwsh
+        run: |
+          $name = "proxtrace-x86_64-pc-windows-msvc"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/proxtrace.exe dist/
+          Copy-Item target/release/px-find.exe dist/
+          Copy-Item README.md dist/
+          Copy-Item LICENSE-MIT dist/
+          Copy-Item LICENSE-APACHE dist/
+          Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
+          # A hash beside the archive, so anybody can pin what they downloaded without a second tool. It is not a
+          # signature, and the release notes say so.
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          Get-ChildItem "$name.zip*" | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proxtrace-windows
+          path: |
+            proxtrace-x86_64-pc-windows-msvc.zip
+            proxtrace-x86_64-pc-windows-msvc.zip.sha256
+          if-no-files-found: error
+
+      - name: publish
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "proxtrace-x86_64-pc-windows-msvc.zip"
+          $hash = Get-Content "$zip.sha256"
+          $notes = @"
+          Built from ${{ github.sha }} on ${{ github.ref_name }}.
+
+          ``$hash``
+
+          The hash is what it is: proof the file did not change in transit. It is not a signature, and there is no
+          release key yet, so proxtrace cannot yet check a download against one.
+          "@
+          gh release create "${{ github.ref_name }}" $zip "$zip.sha256" `
+            --title "Proxtrace ${{ github.ref_name }}" `
+            --notes $notes `
+            --verify-tag

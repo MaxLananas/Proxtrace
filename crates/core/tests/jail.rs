@@ -1,0 +1,143 @@
+//! The folder line, attacked directly. Every case must fail with a specific code, never with "some error".
+
+use proxtrace_core::audit::{verify, Chain};
+use proxtrace_core::jail::{Jail, RefusalKind};
+
+fn jail() -> Jail {
+    Jail::new("C:\\Users\\owner\\proxtrace-workspace", true)
+}
+
+#[test]
+fn windows_torture_cases_are_refused_with_a_specific_code() {
+    let j = jail();
+    let cases: Vec<(&str, RefusalKind)> = vec![
+        ("", RefusalKind::Empty),
+        ("\\Windows\\System32", RefusalKind::Rooted),
+        ("/etc/passwd", RefusalKind::Rooted),
+        ("C:\\Windows\\win.ini", RefusalKind::DriveLetter),
+        ("c:relative", RefusalKind::DriveLetter),
+        ("\\\\server\\share\\file", RefusalKind::UncPath),
+        ("\\\\?\\C:\\Windows", RefusalKind::Rooted),
+        ("\\\\.\\PhysicalDrive0", RefusalKind::Rooted),
+        ("..\\secrets.txt", RefusalKind::ParentEscape),
+        ("a\\..\\..\\b", RefusalKind::ParentEscape),
+        ("src/../../x", RefusalKind::ParentEscape),
+        ("CON", RefusalKind::ReservedName),
+        ("con.txt", RefusalKind::ReservedName),
+        ("NUL", RefusalKind::ReservedName),
+        ("COM1", RefusalKind::ReservedName),
+        ("LPT9.log", RefusalKind::ReservedName),
+        ("file.txt:hidden", RefusalKind::AlternateStream),
+        ("trailing.", RefusalKind::TrailingDotOrSpace),
+        ("trailing ", RefusalKind::TrailingDotOrSpace),
+        ("a\u{1}b", RefusalKind::ControlCharacter),
+        ("glob*.rs", RefusalKind::IllegalCharacter),
+        ("pipe|cmd", RefusalKind::IllegalCharacter),
+    ];
+    for (input, expected) in cases {
+        match j.admit(input) {
+            Ok(a) => panic!("{:?} was admitted as {:?}, expected {:?}", input, a, expected),
+            Err(r) => assert_eq!(r.kind, expected, "{:?} gave the wrong reason", input),
+        }
+    }
+}
+
+#[test]
+fn ordinary_paths_are_admitted_and_normalised() {
+    let j = jail();
+    assert_eq!(j.admit("notes.txt").unwrap().relative, "notes.txt");
+    assert_eq!(j.admit("src/main.rs").unwrap().relative, "src\\main.rs");
+    assert_eq!(j.admit("./src/./main.rs").unwrap().relative, "src\\main.rs");
+    assert_eq!(j.admit("src\\..\\main.rs").unwrap().relative, "main.rs");
+    assert_eq!(j.admit("sub\\").unwrap().relative, "sub");
+    assert!(j.admit(".").unwrap().is_root());
+    assert_eq!(j.admit("deep\\a\\b\\c.txt").unwrap().joined, "C:\\Users\\owner\\proxtrace-workspace\\deep\\a\\b\\c.txt");
+}
+
+#[test]
+fn the_second_check_is_component_wise_not_a_string_prefix() {
+    let j = jail();
+    // The trap: a sibling folder whose name starts with the root's name.
+    assert!(!j.contains_final("C:\\Users\\owner\\proxtrace-workspace-evil\\x"));
+    assert!(j.contains_final("C:\\Users\\owner\\proxtrace-workspace\\x"));
+    assert!(j.contains_final("C:\\USERS\\OWNER\\PROXTRACE-WORKSPACE\\x"));
+    assert!(!j.contains_final("C:\\Windows\\win.ini"));
+    // Verbatim prefixes are stripped before comparing.
+    assert!(j.contains_final("\\\\?\\C:\\Users\\owner\\proxtrace-workspace\\x"));
+}
+
+#[test]
+fn case_sensitivity_follows_the_platform() {
+    let sensitive = Jail::new("/home/owner/ws", false);
+    assert!(sensitive.contains_final("/home/owner/ws/a"));
+    assert!(!sensitive.contains_final("/home/OWNER/ws/a"));
+}
+
+/// The attack the lexical half cannot see: a link inside the workspace that points outside it.
+#[test]
+#[cfg(unix)]
+fn a_link_that_points_outside_is_caught_by_the_second_check() {
+    let base = std::env::temp_dir().join(format!("proxtrace-jail-{}", std::process::id()));
+    let root = base.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("inside.txt"), b"fine").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", root.join("escape.txt")).unwrap();
+
+    use proxtrace_core::audit::VecSink;
+    use proxtrace_core::kernel::{Kernel, KernelError, LocalFs};
+    use proxtrace_core::policy::Policy;
+    use proxtrace_core::session::State;
+
+    let canonical_root = std::fs::canonicalize(&root).unwrap().to_string_lossy().to_string();
+    let chain = Chain::new(Box::new(VecSink::default()));
+    let mut kernel = Kernel::new(Jail::new(canonical_root, false), Policy::first_session(), chain, Box::new(LocalFs), 100,
+        proxtrace_journal::Journal::memory());
+    kernel.set_state(State::Admitted);
+
+    // Reading an ordinary file works.
+    assert_eq!(kernel.read(1, "inside.txt").unwrap(), b"fine");
+
+    // Reading through the link is refused, because the final path is outside the folder.
+    let err = kernel.read(2, "escape.txt").unwrap_err();
+    assert_eq!(err, KernelError::OutsideRoot);
+    assert_eq!(err.code(), "px1.jail.outside_root");
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
+struct CollectingSink {
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl proxtrace_core::audit::Sink for CollectingSink {
+    fn append(&mut self, line: &str) -> Result<(), String> {
+        self.lines.lock().unwrap().push(line.to_string());
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_audit_chain_catches_an_edited_line() {
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut chain = Chain::new(Box::new(CollectingSink { lines: lines.clone() }));
+    for i in 0..3u64 {
+        chain.begin(i, "read.intent", &format!("{}.txt", ["a", "b", "c"][i as usize])).unwrap();
+    }
+
+    let good = lines.lock().unwrap().clone();
+    assert_eq!(good.len(), 3);
+    assert!(verify(&good).is_ok(), "a clean chain must verify");
+
+    // One character changed in the middle, which is what an attacker with disk access would try.
+    let mut tampered = good.clone();
+    tampered[1] = tampered[1].replace("b.txt", "B.txt");
+    assert_eq!(verify(&tampered), Err(proxtrace_core::audit::VerifyError::BrokenLink(1)));
+
+    // A dropped line is caught too, because sequence numbers stop lining up.
+    let mut dropped = good.clone();
+    dropped.remove(1);
+    assert!(verify(&dropped).is_err());
+}

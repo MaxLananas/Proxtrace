@@ -1,0 +1,1533 @@
+# Decision record
+
+Everything decided, everything discussed, everything rejected, and why. This file is the canonical record of
+the design conversation. The spec holds the engineering detail; this holds the reasoning and the history, so
+nothing depends on anyone remembering a chat.
+
+**Rule for updating:** append, never rewrite. If a decision changes, add a reversal under Part 4 and mark the
+original `superseded by R-nn`. A record that gets quietly edited is not a record.
+
+**Status values:** `settled` means decided by the owner. `provisional` means agreed in direction, detail open.
+`open` means undecided.
+
+---
+
+## Part 1. What this is
+
+A Windows app that gives an Arena agent hands on your machine. It publishes a small control endpoint through a
+temporary tunnel, and the agent, which normally lives in a cloud sandbox with a workspace and no device, can
+read and write files, run commands, and use tools inside one folder you hand it.
+
+Mainly for coding. Anything else the permissions allow.
+
+The app is deliberately boring in shape: one process, one folder, one agent, one session. The only interesting
+engineering is the boundary, meaning what the agent cannot touch and what it cannot do without you.
+
+---
+
+## Part 2. Decisions
+
+### D-01 Purpose is narrow
+For Arena agents only. Not a general bridge, not a protocol for every client, no plugin ecosystem on day one.
+**Why:** every generic decision becomes a compatibility obligation forever. One known client lets the whole
+flow be shaped around a person pasting one string into a chat box.
+**Status:** settled.
+
+### D-02 Windows only
+Windows 10 22H2 and 11, x86_64 and arm64. The interesting safety problems are Windows problems: junctions,
+alternate data streams, reserved names, case folding, handles.
+**Status:** settled.
+
+### D-03 Console app, one window
+`harness.exe` runs in the terminal the user launches it from. No GUI window, no embedded terminal, no console
+allocation tricks. Every child process starts with no window at all.
+**Why:** kills a whole subsystem, matches how the intended user already works, and makes "the app owns exactly
+one window" a testable invariant.
+**Status:** settled. Reversal history: none, this survived the whole conversation.
+
+### D-04 The exe is the kernel
+The app owns the folder jail, path resolution, file operations, process creation, permissions, and the audit
+trail. Tools ask it for these things.
+**Why:** a permission check implemented in a separate program that the program does not obey is decoration. The
+boundary has to live in the process that enforces it.
+**Status:** settled.
+
+### D-05 Tools are separate programs, not compiled in
+Standard tools ship as their own binaries next to the app. Updating one tool does not mean shipping a new app.
+**Why:** the owner wanted tools detachable and replaceable without a rebuild.
+**Status:** settled.
+
+### D-06 Custom tools are written in Rust only
+No scripts, no other languages, no plugin ABI, no WASM on day one.
+**Why:** one toolchain, one build story, and it keeps the project a developer tool with a coherent codebase.
+**Cost accepted:** extending the app requires Rust knowledge. A thirty line tool is the intended floor.
+**Status:** settled.
+
+### D-07 Tools describe themselves
+A tool binary reports its own name, description, and arguments. A separate install manifest carries identity,
+version, hash, and the permissions the human is being asked to approve. The manifest's permission list must
+match what the binary declares, or it refuses to load.
+**Why:** a hand written schema drifts from the code. Removing that failure mode was worth more than the
+convenience of editing YAML.
+**Status:** settled.
+
+### D-08 Tools run out of process
+One persistent tool process per tool, JSON over standard input and output, not one process per call.
+**Why:** process start on Windows costs tens of milliseconds, which is unbearable per call. Persistence also
+means a crashing tool kills a tool, not the app.
+**Status:** settled.
+
+### D-09 The agent cannot install tools
+The tools folder is outside the workspace and outside every lent folder. Installing is a human action. A binary
+that is not on the installed list is refused.
+**Why:** loadable binaries plus an agent that can write files equals the agent installing its own tool and
+calling it. That bypasses every permission the app has.
+**Status:** settled. This is the single most load bearing rule in the tool system.
+
+### D-10 Custom tools get full user rights, no sandbox
+A custom tool is a program. It runs as the user. The app does not containerize it.
+**Why:** the owner's call, made deliberately after reviewing the options.
+**Consequence, stated plainly and repeatedly:** a custom tool can read anything the user can read and write
+anything the user can write. The app cannot prevent that. What it does is limits, visibility, and re-approval.
+**Status:** settled. See R-05 for what was dropped.
+
+### D-11 Resource limits only
+Memory cap, CPU share, process count, wall clock, output size. Enforced by the operating system per tool.
+**Rejected:** GPU limits, because Windows offers no per process VRAM quota for ordinary processes.
+**Honest framing:** limits stop a tool from freezing the machine. They do not make a malicious tool safe.
+**Status:** settled.
+
+### D-12 Tools look like Linux commands
+`ls`, `cat`, `grep`, `find`, `sed`, `edit`, `patch`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `stat`, `head`, `tail`,
+`wc`, `diff`, `sha256sum`, `base64`, `file`, `tree`, `du`, `ps`, `kill`, `run`. Same flags where it is
+reasonable, same exit codes, same output shapes.
+**Why:** agents have enormous prior experience with these commands. Handing them the vocabulary they already
+know is free competence.
+**The safety trick:** the app parses the arguments itself. No shell is ever involved, so familiarity costs
+nothing in injection surface.
+**Rule that follows:** either match the real command or fail loudly with the supported subset. Half fidelity is
+worse than a new interface, because the agent will trust its prior.
+**Status:** settled.
+
+### D-13 Every error corrects the agent
+Errors carry a code, a plain message, a hint, the usage line, examples, and a ready to execute corrected call.
+Unknown tool names get fuzzy matched. Unknown paths get repaired with the nearest existing match. A `help` tool
+exists because confused agents look for somewhere to call.
+**Why:** the assumption is that the agent will hallucinate. A failure should cost one turn, not a spiral.
+**Budget:** errors stay under about five lines. A wall of usage text is its own problem.
+**Status:** settled.
+
+### D-14 No working directory
+Every call is stateless. Paths are relative to the workspace root or to a lent folder's alias. There is no
+`cd`, and no shell state to get out of sync.
+**Status:** settled.
+
+### D-15 Workspace is the only writable place
+One folder, chosen by the human, is the entire writable world.
+**Why:** simpler to explain than a path allowlist, and it removes whole classes of Windows path escape, because
+there is nothing outside to name.
+**Status:** settled. Reverses part of the original allowlist design, see R-07.
+
+### D-16 Nothing runs until a workspace is open
+Launching the app shows two choices: create a workspace, which opens a folder picker, or open one you made
+before. Only then does the tunnel start.
+**Refused as workspaces:** drive roots, the user profile folder itself, Downloads, Desktop, AppData, Windows,
+Program Files, and other system locations. Subfolders of those are allowed where they make sense.
+**Why:** a workspace is a place the agent can write. It must never be somewhere a person stores their life by
+default.
+**Status:** settled.
+
+### D-17 One workspace, one agent, one session, one tunnel
+Enforced, not merely documented.
+**Why:** unambiguous attribution in the log, no confusion about who did what, and one visible agent card, which
+is what makes "nothing happens invisibly" achievable.
+**Status:** settled.
+
+### D-18 Lent folders are read-only by default
+Extra folders can be lent for reading. When the agent needs to change one, it works in the workspace and hands
+back a patch.
+**Why:** the agent proposes, you merge. It makes review the default instead of an afterthought.
+**Writable lending exists but is opt in, per folder, and visibly marked.**
+**Status:** settled.
+
+### D-19 Journal: copy old contents before changing
+Before a file is touched, its previous contents are stored, compressed, addressed by content, so an edit to one
+file does not store the whole project twice.
+**Bounds:** files that are already ignored are skipped, because nobody needs to undo a build folder. Total
+journal size is capped, oldest points drop off first.
+**Why the owner's storage worry is smaller than it looks:** a one gigabyte project where forty files are edited
+costs a few megabytes.
+**Status:** settled in direction, numbers provisional.
+
+### D-20 Undo, not version control
+Undo one action, or roll back the session. No branches, no history graph, no merging.
+**Rejected:** git style history, because it is heavier than the problem and nobody asked for branches.
+**Status:** settled.
+
+### D-21 Crashes do not preserve jobs, but they explain themselves
+A running job does not survive a crash or a restart, and the app does not pretend otherwise. What survives is
+the workspace, the undo points, and the log. On the next launch the agent gets one short note: last session
+ended at a time, while running this, these files changed, this undo point is available.
+**Why:** resuming arbitrary processes is a queue and a scheduler. A few lines of summary answers the only
+question that matters.
+**Status:** settled, details to write.
+
+### D-22 Pairing: a short code, and a human
+A twelve character code, displayed in the app, single use, valid for a few minutes, one pending request at a
+time. The agent presents it, the human allows or denies the name, address, and key fingerprint.
+**Why twelve characters:** the tunnel address is public, so the code is guessable in principle. Six characters
+more than the original sketch buys enough margin that brute force stops being interesting.
+**Anti fatigue:** one pending request at a time, a cooldown after a denial, no stacked dialogs.
+**Status:** settled.
+
+### D-23 Signed requests, key held by the agent
+The agent generates a key pair locally and never sends the private half. Each request is signed over method,
+path, body, timestamp, a nonce, and the session identifier.
+**Why not a bearer token:** anyone who sees it owns it. With signatures, a leaked copy is not reusable.
+**Why not a shared secret:** the app would have to store it, so compromising the app yields a reusable
+credential.
+**Replay:** a timestamp window plus a nonce cache. One identical error for every failure, so the app never
+reveals which part was wrong.
+**Status:** settled.
+
+### D-24 Session is tied to the tunnel address
+The session identifier changes when the tunnel address changes, which invalidates every earlier signature.
+**Honest correction of the original idea:** tying the token to the address is a rotation control, not a secrecy
+control, because the address is public. The address must never be treated as authorization.
+**Status:** settled.
+
+### D-25 Nothing secret is stored on disk
+No keychain, no credential file, no encryption subsystem. Agent keys live in the agent's memory, pairing codes
+expire in minutes.
+**Status:** settled.
+
+### D-26 Reconnect window
+For about ten minutes after a restart or an update, a known agent key can rejoin with one keypress and no new
+code. The human still approves. Nothing persists past the session.
+**Why:** it also solves sleep, resume, and tunnel crashes, all with one mechanism.
+**Status:** settled.
+
+### D-27 Session limits
+Eight hours hard, thirty minutes idle pauses rather than ends, an action budget that pauses when exhausted.
+**Status:** settled, numbers provisional.
+
+### D-28 Privacy: stand-in names, both directions
+The agent sees `<user>`, `<host-1>`, and stable pseudonyms for paths, addresses, and optionally company names.
+The human always sees the real values. Names going out are replaced, and names coming back in are translated,
+so the agent can still construct working paths.
+**Why not simple censoring:** one way censoring means the agent cannot name a valid path. The alias has to be
+reversible and stable for the session, or the feature breaks the thing it protects.
+**Levels:** off, minimal, identity, strict.
+**Test the feature must pass:** the agent can still build and run things. If privacy breaks a build, it is too
+aggressive.
+**Status:** settled in direction, levels provisional.
+
+### D-29 Settings belong to the app, policy belongs to the workspace
+Two nouns, two homes. App settings cover the machine and the installation. Workspace policy covers the project
+you opened.
+**Rule that makes it safe:** a workspace may tighten, never loosen. It can add restrictions, lower limits, add
+approvals, raise privacy. It cannot disable an app wide block or raise a limit past the app ceiling.
+**Rejected:** an "app or workspace" switch on every row, because the same setting in two places always ends up
+disagreeing.
+**Status:** settled.
+
+### D-30 Files live in the app's folder, not the project
+Workspace policy is stored under the app's folder keyed by workspace, never inside the project folder itself.
+**Why:** if it sat inside the project, the agent could edit it and grant itself things.
+**Consequence accepted:** policy does not travel with a copied folder, which is why export and import exist.
+**Status:** settled.
+
+### D-31 Updates are signed binaries, not rebuilds
+Download a release, verify it, swap it in, restart. Same signing key as the installed version, or refuse.
+**Why not rebuild from source:** three minutes, a toolchain most users lack, and a binary nobody else can
+verify.
+**Never silent:** an update shows what the new version can do before you accept it, including any new
+permission, and any change to the shipped defaults.
+**Rollback:** keep the previous binary until the new one has started cleanly once.
+**Status:** settled.
+
+### D-32 Tunnel helper comes from Cloudflare, not from us
+Downloaded on first run from the official source, verified by signature and by a pinned hash, never upgraded
+quietly, with a manual path override for blocked networks.
+**Why:** avoids redistributing someone else's binary, and keeps the download to one file.
+**Consequence:** first run needs internet, and the helper is part of what you are running, so it appears on the
+identity line and in the audit log.
+**Status:** settled.
+
+### D-33 One file to download
+The app, its standard tools, and everything else arrive as a single download. First run unpacks and verifies,
+and asks for nothing but a workspace.
+**Status:** settled.
+
+### D-34 What the screen may say
+Labels. Helper text only where silence would cause a mistake. No emoji, no em dashes, no parenthetical asides,
+no build notes, no references to any conversation, no footer.
+**Rule:** every string is read by someone who has never heard of the app.
+**Status:** settled. Applied to the mockup and verified by grep.
+
+### D-35 How the interface scales
+Nothing ever wraps. Four breakpoints. Only the middle of the screen flexes. Columns drop by priority instead of
+wrapping. Widths measured in screen cells, not characters. A minimum size with a real message instead of a
+broken layout.
+**Detail rules:** cut paths from the left, hashes in the middle, prose at the right. Cap content width on huge
+screens. Scroll inside a fixed box with a thin position bar. No size changing animation.
+**Marquee:** only the focused item, only after a dwell, with pauses at both ends, off when the user asks for
+less motion, and one frame cost worth writing down.
+**Status:** settled.
+
+### D-36 Screens and settings layout
+Twelve screens mocked: session, pair, approval, tools, policy, audit, settings, doctor, help page, update,
+reconnect, shutdown. Settings uses horizontal tabs, with Advanced isolated past a divider at the end.
+**Sleekness rules:** one thing asks for attention per screen. Three text sizes. Hairlines carry structure, not
+fills. Tabular numbers, right aligned. Color only as state. One accent, only on selection and focus. No chrome
+that repeats the key row.
+**Status:** settled.
+
+### D-37 Identity must stay recognisable
+The app may change, but it may never become something you cannot recognise. An identity line at every launch,
+the same signing key forever, a permission diff on update, a fingerprint of the shipped defaults, reproducible
+builds.
+**Status:** settled.
+
+### D-38 First session is read only
+Unless the human grants more, a new session can only read. Escalation is explicit.
+**Status:** settled.
+
+### D-39 Approvals are for the irreversible
+Delete, kill, elevation, and anything that cannot be undone. Everything else is undoable, so it does not need a
+dialog.
+**Honest problem this solves:** a prompt per action trains people to click through. Undo plus a summary trains
+them to review.
+**Status:** provisional. The owner agreed undo matters but has not said plainly that approvals stop being the
+primary mechanism.
+
+### D-40 Version one tool surface
+In: the twenty five command shaped tools, plus `help`.
+Out: anything that talks to the network, clipboard, screen capture, registry writes, and cmd.
+**Why:** each is an attack surface with no payoff yet.
+**Status:** settled.
+
+### D-41 No telemetry
+Nothing phones home. Stated as a feature.
+**Status:** settled.
+
+### D-42 Custom tool honesty
+Install shows name, author, hash, and what it claims to need. First run asks. A changed hash asks again. The
+badge says full access. The docs say "install only tools you trust".
+**Status:** settled.
+
+### D-43 Phases
+0 prove the four risky things, 1 one working loop, 2 real tools and safety, 3 undo, 4 the edges, 5 living with
+it, 6 making it good.
+**Rules:** no phase introduces a new shape of architecture, and each phase ends with something usable.
+**Status:** settled.
+
+### D-44 Ignore patterns and lent folders live in policy, not in the project
+There is no `.agentignore` and no `.agentallowed` file inside the workspace. Both lists are entries in the
+workspace policy, edited on the Policy screen, stored with the rest of the policy under the app's folder.
+**Why:** anything inside the workspace is writable by the agent, so an ignore file there is a guard the agent can
+switch off. Also, an app that honours configuration found in an opened folder would inherit a stranger's rules the
+moment you open their project.
+**Covered:** list editor for normal use, one time import from an existing ignore file, export for moving machines.
+Import is always a human action in the UI.
+**Consequence:** the app puts nothing of its own inside your project.
+**Status:** settled. Reverses the earlier `.harnessignore` idea, see R-14.
+
+### D-45 Both scopes are exportable and importable
+App settings and workspace policy can each be exported, and both can go into one file. Import detects the scope
+from the file itself.
+**Rules that make import safe:**
+- Always show the list of values that change, and call out separately anything that becomes less safe.
+- Unknown keys reject the whole file. A dropped restriction looks identical to a kept one.
+- Machine bound values are marked and default to keep mine on import: port, tunnel helper path, signing key,
+  and every lent folder path. A lent folder activates only after the human confirms the folder exists.
+- Export never writes inside the workspace by default, because the agent can read and edit what lives there.
+- Files carry a format version and the app version. Older files migrate, newer ones refuse.
+**Free property worth advertising:** the app stores no secrets, so an export contains none and is safe to share.
+Sharing a working setup is how this spreads.
+**Test:** export, import into a clean install, export again, compare. Identical output means nothing was lost.
+**Status:** settled.
+
+### D-46 The name is Proxtrace
+Proxtrace. Prox, for the local proxy that stands in for the human on their own machine. Trace, for the record
+written before every act. The second half names the one property no competing tool has, so it earns its place.
+
+**Availability, checked 10 December 2026.** Free on crates.io, npm, PyPI and as a GitHub organisation.
+`proxtrace.sh` and `proxtrace.io` are unregistered. `proxtrace.com`, `.dev` and `.org` are held by traceability
+firms, none of them anywhere near developer tooling, so nobody will think this is something else. Canonical home
+should be `proxtrace.sh`.
+
+**Costs accepted.**
+- The `.com` belongs to a Dutch fleet tracking company, so search results mix for a while.
+- It reads as "pro trace" as well as "prox trace", and in developer tooling "trace" suggests observability. A few
+  people will guess wrong until they read the subtitle.
+
+**Copy rule.** The name never travels without its sentence: proxtrace lends your machine to an agent, and writes
+down every act before it happens.
+
+**Rejected, with the reason each one died.**
+
+| Name | Reason |
+|---|---|
+| Squire | A barbershop platform, an Apple UI research tool shipped this year, and a GitHub agent tool |
+| Shim | An AI trust boundary gateway on PyPI, uncomfortably close to this space |
+| Grommet | A UI component library |
+| Pintle | A Kubernetes desktop client called Lightship |
+| Bollard | The Rust Docker crate, 76 million downloads |
+| Handrail | An agent policy pack, same space as this |
+| Bowline | bowline.sh, which syncs code across agent hosts |
+| Proxenos | The best meaning of the lot. Crate, GitHub organisation and .com all held |
+| Proxeny | A Rust privacy project on proxeny.net |
+| Helve | A hobby micro-OS and a web studio. Weakly used, weakly missed |
+| Handproxy, Localproxy | Free, plain, and forgettable. No clear short form |
+| Proxhold, Proxrein | Free on every surface, weaker meaning than trace, offered as finalists |
+| Proxenharness | Thirteen letters with two seams, and it reimports "harness", which a CI company owns |
+
+**The historical meaning, worth keeping in the README.** A proxenos was a citizen who hosted a foreign delegation
+at his own expense, acted for them inside his own city, and kept his ultimate loyalty to his own city. That is the
+governance model of this app, written down 2,400 years early.
+
+**Sweep, everything renamed in one pass.**
+
+| Before | After |
+|---|---|
+| directory `harness/` | `proxtrace/` |
+| `spec/HARNESS-SPEC.md` | `spec/PROXTRACE-SPEC.md` |
+| crates `harness-core`, `harness-tui`, the rest | `proxtrace-core`, `proxtrace-tui`, the rest |
+| binary `harness`, `harness.exe` | `proxtrace`, `proxtrace.exe` |
+| agent side helper `hx` | `px` |
+| protocol id `hx1`, and `hx2` for the next bump | `px1`, `px2` |
+| signature scheme `hxsig-v1` | `pxsig-v1` |
+| HTTP headers `X-Hx-*` | `X-Px-*` |
+| environment prefix `HARNESS_` | `PROXTRACE_` |
+| `%APPDATA%\harness`, `%LOCALAPPDATA%\harness` | `%APPDATA%\proxtrace`, `%LOCALAPPDATA%\proxtrace` |
+| project override `./harness.yaml` | `./proxtrace.yaml` |
+
+The ordinary English word survives in exactly two places, both meaning a test rig: "test harness" and "fault
+injection harness". Every other mention was the product and was changed.
+
+Decisions D-01 to D-45 and the raw dump keep the old name, because they record what was agreed at the time. Read
+them with the table above beside them.
+
+**Also fixed while sweeping.** The mockup's grep help still told the reader to use an ignore file. It now says
+ignore patterns are set on the Policy screen, which is D-44.
+
+**Status:** settled. Closes O-01.
+
+### D-47 Abuse control runs before anything else
+A per address token bucket is checked before the request is parsed, so a flood costs the app almost nothing.
+Rate limit answers carry an honest retry delay. A pause keeps the tunnel up and refuses everything, which is a
+different action from killing the session. The block list survives a restart, so a repeat offender does not get
+a clean slate by rebooting. A canary address goes in the log, and a request arriving on it proves the address
+leaked.
+**Why:** the address is public and this is a remote process. Being annoying has to cost the attacker more than
+it costs the user.
+**Status:** settled in direction, numbers provisional.
+
+### D-48 No windows, and no crash dialogs
+Every child process starts hidden with its output piped. Do not use the flag that detaches, because it severs
+the streams the app needs to read. Read both streams, because the tunnel helper's announcement moves between
+them across versions. Suppress the system crash dialog in process, because a dying child can steal focus from a
+person who is reading an approval.
+**The test:** spawn a mixed batch of children, enumerate visible top level windows, assert that none of them
+belongs to any process in this tree.
+**One sanctioned exception:** a custom tool that drives a graphical application needs a window. It carries the
+full access badge.
+**Status:** settled.
+
+### D-49 The dependency budget is a line in the build
+A fixed ceiling, one line of justification per crate, and the rejected set named with its reasons. The router is
+hand rolled on hyper rather than a framework that pulls a middleware stack for six routes.
+**Why:** a budget nobody checks is an opinion.
+**Status:** settled.
+
+### D-50 Forgive the shape of a call, never the meaning
+Arguments are accepted as an array or as named fields, coerced to the same internal call. Tool names are a
+permanent contract, because renaming one later breaks every agent's prior. The tool list stays small, name plus
+one line plus permissions, and the full schema is fetched on demand so a session start does not spend context
+on it. A wrong call is never silently repaired. It is refused, with the corrected call attached. The same call
+failing three times changes what the hint says, because repeating the same advice is useless.
+**Status:** settled.
+
+### D-51 Zero shell is a measured goal
+Ninety percent of sessions should finish with PowerShell never used at all. If that number is missed, the tool
+surface is wrong, not the agent.
+**Why:** PowerShell costs about 400 ms to start, its output is hostile to parse, it is the widest injection
+surface, and managed machines often block it.
+**Status:** provisional. A target to measure, not a promise to keep.
+
+### D-52 Notifications are tiered, or they recreate the fatigue we removed
+A system toast only for a destructive approval. An in app banner for everything else. A taskbar flash only when
+the window is not focused. A do not disturb schedule. The approval always shows the time it has left, so a
+missed toast is never a silent refusal.
+**Detail that costs a day:** an unpackaged Windows app needs an application id and a start menu shortcut before
+toasts appear at all.
+**Status:** settled in direction.
+
+### D-53 Shutdown is a sequence, not an exit
+Closing the window runs the same path as the menu item. Stop accepting work, finish writes in flight with a two
+second cap, tell the agent the session is ending, flush the log, stop the tunnel helper, then check that no
+child process survived. The screen shows the steps instead of vanishing.
+**Panic:** the panic key is read before anything is drawn, so it works when the interface is wedged, and it
+restores the terminal before it stops anything else.
+**Status:** settled.
+
+### D-54 Settings is a form over the same file
+One source of truth. An edit made outside the app shows up on screen without a restart. Validation errors appear
+in both places. The screen shows the exact change it just wrote. Dangerous settings sit in their own section.
+**Why:** the owner's framing, settings are another way of editing the config, not a second config.
+**Status:** settled.
+
+### D-55 Hidden means invisible
+An ignored path answers not found. It does not answer permission denied, because denial confirms the thing
+exists, and an agent will probe it for fifty turns.
+A small floor is always on and cannot be removed: private keys, certificates, environment files.
+The pattern format stays compatible with gitignore including negation, so an existing file can be imported once
+on first run.
+**Status:** settled. Extends D-44, which decided where the list lives, not what it does.
+
+### D-56 Two more reasons to refuse a folder
+A folder holding a repository that has remote credentials configured, and a folder that is not empty unless the
+human says it is a workspace.
+**Why:** the first can push code somewhere, the second turns a misclick into lost files.
+**Status:** provisional. Proposed in the conversation, never confirmed by the owner.
+
+### D-57 Update mechanics
+A running program cannot be deleted but it can be renamed, so the swap renames the old binary aside, moves the
+new one into place, restarts, and deletes the old one after the first clean start. Two failed starts in a row
+roll back on their own. Installed per user, so no elevation is ever requested. The repository location is
+compiled in and never read from configuration, because a configurable update source is a way to run someone
+else's code. The publisher signature is checked as well as ours, redirects to another host are refused, and an
+implausible size is refused. The check runs off the critical path with a short timeout, once a day, and a failed
+check is silent. A version change is a log entry.
+**Status:** settled.
+
+### D-58 Drift you can see
+A policy file edited outside the app is badged until a human acknowledges it. The protocol version is pinned, so
+the app cannot quietly start speaking something else. A tool binary whose hash changed asks again before it
+runs.
+**Status:** settled. Extends D-37, which named the principle, and D-42, which covered tools.
+
+### D-59 The foundation is nine pieces
+Nine boundaries in dependency order, and nothing else goes in. The folder line. The kernel operation set. The
+permission decision. The audit record written before the act. Session states and the inputs between them. The
+wire shapes. The error contract. The clock and the random source behind fakes. The interface that takes intents
+and gives events.
+**Not in it:** the tunnel, the screens, the tool implementations, the updater, notifications.
+**Done when:** one test binary pairs, admits, signs a call, reads a file through the folder line, writes an
+audit line, and refuses four attacks. Bad signature, replay, path escape, a second agent.
+**Why this list:** it is the answer to the owner's own test. Everything the next thing needs, and nothing that
+would have to be rebuilt to make room.
+**Status:** provisional. Proposed, not yet approved.
+
+### D-60 Open source, dual licensed
+Public repository, MIT or Apache 2.0 at the user's choice.
+**Status:** settled.
+
+---
+
+## Part 3. Everything discussed, in order
+
+A narrative record so the shape of the conversation survives, not just the conclusions.
+
+**The original pitch.** A Rust TUI for Windows, open source, that tunnels an agent onto your machine so it can
+run PowerShell, move files, and call your own tools. Permissions. Hot reload. One session, one agent, one
+tunnel. Treat the tunnel address as public. Rate limiting and a pause. A session token tied to the address.
+
+**First correction.** The turn based protocol reflex, streaming over server sent events, is impossible here.
+Cloudflare quick tunnels do not support it. Also a hard cap of two hundred in flight requests. So the protocol
+became jobs plus polling with cursors, which turned out better anyway, because work now survives a dropped
+tunnel.
+
+**Second correction.** The address is public, so tying a token to it cannot be what provides security. The
+security came from a long pairing code plus a human, and from signed requests. The address binding stayed as a
+rotation control, which is genuinely useful, just not secrecy.
+
+**Third correction.** Custom tools defined in YAML that name a command are arbitrary code with extra steps, and
+they cannot be sandboxed. Two paths were considered, a safe declarative tier and an honest script tier. The
+owner eventually chose honesty and simplicity: Rust only, full access, warn people.
+
+**Security work that stayed.** The Windows folder jail, with handle based final paths, reserved names,
+alternate streams, junctions, case folding, and a torture list of tests. The audit log as a tamper evident
+chain. Rate limiting before parsing. Fail closed on bad configuration. Approvals only reachable locally, never
+over the network.
+
+**The red team expansion.** The owner objected that only security was being tested. The result was 288 named
+tests across 17 domains including the interface, performance, supply chain, agent usability, and documentation
+drift, plus 20 deliberate sabotage patches that the suite must catch, and a checker that fails the build when
+an artifact has no test.
+
+**The scope panic.** "Things are getting big and it's pissing me off." The answer was a fence and a parking
+lot, not fewer ideas: three questions to park an idea, four buckets, one page of scope. Ideas are not lost,
+they are dated.
+
+**Positioning.** Its user is an agent that lives in a cloud sandbox and has no device. Not "give a local agent
+more reach", because a local agent already has hands. That decided the flow: paste a string into a chat, work
+for a while, hand back changes.
+
+**The workspace idea.** The owner proposed the folder itself as the jail, with the app living inside it. That
+replaced a glob based path allowlist with something simpler and stronger, and led to lent folders, patches, and
+the folder picker.
+
+**Tools as programs.** The owner did not want tools compiled into the exe, and wanted them in Rust only. That
+produced the kernel and tools split, self describing binaries, an install manifest as a trust record, and the
+rule that the agent must never be able to write to the tools folder.
+
+**Command shaped tools.** The owner's insight: agents work best with what they were trained on. So the tools are
+Linux commands, parsed as arguments, never through a shell, and every error has to correct the agent, including
+a ready to run fixed call.
+
+**No AI slop.** No emoji, no em dashes, no footers, no asides in parentheses, no implementation notes on
+screens. Verified by grepping the mockup rather than by promise.
+
+**Sleekness.** The owner asked how to make screens sleek. The answer became rules: one thing asks for attention,
+three text sizes, hairlines instead of fills, tabular numbers, one accent, no repeated chrome.
+
+**Scaling.** No wrapping ever, breakpoints, priority columns, cell based width measurement, a minimum size
+message, and marquee only on the focused item with dwell, because constant motion is unreadable.
+
+**Phases.** Finally the work was split into six phases ordered by risk, with the rule that no phase invents new
+architecture.
+
+**The trust ladder debate.** Sandbox levels for custom tools were proposed in detail, a lower integrity mode and
+a real container mode. The owner decided to stay with resource limits only. Recorded as D-10 and R-05, with the
+consequence written down so nobody later believes the app sandboxes tools.
+
+---
+
+## Part 4. Reversals
+
+Recorded so the current state is never confused with an earlier one.
+
+| # | Was | Became | Why |
+|---|---|---|---|
+| R-01 | Read only access plus patches everywhere | Workspace is writable, chosen by the human, lent folders stay read only | The agent needs somewhere to actually work |
+| R-02 | Tunnel helper bundled inside the app | Downloaded from Cloudflare on first run and verified | Avoids redistribution, keeps one download |
+| R-03 | An update rebuilds the app | An update downloads a signed binary | Rebuilds need a toolchain and cannot be verified by anyone else |
+| R-04 | Settings with a vertical rail | Settings with horizontal tabs | Owner's preference |
+| R-05 | Sandbox levels for custom tools | Limits only, full access, honest badge | Owner's call after review |
+| R-06 | Tools as declarative YAML naming a command | Rust binaries plus an install manifest | YAML naming a command is arbitrary code dressed up |
+| R-07 | Path allowlist with globs | One workspace root plus a list of lent folders | Simpler to explain, fewer escape routes |
+| R-08 | A session token tied to the tunnel address is the security | The address binding is rotation only, signatures and human approval are the security | The address is public |
+| R-09 | An 8 character pairing code | 12 characters | The code is guessable on a public address |
+| R-10 | Streaming output over SSE | Jobs plus polling with cursors | The platform forbids SSE, and polling survives drops |
+| R-11 | Approval prompt per action as the main safety | Undo plus a summary as the main safety | Prompt fatigue makes approvals meaningless |
+| R-12 | Spec tool names `fs.read`, `fs.write` | `cat`, `grep`, `edit` and friends | Agents already know the second set |
+| R-13 | A code path that lets an agent approve its own request | Approval only ever in the local interface | An approval gate the agent can operate is not a gate |
+| R-14 | A `.harnessignore` file inside the workspace, and a `.harnessallow` file for lent paths | Both lists are policy entries, no files in the project | A guard the agent can edit is not a guard, and config from an opened folder cannot be trusted |
+
+---
+
+## Part 5. Rejected, deferred, and why
+
+**Rejected outright.**
+MCP support in version one, because the standard transport needs streaming the tunnel cannot do. Multi agent
+concurrency, because attribution and attention both break. WASM tools, because it is a new security domain and
+a large dependency. Plugin ABI in Rust, because it is unstable and a loaded library owns the process. Emailing a
+one time code as the only gate, because non interactive clients cannot answer a browser prompt. Bundling the
+tunnel helper. Silent auto updates. A version of the app that runs with no window, as a service, or at startup,
+ever.
+
+**Deferred, parked, not lost.**
+Richer sandboxing for tools. Office and Excel automation. Browser automation. Writable lent folders as a normal
+thing rather than an exception. Multi agent handoff. Streaming over the tunnel if a stable named tunnel is ever
+supported. Presets for policy. Telemetry of any kind, permanently out.
+
+**Named but not designed.**
+A curated list of trusted tools. Sending changes to a hosted review. Running on other operating systems.
+
+---
+
+## Part 6. Open
+
+| # | Question | My recommendation |
+|---|---|---|
+| O-01 | The name | **Resolved, D-46.** Proxtrace |
+| O-02 | Phase 0 detail | Write the four test programs first: tunnel address capture, signed request round trip, folder jail, process cleanup |
+| O-03 | Undo retention numbers | Cap by size, evict oldest, and never store ignored files |
+| O-04 | Session and budget numbers | Start with 8 hours, 30 minute idle pause, 5000 actions |
+| O-05 | The connect text the user pastes | Needs writing, short enough to paste unedited, plus a separate one line reconnect note |
+| O-06 | Man pages and error strings | A real work package, twenty five pages plus every error |
+| O-07 | The foundation boundary list | Nine pieces in D-59, proposed and waiting on the owner's yes |
+| O-08 | Writes still open twice | **Resolved, D-62.** Writes now write into a verified new file and move it onto the name |
+| O-09 | The app starts its one session admitted | **Closed, D-63.** The app starts unpaired and admits nothing until a human hands over the code |
+| O-10 | The helper is not job limited yet | **Closed on Windows, D-64.** The helper starts inside a job object; a POSIX build still leaks it, and says so |
+
+---
+
+## Part 7. Rules of engagement
+
+How the owner wants this discussed, recorded because it is easy to drift.
+
+Plain language. No design vocabulary, no "load bearing", no "surface area", no "design language". If a sentence
+needs a glossary, rewrite the sentence.
+
+No em dashes, no emoji, no parenthetical asides, no footers, in anything the user reads, and especially in
+anything a user of the app reads.
+
+Nothing on a screen may explain how the app is built, or refer to this conversation. Notes about implementation
+belong in the reply to the owner, or in this record.
+
+Ideas go to a parking lot with a date on them, not back into the current plan. Being told "later" is not being
+told "no".
+
+Do not build until told. Discuss, decide, record, and then build in phases.
+
+---
+
+## Part 8. Where things live
+
+| File | Holds |
+|---|---|
+| `spec/PROXTRACE-SPEC.md` | The engineering specification, 17 sections |
+| `crates/core/src/` | The foundation in code, nine modules, one per boundary |
+| `crates/core/tests/` | The done criteria as a program, plus the folder line torture cases |
+| `crates/platform/src/` | The only crate allowed unsafe. Final paths, job objects, hidden children |
+| `spec/RED-TEAM.md` | 288 named tests, fault injection, sabotage corpus, release gates |
+| `spec/ledger/coverage.yaml` | Every artifact mapped to a test |
+| `spec/tools/coverage_check.py` | Fails the build when something has no adversary |
+| `spec/adr.md` | Twelve decisions with alternatives that lost |
+| `spec/schemas/` | Config, policy, tool manifest, wire format |
+| `ui/tui-mockup.html` | All twelve screens, interactive, palette and key behaviour |
+| `notes/raw-dump.md` | The owner's words, tagged where I inferred something |
+| `notes/pasted-log.md` | Pastes from the owner, verbatim, the inbox for this record |
+| `notes/DECISION-RECORD.md` | This file |
+
+---
+
+## Part 9. Vocabulary
+
+Used consistently in this project, so the words mean one thing.
+
+**Workspace.** The one folder the agent can write in. Chosen by the human when a workspace is created.
+**Lent folder.** An extra folder the human makes readable for a session. Read only by default.
+**Kernel.** The part of the app that does the file and process work and enforces the boundary.
+**Tool.** A separate program the agent calls. Standard tools are policed by the app. Custom tools are not.
+**Full access.** The badge for a custom tool. It means it can do anything your account can.
+**Journal.** The store of previous file contents that makes undo possible.
+**Undo point.** One entry in the journal, addressed by a short id.
+**Stand-in.** The replacement name the agent sees instead of your real user, host, or path.
+**Ignore list.** Patterns the agent cannot see, held in policy, edited on the Policy screen.
+**Connect text.** What the app copies and the human pastes into the agent chat.
+**Reconnect window.** The few minutes after a restart when a known agent can rejoin without a new code.
+**Handoff note.** The short summary the agent reads after a crash or restart.
+
+---
+
+## Part 10. External facts checked
+
+Recorded because the design depends on them, with the date checked, 10 December 2026.
+
+- Cloudflare quick tunnels do not support server sent events.
+- Quick tunnels cap at 200 in flight requests, returning 429 beyond that.
+- The address changes every time the tunnel starts, and there is no way to keep it.
+- No uptime or service guarantee. Documented as for testing and development.
+- A protected tunnel mode exists requiring an email code, but it needs an interactive browser and cannot serve
+  a non interactive client, so it is unusable for an agent.
+
+---
+
+## Part 11. Paste reconciliation
+
+10 December 2026, paste 1, the original design conversation. Stored verbatim in `notes/pasted-log.md`.
+
+**Checked against this record first.** Already covered, so nothing was duplicated: the pitch, one session, the
+public address, the pairing code, signed requests, the tunnel helper, the folder jail, lent folders and patch
+out, Linux shaped tools, errors that correct the agent, hot reload, Rust only custom tools, limits, privacy in
+both directions, the reconnect window, signed updates, the identity line, settings versus policy, rate limiting
+and pause, no windows, approvals versus undo, and the whole red team program.
+
+**Added by paste 1.** D-47 abuse control, D-48 crash dialogs and the window test, D-49 dependency budget, D-50
+call shapes and the permanence of tool names, D-51 zero shell target, D-52 notification tiers, D-53 shutdown
+sequence and panic path, D-54 settings as a form over one file, D-55 ignored means invisible, D-56 two more
+folder refusals, D-57 update mechanics, D-58 visible drift, D-59 the foundation, D-60 the licence.
+
+**One wording conflict.** The paste names the privacy levels minimal, identity and paranoid. D-28 records them
+as minimal, identity and strict. The record wins. The name is cosmetic, nothing depends on it, and changing it
+later is one line.
+
+**Deliberately not copied in here, because the spec holds it:** wire field names, the Windows path torture
+cases, the seventeen red team domains, and the contents of the dependency table. This record holds decisions
+and reasoning. Copying engineering detail into it would make two sources of truth, and they would drift apart.
+
+**Live lists touched in this pass, no decision text changed.** The file map in Part 8 still pointed at the spec
+path from before the rename, and the open list gained O-07. Every decision from D-01 to D-46 is exactly as it
+was.
+
+---
+
+## Part 12. The foundation as built
+
+10 December 2026. The nine pieces in D-59 now exist as code: 2,473 lines including tests, in `crates/core`.
+
+| Module | Boundary |
+|---|---|
+| `jail.rs` | one, the folder line: the lexical half plus a second check on the resolved final path |
+| `kernel.rs` | two, the operation set, and the five steps in a fixed order |
+| `policy.rs` | three, deny beats ask beats allow, and anything unmentioned is denied |
+| `audit.rs` | four, write and flush before the act, hash chained, verifiable |
+| `session.rs` | five, every state against every input answered explicitly |
+| `wire.rs` | six, envelope, codes, jobs, cursors |
+| `errors.rs` | seven, code, message, hint, usage, and a call the agent can run |
+| `time.rs`, `rng.rs` | eight, both behind traits, both fakeable, neither reachable from the logic |
+| `iface.rs` | nine, intents in, events out, pure and replayable |
+
+**The definition of done, executed.** 44 tests. 29 unit tests, 9 in `tests/foundation.rs`, 6 in `tests/jail.rs`.
+The program pairs, admits, signs a call, reads a file through the folder line, writes its record before the
+read, and refuses the four attacks: a bad signature, a replay, a path escape, and a second agent. The ordering
+is proven rather than asserted, because the audit sink and the fake platform write into one shared event log,
+and the test checks that the flush lands before the read and that a refusal produces neither.
+
+**Three design points settled while building, worth keeping.**
+
+- A refusal is not an act, so its record may be written after the decision. It is still written, because a
+  denied attempt is a security event. Only a refusal may happen without a prior record.
+- The folder line always emits Windows separators. A POSIX translation exists in `LocalFs` so the line can be
+  attacked during development on another system. It is test scaffolding, not a portability layer, and it is
+  marked as such in the code.
+- Every auth refusal reports the same code on the wire and a different reason locally. The wire learns nothing,
+  the audit log learns everything.
+
+**What this does not prove, stated plainly.**
+
+- No Windows target and no wine were available here, so nothing ran as a Windows binary. There is no Windows
+  toolchain in this environment to add, because rustup is absent.
+- The one part that truly needs Win32, resolving a final path from an open handle, is a trait method with no
+  Windows implementation yet. The current `LocalFs` uses a path based resolve, which is closer to correct than a
+  string prefix check but still has the race the record says to close.
+- The second check is tested against a real symbolic link pointing outside the workspace, which is the same
+  shape of attack as a junction. A real NTFS junction and a reparse point remain untested.
+- The lexical half is genuinely tested, because it is pure string handling and has no platform in it.
+
+**Next piece of work.** `crates/platform` with the handle based final path, the job object, and the hidden child
+processes, then the same tests pointed at it from Windows.
+
+**Status:** built. D-59 stays provisional until the owner runs it on Windows, which is where the remaining
+information is.
+
+---
+
+## Part 13. The platform layer
+
+10 December 2026. `crates/platform` exists. 62 tests pass on the development machine.
+
+**What is in it.**
+
+| Piece | Why |
+|---|---|
+| `sys::final_path` | asks the system where a file actually is, from an open handle. The real half of the folder line |
+| `sys::Job` | a job object with kill on close, memory ceilings, a processor share and a process count |
+| `sys::hide` | children start with no window, using the flag that keeps their output readable |
+| `sys::suppress_crash_dialogs` | a dying child cannot steal focus with a system dialog |
+| `sys::visible_windows`, `sys::window_intruders` | the assertion behind the one window rule |
+| `verbatim`, `tree`, `limits` | the parts with no system calls, kept portable so they can be tested anywhere |
+
+The kernel now runs on `ThisMachine`, which fills in its `Platform` trait. Nothing in the kernel knows which
+platform it got.
+
+**The evidence, and how far it goes.** A real Windows target was installed into `/var/tmp` in this environment,
+and `cargo check --target x86_64-pc-windows-gnu --workspace --all-targets` finishes clean. That means every
+Win32 call signature, every struct field and every feature gate in `sys::windows` was verified against the real
+definitions rather than guessed from memory. It caught three mistakes that would otherwise have shipped:
+
+- `CreateFileW` and `CreateJobObjectW` need the `Win32_Security` feature, because of a parameter type.
+- The processor share is an anonymous union field, not a plain field.
+- Three unused imports that only mattered on one platform.
+
+**What is still not proven.**
+
+- Linking. Producing an exe needs mingw-w64, which is not in this machine's package lists, needs root to
+  install, and is not bundled with the toolchain beyond two crash objects. So no executable was produced.
+- Running. There is no wine here either, so no Win32 code executed.
+- Therefore: the five Windows tests are written, type checked, and unexecuted.
+
+**The five tests waiting for Windows.** A junction that points out of the workspace is refused. A resolved path
+arrives without the verbatim prefix. Five spawned children own no visible window. A child dies when the job
+closes. A legal processor share is accepted by the system.
+
+**How to run them.** `cargo test -p proxtrace-platform` on a Windows machine. Each test cleans up after itself
+and the junction test skips itself politely if the machine's policy forbids creating one.
+
+**Environment notes for whoever comes next.** rustup and the Windows target live in `/var/tmp`, which is outside
+the workspace and therefore not saved with it. Reinstalling them costs about a minute:
+`curl https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.1`, then
+`rustup target add x86_64-pc-windows-gnu`. Cargo home and both target directories are in `/var/tmp` too, so the
+workspace holds source and nothing else.
+
+---
+
+## Part 14. The first run on Windows
+
+10 December 2026. The owner ran `cargo test -p proxtrace-platform` on the real machine. All 23 tests passed,
+and one line of the output is the one that matters: `Junction created for ...\ws\escape <<===>> C:\Windows`.
+
+**What that settles.** The junction really was created, by the operating system, pointing at the Windows
+directory. The read through it was refused. So the second half of the folder line is real: a handle based
+resolve returned the true location, the verbatim prefix was stripped correctly, and the component comparison
+rejected it. The claim that a string prefix check would have passed this is now demonstrated rather than
+asserted. The other Windows tests also passed: no child owned a visible window, a child died when its job
+closed, a processor share was accepted, and a resolved path arrived without the prefix.
+
+**What the passing run did not catch, and why it did not.** `Kernel::read` was opening the file twice: once to
+ask where it lives, then again to read it. Between those two opens, the path can be swapped for a link pointing
+somewhere else, and the check would have been true at the moment it ran and false at the moment of the read.
+The junction test passed because nothing swapped anything. This is the difference between a lock and a lock
+shaped object, and it was found by reading the code after the test went green, not by the test.
+
+**The fix, D-61.** `Platform` gained `read_guarded`, which takes a check as a closure and holds one handle across
+all three steps: open, ask the handle where it is, run the check, then read from that same handle. The Windows
+implementation overrides the default. The trait keeps a two step default so a shim can still satisfy it, and that
+default is documented in the code as the weaker version rather than quietly trusted.
+
+**A new test that would have caught the shape of it.** The guarded read is now called directly with a check that
+always says no, and asserts that no bytes come back even though the file is perfectly readable. That proves the
+closure runs before the bytes, which is what the two step version could not promise.
+
+**What the Windows type check caught while doing this.** `ReadFile` is gated behind the IO feature, `GENERIC_READ`
+lives in Foundation rather than the filesystem module, and its buffer is a byte pointer rather than a void
+pointer. Three mistakes, each a compile error against the real headers and invisible from memory.
+
+**Still two step, and said out loud.** `write` and `list` still resolve and then act. Listing is harmless.
+Writing is not: a write through a swapped link is worse than a read. The correct treatment is to open the
+parent directory, hold that handle, create the file relative to it, and ask the new handle where it landed, which
+is the Windows form of the open-relative pattern. That is O-08 and the next piece of work.
+
+**Small cleanups from the same run.** The unused `publish` field in the workspace manifest is gone, which
+removes the only warning cargo printed, and one unused import that only existed on one of the two platforms.
+
+**Where the evidence stands.** 62 tests pass on the development machine with no warnings. The Windows target
+type checks every line of platform code and builds both libraries. Linking a Windows test binary still needs
+mingw-w64, which this machine cannot install, so the run on Windows remains the only source of runtime truth,
+and the owner is the one who runs it.
+
+---
+
+## Part 15. The whole suite on Windows, and the last hole closed
+
+10 December 2026, two things happened in the same turn.
+
+**The full suite ran on Windows for the first time.** 67 tests, all passing, no warnings, and the `publish`
+warning the owner reported is gone. The junction was created against `C:\Windows` again and refused again,
+this time through the single handle path from D-61. The guarded read test passed, which means the check really
+does run before the bytes are returned rather than after. The 44 core tests, including the four attacks and the
+folder line torture cases, had only ever run on Linux until this run.
+
+**Then the last known hole was closed, D-62: writes no longer have a window.** Writing used to resolve a path,
+check it, and then write through the name, which is the arrangement a junction defeats. The Windows path now
+does four things in an order that cannot be reordered safely:
+
+1. Resolve the containing directory and check it, before anything is created.
+2. Create a fresh, uniquely named file and ask its own handle where it landed, checking that too.
+3. Write the bytes into that handle.
+4. Move the result onto the target name, replacing the directory entry.
+
+The fourth step is the one that matters. A move replaces whatever sits at the name rather than writing through
+it, so a link at the target is replaced, never followed. The naive version writes into `C:\Windows` and reports
+success.
+
+**Consequences accepted, and they are real.** Replacing the directory entry means the file's old identity is
+gone: its ACLs, its hard links and its creation time are not preserved, only its content and its name. For a
+workspace the agent owns, that is the right trade. It is also why the write is atomic now, which the shutdown
+sequence wanted anyway.
+
+**Two new Windows tests, both falsifiable.** One points a junction at a directory outside the workspace, tries to
+create a file through it and tries to replace an existing file through it, then asserts that no new file appeared
+and that the existing content is byte for byte unchanged. The other writes a file, reads it back, rewrites it, and
+asserts that no temporary file was left behind. The outside directory in the first test is one the test creates,
+so a failure is visible rather than landing somewhere nobody looks.
+
+**A bug the new test found immediately.** The default guarded write assumed the containing directory already
+existed, so writing `notes\today.txt` into a workspace with no `notes` folder was refused with `OutsideRoot`
+rather than creating it. It now walks up to the nearest thing along the path that already exists and checks
+that. This is exactly the sort of thing that only appears when a test writes instead of reads.
+
+**What is still weaker, said plainly.** `list` still resolves and then acts, which is harmless because reading
+a directory listing through a link reveals nothing the agent could not get by listing the target directly, and
+nothing is modified. The default `write_guarded` used by the development shim still has the window, is documented
+in the code as the weaker version, and is never compiled into a Windows build.
+
+**Where the evidence stands now.** 64 tests pass on the development machine, no warnings. The Windows target type
+checks every line and builds both libraries. The owner's Windows run is the runtime truth: 67 tests at the time
+of the run above, and 70 once the two new write tests are included.
+
+**D-59's condition is now met.** The nine boundaries exist, run on the target platform, and refuse the four
+attacks there. The foundation is finished in the sense the record defined it. What remains before the app can do
+anything useful is the parts that were deliberately excluded: the tunnel, the server, the screens, and the tools.
+
+---
+
+## Part 16. The app starts: the server behind the tunnel
+
+10 December 2026. The foundation was finished and the owner said the design work had become a weight. So this
+turn spent nothing on design and wrote the first piece of the app instead.
+
+**What exists now.** A fourth crate, `proxtrace-server`, holding the local server that the tunnel will eventually
+point at. It has no clouds in it and no network dependencies: it owns a kernel, and it answers HTTP.
+
+**The order, which is the whole design.** Parse with hard bounds. Check the protocol header. Authenticate. Route.
+Act through the kernel. Each step exists because the one before it cannot be trusted until it passes.
+
+- Parsing is bounded at 8 KiB of headers and 1 MiB of body, refused before the gate runs, because reading an
+  unbounded body is the cheapest attack a public tunnel offers.
+- Authentication needs all five signed headers, the agent key matching the paired key byte for byte, a timestamp
+  inside the window, an unused nonce, and a signature that covers method, target, body hash, time, nonce and
+  session. Every failure returns the same body and the same status, tested by comparing three different failures
+  for equality.
+- Routing happens after the gate, so a scanner without a key cannot tell a real path from an imaginary one.
+- The kernel decides everything about files. The server never inspects a path, because doing it twice means two
+  answers to one question.
+
+**Four routes, deliberately plain.** `GET /px1/hello` reports session state. `POST /px1/fs/read` returns text, or
+base64 when the bytes are not text, never a guess. `POST /px1/fs/list` returns names. `POST /px1/fs/write` takes
+text. A job and cursor model exists in `wire.rs` and is not used yet; these four routes are synchronous because
+they are small and the polling layer can be added over them later without changing them.
+
+**Two things the code forced, both real.** The kernel could not cross a thread boundary, which the server needs
+because accepting connections happens on another thread, so `Platform` and `Sink` now require `Send`. That turned
+two test sinks from `Rc<RefCell<_>>` into `Arc<Mutex<_>>`, which is what they should have been in a program that
+has threads.
+
+**Two bugs, both in my own tests, both worth keeping as lessons.** A length assertion counted 23 bytes for a
+24-byte string. And a loop that sent three escape attempts reused one nonce, so the second and third were refused
+as replays and the test was measuring the wrong refusal. Replay protection caught my test, which is the right
+direction for that to happen.
+
+**Counting.** 82 tests pass on the development machine, no warnings, across five binaries. The Windows run now
+covers 87.
+
+**Honest gap this turn.** The sandbox toolchain cache was cleared between turns, so the cross target for Windows
+and the rustup that installed it are both gone. The Windows type check could not be re-run. The new crate contains
+no platform specific code at all, and the two trait changes are platform neutral, so the risk is small, but it is
+not measured, and the next Windows run is what measures it.
+
+---
+
+## Part 17. Two more layers, and where the phases actually stand
+
+10 December 2026. The owner could not test, so the turn went to work instead. Two crates were added: the tunnel,
+and the app that ties everything together.
+
+### The roadmap, as it was locked in D-43
+
+| Phase | What it means | Standing now |
+|---|---|---|
+| 0 | Prove the dangerous things before building on them | Done. Four attacks, the junction, the job object, no visible window, guarded reads and writes |
+| 1 | One working loop: pair, admit, sign a call, read through the folder line, write an audit line | Nearly done. Everything except pairing, which is why O-09 exists |
+| 2 | Real tools, and the safety around them | Not started |
+| 3 | Undo, and the journal that makes it possible | Not started |
+| 4 | The edges: narrow layouts, tunnel fetch and verify, updates, handoff | Verification of a downloaded helper is written, the rest is not started |
+| 5 | Living with it: reconnect window, settings against policy, privacy, first run | Not started |
+| 6 | Making it good: polish, the small screen, the last ten percent | Not started |
+
+The rule that governs the order is unchanged: no phase introduces a new shape of architecture, and each phase ends
+with something usable. Phase 1 is the first candidate for that.
+
+### The tunnel crate
+
+`proxtrace-tunnel`, 27 tests, three parts:
+
+- **Finding the address.** It looks for a host suffix, never a log format. The tests use the two lines the helper
+  really prints, plus a trailing full stop, a path after the host, a foreign host, and a bare suffix. A helper
+  release that rewords its message cannot break this, and a helper that stops printing a cloudflare host fails
+  loudly rather than handing back something that is not a tunnel.
+- **Verifying the helper.** Two checks, because one is not enough: a hash of the exact bytes pinned at release
+  time, and a signature over a sentence naming that hash and the version. The pin alone only proves the file
+  matches whatever the pin says. Five tests, including one flipped byte and a pin signed by the wrong key.
+- **Keeping the address alive.** A child that dies restarts after 1, 2, 4, 8 then 15 seconds. Six failures in a row
+  gives up loudly instead of retrying for an hour. A run that lasted longer than a minute does not spend one of
+  those attempts, so a tunnel that worked all afternoon and then dropped is not punished as a crash loop. A new
+  address is announced as new, never edited in place. Ten tests, all without a real process, plus one with a real
+  shell that proves the pipe wiring and the exit code.
+
+### The app
+
+`crates/app`, one binary, `proxtrace`. Two commands.
+
+`proxtrace key` prints the public half of the agent key, which is what a person would type into the agent side.
+
+`proxtrace serve --workspace DIR [--helper PATH] [--port N]` opens one folder, answers on a loopback port, and
+keeps a public address alive in front of it when a helper is given. It prints one line per fact, writes audit
+records to a file it flushes every time, and runs until killed.
+
+Three tests, all of them starting the real binary and talking to it over a socket rather than calling into the
+library. One asserts a signed request is answered and the same request twice is refused as a replay, one asserts
+an unsigned request gets the same answer as a wrongly signed one, and one asserts the address a helper prints is
+reported. A smoke run by hand prints:
+
+```
+workspace: /home/user/ws
+session: ses_BTY3AGNS4GG2M44T9J3XRB0VHB
+agent key: Jl1vZE02UwvGoaZ2CgMd7EHdDhcEqZke65sODuobfDs=
+listening: http://127.0.0.1:33023
+tunnel: none, this machine is only reachable from itself
+```
+
+### Two things that are open, and why neither is hidden
+
+**O-09. The app starts its session admitted.** Nothing runs before a human admits an agent, and the app currently
+does the opposite of that in order to have a loop at all: there is no pairing screen, so there is nothing that
+could ask. This is the one place where the code contradicts the promise, it is written in the source where the
+decision is made, and it must be closed by the pairing flow before this binary is handed to anyone who is not us.
+
+**O-10. The helper is not job limited yet.** The platform crate can create a job object and kill a child with it,
+and the app does not use it yet, so stopping the app leaves the helper running. Visible to the operator, invisible
+to the machine. It is the next thing after pairing.
+
+### Counting
+
+112 tests, no warnings, five crates, 5853 lines of Rust. Phase 0 is closed, phase 1 is one feature short, and the
+two features that are missing are named above rather than implied.
+
+---
+
+## Part 18. Pairing, and phase one finished
+
+10 December 2026. The loop has been runnable since the last part but open at the front: the app admitted its one
+session without asking anybody. That is now closed, and the five criteria of phase one are each demonstrated by a
+test against the real binary rather than by a claim in this record.
+
+### D-63. The code is the approval
+
+**Decision.** The twelve symbol code is the human's decision. The app makes it, puts it on the screen, and the human
+reads it to the agent they are talking to. When the agent sends it back, that agent is admitted. There is no second
+confirmation step.
+
+**Why this is not weaker.** The alternative was: agent asks, the app shows the request and a name, the human presses
+approve. That puts a name on the screen and asks the human to believe it, which is a decision made from a claim the
+attacker wrote. Handing over a code makes the human's act the thing that grants access, and the agent that receives
+it is by construction the one they chose to speak to. The screen can still show the name afterwards, for the record.
+
+**What makes it hold.** The code is never returned in an HTTP response. A test asserts the response body does not
+contain it, because a code that comes back over the same channel would let an agent approve itself and turn the
+human into decoration.
+
+**What must also hold, and a test was written for it after the first version failed to.** The code alone is not
+enough: it must be redeemed by the key that asked. Without that check, anyone who learned a code could hand the
+pairing to somebody else. The first version did not compare the prover against the asker; writing the test found
+it. That is the second time this project has been corrected by writing the test rather than by thinking.
+
+**Consequences.** One agent per session, so a second key is refused rather than queued. A wrong code costs the
+asker thirty seconds, which is what stops the code being worn down by guessing. A pairing is remembered in
+`paired.json` as a name and a public key, never a secret, so the next run starts paired and the code is only needed
+once.
+
+### D-64. The helper starts inside a job object
+
+The platform crate could already create a job and kill it; nothing used it. Now `ChildGuard` attaches a child at
+spawn and kills the job on drop, and the app passes default limits. If the app is killed rather than asked to stop,
+the helper still dies, because kill on close is a property of the job rather than an instruction we have to be
+alive to give.
+
+**Honest gap.** There is no job object on POSIX, so a POSIX build can still leave a helper running. The guard says
+so in its own source rather than pretending the property holds everywhere. The machine that matters here is
+Windows, and this is another thing only the owner's run can confirm.
+
+### What the app does now
+
+```
+proxtrace serve --workspace DIR [--helper PATH] [--port N]
+proxtrace forget
+```
+
+It starts closed and prints `pairing: waiting for an agent to ask`. When an agent asks, it prints the code and says
+in the same breath that nobody is admitted yet. When the code comes back, it prints `paired: NAME`, saves the
+pairing, and the session is admitted. `forget` deletes the record so the next agent starts from the beginning.
+
+### Phase one, criterion by criterion
+
+| Criterion | How it is shown |
+|---|---|
+| Pair | `nothing_is_answered_until_a_human_hands_over_the_code`, against the real binary over a socket |
+| Admit | the same test, after the code, when a call that was refused a moment earlier succeeds |
+| Sign a call | every request in every test is signed; unsigned and edited requests are refused |
+| Read through the folder line | that test reads `hello.txt` and gets its bytes; escape attempts are refused with a jail code |
+| Write an audit line | that test reads the file on disk and asserts `read.intent` and `read.done` are both in it |
+
+Phase one is finished. What it does not have is a screen, a tool for the agent to call, or undo, which are phases
+two, three and six.
+
+### Counting
+
+127 tests, no warnings, five crates. Phase 0 and phase 1 are closed. Phase 2 is the next thing: a tool manifest, one
+real tool, and the limits around it.
+
+---
+
+## Part 19. Phase two: a tool, a manifest, and a deadline
+
+10 December 2026. The loop could answer an agent but had nothing for it to call. This part gives it one tool and the
+rules around tools, and deliberately stops short of the screens.
+
+### D-65. A manifest that carries an unknown key is refused
+
+The rule already applied to imported settings now applies to tools: unknown keys reject the whole manifest rather
+than being ignored. A tool that declares `"sandbox": "strict"` and is silently ignored has told the person
+installing it something false, and the difference between a restriction someone applied and one nobody read is
+exactly what a manifest exists to remove.
+
+**Also refused, for the same reason.** Two commands with one name. An argument that is both required and defaulted.
+A name that is not lower case letters, digits and dashes. A tool with no commands. A manifest from a schema version
+this app does not read. Each has a test, because a validator that is only exercised by valid input is decoration.
+
+### D-66. Tools speak one line of json at a time, over their own streams
+
+A tool is a child process. It reads one request per line, writes one response per line, and stops when the app
+closes the pipe. `describe` is answered by every tool before anything else, which is how the app learns what the tool
+is without a configuration file.
+
+**Why this and not something grander.** The alternative shapes were a plugin ABI, a socket, or an HTTP server per
+tool. A line on a pipe needs no port, dies with the app, cannot be reached from outside the machine, and can be
+killed the moment it misbehaves. A tool that prints anything else on stdout breaks the contract, and the reader
+treats that as a failed call rather than as noise to be parsed.
+
+### D-67. A tool that stops answering is killed, and its refusals keep their own codes
+
+Every call has a deadline, ten seconds by default. When it passes, the job object takes the process down and the
+agent is told the tool was stuck, not that the folder was empty. An empty answer and a dead tool look identical to
+an agent, and only one of them is true.
+
+**Refusals pass through.** If a tool says an argument is missing, the agent is told that, with the tool's own code
+and hint. A code the app does not recognise is replaced with a generic refusal, because an agent must never be
+handed a code the app itself would not produce.
+
+### What exists
+
+`crates/tools` holds the protocol and the first tool. `px-find` searches a folder for text: read only, a limit on
+matches, hidden folders and build folders skipped, files over a megabyte ignored. It refuses a path outside its root
+even though the app checks first, because a second check costs nothing and survives somebody calling the tool
+directly.
+
+`proxtrace tool PROGRAM --workspace DIR --describe` prints what a tool says about itself.
+
+`proxtrace tool PROGRAM --workspace DIR --call grep text=TODO` runs it inside the same limits the app will use.
+
+Real output from this machine:
+
+```
+$ proxtrace tool px-find --workspace /tmp/ws3 --call grep text=TODO
+{
+  "files_scanned": 1,
+  "matches": [ { "file": "src/one.rs", "line": 2, "text": "// TODO: write this" } ],
+  "truncated": false
+}
+
+$ proxtrace tool px-find --workspace /tmp/ws3 --call grep text=x path=..
+px1.jail.parent_escape: find: ..: that path leaves the workspace
+```
+
+### What this is not yet, said plainly
+
+There is no route for the agent to call a tool yet: the tools are reachable by a person at a terminal and by nothing
+else. There is no install screen, so the promise that installation is the boundary is still a sentence rather than a
+button. A tool runs with the rights of the person who installed it, which is the accepted stance, and the manifest is
+a claim rather than a guarantee: it says what the app will allow, not what the code will do.
+
+### Counting
+
+158 tests, no warnings, six crates. Phase two is roughly half done: the contract and the runner exist, the agent
+facing surface and the install boundary do not.
+
+---
+
+## Part 20. Phase two finished: the agent can call a tool
+
+10 December 2026. The tool surface an agent can reach, and the order in which it is refused.
+
+### The order, which is the whole content of this part
+
+A tool call arrives signed. Before anything runs:
+
+1. The gate. A session that is not admitted gets nothing.
+2. The tool has to exist, and the command has to exist inside it. Both are checked against what the host reports,
+   which is the manifest the tool described itself with at startup.
+3. The arguments are checked against the manifest. Unknown, missing and wrongly typed arguments are refused here,
+   which costs a string comparison rather than a process.
+4. Every path argument goes through the folder line. A tool is never handed a path the app would have refused.
+5. The policy. A tool declaring read access needs the read capability; declaring write needs the write capability.
+   This is the only place the declaration is believed at all, which is why it is checked here and not in the tool.
+6. The audit line, written and flushed before the call.
+7. The call.
+
+Then `tool.done` or `tool.failed`, and the answer.
+
+**Two of those steps have tests whose only job is to prove the tool was not reached.** A missing argument and an
+escaping path both assert a call count of zero on a fake host. A test that only checked the reply would pass with
+the tool running first and the app refusing afterwards, which is the shape of bug this order exists to prevent.
+
+### D-68. The wire layer never learns that a process exists
+
+The server owns the order and a `ToolHost` trait. The app owns the processes. A test of the routes uses a fake host
+and never needs a tool binary; a test of the app uses the real one. Neither test has to pretend to be the other,
+and the wire layer has no way to spawn anything even by accident.
+
+### D-69. A tool's failure is the tool's failure
+
+When a tool answers with a refusal, the agent gets the tool's own code and hint. When a tool stops answering, the
+agent gets `px1.tool.stuck` and the session carries on. A broken tool costs one call, not the folder.
+
+### What it does now
+
+```
+$ proxtrace serve --workspace /tmp/ws4 --tool px-find
+workspace: /tmp/ws4
+session: ses_VQ9B3969ECBHE82ZXY7MEF2AHY
+listening: http://127.0.0.1:35255
+audit: /tmp/pt4/audit
+tools: /var/tmp/ptarget/debug/px-find
+pairing: waiting for an agent to ask
+tunnel: none, this machine is only reachable from itself
+```
+
+After pairing, `GET /px1/tools` returns the manifests and `POST /px1/tools/call` runs one. A test does exactly that
+against the real binary: pair, list, call `find grep TODO`, read the file back, and assert that `tool.intent` and
+`tool.done` are both in the audit log.
+
+### Counting
+
+166 tests, no warnings, six crates. Phase two is done in behaviour: a tool exists, it says what it is, it can be
+called, it can be refused, and it can be stopped.
+
+**What phase two still does not have, and phase six will.** A screen. Nothing about tools is visible except in a
+terminal that prints a path. The install prompt, which is the security boundary for a tool that runs with your
+rights, is still a sentence in a document rather than a moment in the app.
+
+---
+
+## Part 21. Phase three: the journal, and taking a write back
+
+10 December 2026. Every write now records what it is about to destroy, before it destroys it, and the most recent of
+those records can be applied in reverse.
+
+### D-70. A write that cannot be journalled is not made
+
+The order inside a write is now: gate, budget, folder line, audit intent, **capture what is there**, write.
+
+If the capture cannot be written and flushed, the write does not happen and the agent is told the app is not ready
+rather than that the request was wrong. This is the same discipline as the audit intent line, for the same reason:
+a promise made after the act is not a promise. The app refuses to start at all if the journal folder cannot be
+opened, because a session whose writes cannot be taken back is a session nobody agreed to.
+
+The capture also has a third case that took some care. A file that cannot be read is not the same as a file that is
+not there: one means "nothing to lose, record that the file was created", the other means "I cannot promise
+anything about what is in there, so do not touch it". The second refuses the write.
+
+### D-71. Undo is a write, and is not allowed to be a way around anything
+
+Undoing goes through the gate, the budget, the policy and the audit log, exactly like the write it reverses. The
+path is admitted again through the folder line rather than trusted from the record, because the policy may have
+tightened since and undo does not get to be an exception. An agent whose write permission was removed cannot undo
+with it.
+
+The entry is marked taken back only after the file is back on disk. A crash in between leaves an entry that can be
+tried again, rather than a file nobody knows about.
+
+### D-72. Restoring checks the hash of what it puts back
+
+Every capture stores the size and the blake3 hash of the contents. Before restoring, both are checked. A journal
+entry whose contents have changed since is refused rather than written, because restoring corrupt bytes over good
+ones turns a recoverable mistake into an unrecoverable one. There is a test for exactly that, and it uses the same
+length of bytes so it tests the hash rather than the size check.
+
+### Bounds, stated rather than implied
+
+Two hundred writes stay reversible. Beyond that the oldest entries are dropped and their contents deleted, so the
+oldest writes stop being reversible. `Journal::limit` says how many are kept, and the app prints nothing about it
+yet, which is a gap the screen will close.
+
+### The bug this part found
+
+The platform shim used on the development machine translates the folder line's Windows separators to Unix ones in
+every method it implements. The two methods added for undo, `exists` and `remove`, are default methods on the trait,
+and the shim did not override them, so both were handed a name containing a literal backslash.
+
+The consequence in one direction was a failed undo. In the other direction it was worse: `exists` reported an
+existing file as absent, which would have recorded "there was nothing here" about a file that was there, and undo
+would then have deleted it. That is the second time this project has been caught by the same trap, and it is now
+written in the shim next to the code that trips over it.
+
+### What it does
+
+```
+$ proxtrace serve --workspace /tmp/ws5
+journal: /tmp/pt5/journal
+...
+$ proxtrace undo --workspace /tmp/ws5
+there is nothing left to take back
+```
+
+After a write, the same command puts the file back and says so. The agent has the same power through
+`POST /px1/undo`, which is covered by five tests: restores a replaced file, removes a created one, walks back two
+writes in order, refuses when there is nothing left with `px1.undo.nothing`, and writes `undo.intent` and
+`undo.done` into the audit log.
+
+### Counting
+
+182 tests, no warnings, seven crates. Phase three is done in behaviour: writes are reversible, undo is auditable,
+and the boundary between "cannot be undone" and "will not be written" is enforced rather than intended.
+
+**Still missing, and it is a screen again.** Undo is a command and a route, not a button. Nothing shows you what is
+in the journal, how much room it has left, or which writes have already fallen off the end.
+
+---
+
+## Part 22. Phase four: the edges
+
+10 December 2026. The owner could not test, so the turn ran to a phase boundary. Phase 4 as it was written in D-43
+is "the edges: narrow layouts, tunnel fetch and verify, updates, handoff". Three of those four are now built and
+the fourth is moved with its reason written down, which is the point of a record like this: a missing item that is
+named is a different thing from a missing item.
+
+### The four items, and where each stands
+
+| Item | Standing |
+|---|---|
+| Tunnel fetch and verify | Done. A helper is installed from a file or an http address, and only if its bytes match a pin signed by the key the build carries |
+| Updates | Done. A signed manifest, a hash check on the payload, one question, a whole file replaced, the old one kept until the new one starts |
+| Handoff | Done. The app writes the note for the agent, prints it when an address appears, and can print it again on demand |
+| Narrow layouts | Moved to phase 6, see D-78 |
+
+### D-73 The pin carries the claim, the app carries the key
+A pin file says: this version is these bytes, and here is a signature over both. It does not say who signed it. The
+key it is checked against is compiled into the app.
+
+**Why:** a pin file that named its own key could bring its own signer, and then the check would be decoration. Any
+file that can say "trust me because I say so" is not a trust decision, it is a greeting.
+
+**Consequence, stated where it is paid:** rotating the key needs a new app version, and a person who cannot install
+the new version is stuck on the old key. Accepted for now because there is no key and no rotation yet, and written
+down here so it is not discovered later as a surprise.
+
+### D-74 The app does not speak TLS, and says so instead of pretending
+`https://` addresses are refused by the helper and update commands with an instruction: open the address in the
+browser, save the file, give the app the path. `file://`, plain paths and `http://` are read by a small client in
+`crates/app/src/source.rs`: one request, three redirects at most, a 256 MiB ceiling, chunked or sized bodies.
+
+**Why:** certificate checking is the whole value of https, and an https client that skipped it would be a lie with a
+padlock on it. Vendoring a TLS stack is possible and is not a v1 decision, because it adds a dependency that has to
+be kept current forever in exchange for saving a person one download.
+
+**The security claim is unaffected.** Verification happens after the bytes arrive, on the bytes themselves, against
+the release key. Whether they came over the wire or out of a downloads folder changes nothing about that check.
+
+**Rejected:** shelling out to `curl.exe`, which exists on Windows 10 and later. Rejected because it makes the
+app's trust depend on a tool the user did not choose, and because the answer to a missing capability is to say what
+is missing, not to borrow somebody else's.
+
+### D-75 An update replaces the whole program, once, after one question
+The order is fixed and each step can end it: verify the signature on the manifest, compare versions as numbers,
+download the payload, hash it against the signed manifest, ask one question, then swap. The swap writes the new
+file beside the old one, renames the running program to `proxtrace.old`, renames the new one into place, and puts
+the old one back if that second rename fails. The old file is deleted the next time the new one starts, because
+starting is the only proof that the update was worth keeping.
+
+**Why:** "updates are never unrecognisable" cannot be delivered by a patcher, a delta format, or a renamed file. It
+is delivered by the new program being a whole program from the same key, and by the old one still being on disk
+when the new one does not start.
+
+**Older or equal versions end the update.** A mistaken or malicious mirror cannot walk a person backwards.
+
+### D-76 A helper named by hand is used, and the app says it was not checked
+`serve --helper PATH` still takes a path and still runs it. It now prints one line saying that file was named by
+hand and was not checked against a pin.
+
+**Why:** the person naming a file on their own command line is making the decision themselves, the same reasoning
+as a custom tool. What must not happen is the app implying a check it did not do. `proxtrace helper add` is the
+checked road; `--helper` is the road a person takes when they already know what they are pointing at.
+
+**Rejected:** making `--helper` verify too. It would lock a person out of their own test script, and a script that
+is not a pinned release is exactly what somebody testing a tunnel has.
+
+### D-77 The note for the agent is written by the app, and never carries the code
+`handoff::text` produces the block a person pastes to the agent: the address, the protocol, the three pairing steps,
+the endpoints, which tools exist and what they do, and what the folder does not allow. It is printed when an address
+appears, printed again when a new address appears, and printed immediately with a local-only warning when there is
+no tunnel.
+
+**Why:** the alternative is a person describing the protocol from memory to an agent, which is how a code gets
+forwarded and an endpoint gets invented. The note says nothing the app does not enforce.
+
+**What it deliberately lacks:** the pairing code, because a note with a code in it can be forwarded, and any key,
+because the app never has a private half. A test refuses any twelve character token drawn from the code alphabet,
+so the rule is checked rather than remembered.
+
+### D-78 Narrow layouts moves to phase 6, because there is no screen to lay them out on
+The constraint stands and is unchanged: nothing ever wraps, four breakpoints, priority columns, cell-based width,
+a minimum-size message, marquee only on the focused item. There is no TUI yet, so a layout with four breakpoints
+would be four breakpoints nobody ever sees. Phase 6 is where the screen is built, and the constraint travels there
+with it.
+
+**What exists instead, and honestly:** the app prints one line per fact. Prose in a terminal wraps because the
+terminal wraps it, and there is no cell-based layout to hold a rule about wrapping.
+
+### D-79 A development build can sign its own pin, and is compiled out of release builds
+`proxtrace helper pin --from PATH` prints a pin signed with the development key. The seed is in the source. A
+release build does not contain the command, and `trust::release_key` returns `None` there until a release key
+exists.
+
+**Why:** without it, the install path cannot be walked by anybody until a release exists, and the person who has to
+test this is the owner. With it, the whole road is walkable today: pin, install, serve, tunnel, note. The command's
+own output says the check proves the machinery works and nothing about who made the file, and every command that
+reaches a pin prints the development warning first.
+
+**Risk accepted:** a development build cannot vouch for a download. It says so in `proxtrace helper`, in `helper
+add`, and in `helper pin`, on three separate lines, because one line in one place is how that fact gets lost.
+
+### The bug this found
+`source::beside` resolves a name written inside a document. It joined the document's folder and the name, and the
+test for a document at the root of an address failed: `http://host:port/update.json` gave `next.bin` rather than
+`http://host:port/next.bin`. One character, `>` where `>=` was needed, because the slash that ends a machine's name
+is also the first slash of its path.
+
+**Why it matters:** with `>`, an update served from the root of a mirror silently resolved its payload to a
+relative path on the local disk. The signed manifest was fine and the file it named was looked for in the wrong
+place, which is the kind of failure that reads as "the mirror is broken" rather than "the resolver is wrong". The
+unit test now covers the root case and the integration test reads a real update over a loopback socket.
+
+### What was built, in file terms
+- `crates/app/src/trust.rs`: the key a build carries, the development key, and one line of honesty for each.
+- `crates/app/src/source.rs`: reading bytes from a path, a file address, or an http address, with a ceiling and a
+  redirect budget; 8 unit tests including chunked bodies, short bodies, and a document at the root of a site.
+- `crates/app/src/install.rs`: pin parsing, the install order, the record of what was installed; 7 unit tests.
+- `crates/app/src/update.rs`: manifest parsing, version comparison as numbers, the swap, the cleanup; 9 unit tests.
+- `crates/app/src/handoff.rs`: the note; 5 unit tests.
+- `crates/tunnel/src/verify.rs`: `verify_claim`, split out of `verify` so a claim about a file that has not been
+  downloaded can still be checked; 2 new tests, and `verify` now calls it.
+- `crates/app/src/main.rs`: `helper`, `helper add`, `helper pin`, `update`, `handoff`; the installed helper used
+  automatically; the note printed on each new address; the previous version cleaned up at start.
+- `crates/app/tests/edge.rs`: 15 tests, every one starting the real binary.
+- `README.md`: the status section said nothing was implemented, which was true a week ago and is not true now.
+
+### Counting
+
+230 tests, no warnings, seven crates, 11313 lines of Rust. Five consecutive green runs of the whole suite.
+
+The release profile type checks, which matters because the release-only branches of `trust::release_key` and
+`helper pin` are otherwise never compiled. That check is `cargo check --release -p proxtrace-app` and it is the
+only thing that has ever compiled those branches.
+
+### What the tests prove, and what they cannot
+- They prove the install order: a wrong hash installs nothing, a pin signed by another key installs nothing, and
+  the file is not written until both checks pass.
+- They prove the update order and the swap on Linux, by hand as well as in a test: a copy of the binary was
+  replaced, the old one kept, and the old one removed when the new one ran.
+- They do not prove anything about Windows renaming a running executable. Windows permits renaming a running
+  program and forbids writing to it, which is why the swap is a rename; that belief is untested here, and this
+  machine has no Windows target to test it on.
+- They prove nothing about cloudflared. Every helper in these tests is a shell script with a shebang.
+- The tunnel tests remain advisory, as the owner set out: the real tester is the owner on Windows.
+
+### Open
+- **O-11.** `spec/PROXTRACE-SPEC.md` still describes screens, approvals and a PowerShell tool, none of which were
+  built and two of which were rejected. The README now says what exists. The spec has not been brought into line,
+  and until it is, the spec is a record of intent rather than a description of the product.
+- **O-12.** There is no release key, so no release build can install a helper or an update. Everything on those
+  paths is written and tested against a development key that proves nothing about who made a file.
+- **O-13.** An update has no address to check against. The code takes `--from`; when there is a release there
+  should be an address compiled in, and that is one line and a decision about hosting.
+- **O-14.** Installing a helper and replacing the program write nothing to the audit chain. They act on the app's
+  own folder, which the agent cannot reach, so the record there is the pin and the version beside the file. That is
+  a reasoned choice and not a finished one.
+
+### Where the phases stand
+0 done, 1 done, 2 done, 3 done in behaviour with no screen for the journal, 4 done with narrow layouts moved to 6,
+5 next, 6 last. Phase 5 is living with it: the reconnect window, settings against policy, privacy, first run.

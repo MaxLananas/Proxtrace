@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: tests on linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned by rust-toolchain.toml, so the toolchain here is the toolchain a person gets locally.
+      - name: toolchain
+        run: |
+          # Installs what rust-toolchain.toml names, so the pin lives in one file.
+          rustup show
+          cargo --version
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      # A warning is a test failure here, because the project has none and a count that drifts is a count nobody
+      # reads. This is the same gate the work was done against.
+      - name: build without warnings
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --workspace --all-targets
+
+      - name: test
+        run: cargo test --workspace
+
+  windows:
+    name: build on windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: toolchain
+        run: |
+          rustup show
+          cargo --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      # This is the only job that compiles the Windows half of the platform crate: the job object, the verbatim
+      # path handling, and the separator translation. It builds the tests too, without running them, because the
+      # test suite drives shell scripts and those are not what this job is for.
+      - name: build without warnings
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --workspace --all-targets

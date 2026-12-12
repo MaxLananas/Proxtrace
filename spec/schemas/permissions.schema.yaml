@@ -1,0 +1,171 @@
+# Proxtrace permissions.schema.yaml — annotated schema + example for `permissions.yaml`
+#
+# Location: %APPDATA%\proxtrace\permissions.yaml  (user)  |  ./permissions.yaml (project)
+# This file is the security boundary. Consequences of editing it are:
+#   - parsed strictly; ANY error = app refuses to start (T-8, ADR-012)
+#   - watched at runtime; a change is diffed into the audit log and badged in the TUI
+#   - there is no "force", "trusted", or "disable" key. Deny always wins (T-10).
+#
+# Evaluation order (pure function, no I/O):
+#   cap granted? -> tool exists? -> args schema? -> jail -> deny patterns -> approval -> budget
+
+version: 1
+
+# ---------------------------------------------------------------------------
+# What an agent receives when the human clicks "Admit" with no edits.
+# ---------------------------------------------------------------------------
+defaults:
+  grant:
+    - sys.info
+    - fs.list
+    - fs.read
+  # Caps that can never be granted, by anyone, without editing this file.
+  deny_always:
+    - reg.write
+    - svc.control
+    - proc.elevate
+    - cred.read
+    - net.dial
+    - screen.capture
+    - clip.read
+  # Caps that, if an agent requests them, require an explicit per-cap tick in the admit modal.
+  high_risk:
+    - exec.pwsh
+    - exec.cmd
+    - fs.write
+    - fs.delete
+    - proc.kill
+    - reg.read
+    - clip.write
+
+# ---------------------------------------------------------------------------
+# Scopes: parameterized grants. Globs use `globset` semantics; `**` crosses separators.
+# Paths support %USERPROFILE%, %APPDATA%, %LOCALAPPDATA%, %TEMP%.
+# ---------------------------------------------------------------------------
+scopes:
+  fs.read:
+    allow:
+      - "%USERPROFILE%/src/**"
+      - "%USERPROFILE%/Documents/**"
+      - "%USERPROFILE%/Desktop/**"
+    deny:
+      - "**/.ssh/**"
+      - "**/.gnupg/**"
+      - "**/.aws/**"
+      - "**/.env"
+      - "**/.env.*"
+      - "**/*.pem"
+      - "**/*.pfx"
+      - "**/*.kdbx"
+      - "**/AppData/Local/Google/Chrome/User Data/**"
+      - "**/AppData/Roaming/Mozilla/Firefox/Profiles/**"
+
+  fs.list:
+    allow: ["%USERPROFILE%/**"]
+
+  fs.write:
+    allow:
+      - "%USERPROFILE%/src/**"
+    deny:
+      - "**/.git/hooks/**"
+      - "**/.git/config"
+      - "**/node_modules/**"
+      - "**/.ssh/**"
+    max_bytes_per_write: 10485760
+
+  fs.delete:
+    allow: ["%USERPROFILE%/src/**"]
+    deny: ["**/.git/**"]
+
+  exec.pwsh:
+    # Empty allow_commands = any command, still filtered by deny_patterns and approval rules.
+    # Populate with exact argv[0] values to lock a session to a known toolchain.
+    allow_commands: []
+    deny_patterns:
+      - "*-EncodedCommand*"
+      - "*-ExecutionPolicy Bypass -Encoded*"
+      - "*Invoke-Expression*"
+      - "*IEX *"
+      - "*DownloadString*"
+      - "*DownloadFile*"
+      - "*Start-Process*-Verb RunAs*"
+      - "*New-Object*Net.WebClient*"
+      - "*Set-MpPreference*"
+      - "*Add-MpPreference*"
+      - "*netsh*advfirewall*"
+      - "*reg add*HKLM*"
+      - "*Remove-Item*-Recurse -Force*"
+    max_seconds: 300
+    max_parallel: 2
+
+  exec.cmd:
+    enabled: false               # leaning toward removing this cap entirely (open question §16.3)
+
+  env.read:
+    allow: []                    # empty = none; populate to expose specific vars
+    deny_patterns: ["*TOKEN*", "*KEY*", "*SECRET*", "*PASSWORD*", "AWS_*", "AZURE_*", "GITHUB_*"]
+
+  proc.read:
+    allow: true                  # read-only process listing; kill is a separate cap
+
+  proc.kill:
+    deny_names: ["lsass.exe", "csrss.exe", "wininit.exe", "services.exe", "smss.exe"]
+
+  net.dial:
+    allow_hosts: []              # empty = none. e.g. ["api.github.com", "*.npmjs.org"]
+    deny_cidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                 "127.0.0.0/8", "::1/128"]
+    max_response_bytes: 1048576
+    methods: ["GET", "HEAD"]
+
+  reg.read:
+    allow_keys: ["HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"]
+    deny_keys: ["*\\SAM", "*\\SECURITY", "*\\SYSTEM", "*\\Credentials*"]
+
+# ---------------------------------------------------------------------------
+# Approval rules: which calls stall for a human decision in the TUI.
+# Approval can NEVER arrive over HTTP (ADR-006).
+# ---------------------------------------------------------------------------
+approval:
+  require_for:
+    - fs.delete
+    - fs.write_outside_allow        # would be denied anyway; listed so the UI can explain
+    - proc.kill
+    - net.dial
+    - clip.read
+    - screen.capture
+    - reg.read
+    - tool.custom_first_run
+    - exec.pwsh_matches_deny
+    - exec.pwsh_network_capable
+  timeout_s: 60
+  on_timeout: deny
+  remember_denial_min: 5
+  review_mode_ops: 10               # first N ops of every session always prompt
+
+# ---------------------------------------------------------------------------
+# Budgets: hard stops, never silent. Exhaustion pauses the session.
+# ---------------------------------------------------------------------------
+budgets:
+  ops_per_session: 5000
+  per_tool:
+    fs.write: 500
+    fs.delete: 100
+    exec.pwsh: 300
+  exec_seconds_total: 3600
+  egress_bytes: 67108864
+  on_exhaust: pause                 # pause | revoke
+
+# ---------------------------------------------------------------------------
+# Redaction: applied to tool output, audit records, and the activity pane.
+# ---------------------------------------------------------------------------
+redaction:
+  enabled: true
+  patterns:
+    - "(?i)aws_(access_key_id|secret_access_key)\\s*[=:]\\s*\\S+"
+    - "(?i)(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}"
+    - "(?i)sk-[A-Za-z0-9]{20,}"
+    - "(?i)(password|passwd|pwd)\\s*[=:]\\s*\\S+"
+    - "(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----"
+  entropy_threshold: 4.2            # shannon bits/char over runs >= 32 chars
+  replace_with: "[REDACTED:{kind}]"

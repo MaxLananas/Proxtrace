@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://proxtrace.dev/spec/px1/envelope.json",
+  "title": "px1 wire envelope",
+  "description": "Every response body from a Proxtrace endpoint. Requests use the tool-specific argument object; see /v1/call.",
+  "type": "object",
+  "required": ["v", "ok", "id", "ts"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": "px1" },
+    "ok": { "type": "boolean" },
+    "id": {
+      "type": "string",
+      "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "Sortable request id, echoed in the local audit log so a human can join an agent complaint to a log line."
+    },
+    "ts": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+      "then": { "required": ["body"], "properties": { "body": { "type": "object" } } },
+      "else": { "required": ["err"] }
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": ["code", "msg", "retryable"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^px1\\.[a-z_]+\\.[a-z_]+$",
+          "description": "Stable taxonomy code. See spec Appendix A.",
+          "examples": ["px1.auth.bad_signature", "px1.rate.limited", "px1.policy.path_denied"]
+        },
+        "msg": {
+          "type": "string",
+          "description": "Generic and stable. Must never contain diagnostics that could act as an oracle, and never a secret, path, or internal detail.",
+          "maxLength": 200
+        },
+        "retryable": { "type": "boolean" },
+        "retry_after_ms": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "chunk": {
+      "type": "object",
+      "required": ["seq", "stream", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "stream": { "enum": ["stdout", "stderr", "system"] },
+        "data": { "type": "string", "description": "UTF-8; invalid bytes are replaced with U+FFFD and reported in stream=system." }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["job_id", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "job_id": { "type": "string", "pattern": "^job_[0-9A-HJKMNP-TV-Z]{26}$" },
+        "state": {
+          "enum": ["queued", "running", "waiting_approval", "exited", "cancelled", "failed"]
+        },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "poll_after_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 5000 },
+        "chunks": { "type": "array", "items": { "$ref": "#/$defs/chunk" }, "maxItems": 128 },
+        "next_cursor": { "type": "integer", "minimum": 0 },
+        "truncated_before": {
+          "type": ["integer", "null"],
+          "description": "Oldest retained seq. Non-null means chunks were dropped from the ring buffer; clients MUST surface this rather than presenting output as complete."
+        },
+        "exit": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "code": { "type": ["integer", "null"] },
+            "duration_ms": { "type": "integer", "minimum": 0 },
+            "bytes": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "approval_ttl_ms": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "sessionPublic": {
+      "type": "object",
+      "description": "Unauthenticated GET /v1/session. Deliberately constant-shaped: no tool list, no caps, no counters.",
+      "required": ["state", "session_id", "can_pair", "server_time", "protocol"],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": ["tunnel_up", "pairing_open", "pending_admission", "active", "paused", "revoked", "tunnel_down"]
+        },
+        "session_id": { "type": "string", "pattern": "^ses_[0-9a-z]{20}$" },
+        "can_pair": { "type": "boolean" },
+        "server_time": { "type": "string", "format": "date-time" },
+        "protocol": { "type": "array", "items": { "const": "px1" }, "minItems": 1 }
+      }
+    },
+    "pairRequest": {
+      "type": "object",
+      "required": ["agent_name", "public_key"],
+      "additionalProperties": false,
+      "properties": {
+        "agent_name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,31}$" },
+        "agent_version": { "type": "string", "maxLength": 32 },
+        "public_key": {
+          "type": "string",
+          "description": "Ed25519 public key, base64url (43 chars, no padding). The private key never leaves the agent.",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "requested_caps": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "uniqueItems": true },
+        "client_hint": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "callRequest": {
+      "type": "object",
+      "required": ["tool", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "tool": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+        "args": { "type": "object" },
+        "idempotency_key": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Cached 10 minutes. A replayed key returns the original job instead of executing again, so a client that retried after a 429 or a tunnel blip never double-writes."
+        },
+        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 600000 },
+        "mode": { "enum": ["auto", "sync", "job"], "default": "auto" }
+      }
+    }
+  }
+}

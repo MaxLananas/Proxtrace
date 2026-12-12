@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# The raw conversation dumps this project was designed in. They are kept in the working copy and are not part of
+# the public repository: they are somebody's unedited messages, not documentation.
+/notes/pasted-log.md
+/notes/raw-dump.md
+
+# Everything the app writes at runtime lives under %APPDATA%\proxtrace, never here. If any of it turns up in a
+# working copy, it is a bug and it should not be committed on the way past.
+/audit
+/journal
+/paired.json

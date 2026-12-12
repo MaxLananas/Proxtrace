@@ -1,0 +1,59 @@
+//! Boundary six: the shapes that cross the boundary.
+//!
+//! One envelope for every answer, one error shape, jobs with cursors. Kept here rather than in the server so a
+//! test can assert a shape without starting a listener.
+
+use serde_json::{json, Value};
+
+pub const PROTOCOL: &str = "px1";
+
+pub mod codes {
+    pub const AUTH_BAD_SIGNATURE: &str = "px1.auth.bad_signature";
+    pub const AUTH_EXPIRED: &str = "px1.auth.expired";
+    pub const AUTH_REVOKED: &str = "px1.auth.revoked";
+    pub const POLICY_DENIED: &str = "px1.policy.denied";
+    pub const POLICY_NEEDS_APPROVAL: &str = "px1.policy.needs_approval";
+    pub const SESSION_PAUSED: &str = "px1.session.paused";
+    pub const SESSION_ALREADY_ACTIVE: &str = "px1.session.already_active";
+    pub const PROTO_VERSION_UNSUPPORTED: &str = "px1.proto.version_unsupported";
+    pub const JAIL_REFUSED: &str = "px1.jail";
+    pub const BUDGET_EXHAUSTED: &str = "px1.budget.exhausted";
+    /// Transport level. These are answered before the gate runs, because the request never became a job.
+    pub const BAD_REQUEST: &str = "px1.request.bad_request";
+    pub const TOO_LARGE: &str = "px1.request.too_large";
+    pub const NOT_FOUND: &str = "px1.request.not_found";
+    pub const WRONG_METHOD: &str = "px1.request.wrong_method";
+    pub const UNKNOWN_TOOL: &str = "px1.tool.unknown_tool";
+    pub const UNKNOWN_COMMAND: &str = "px1.tool.unknown_command";
+}
+
+pub fn ok(id: &str, at_ms: u64, result: Value) -> Value {
+    json!({ "v": PROTOCOL, "ok": true, "id": id, "ts": at_ms, "result": result })
+}
+
+pub fn err(id: &str, at_ms: u64, error: Value) -> Value {
+    json!({ "v": PROTOCOL, "ok": false, "id": id, "ts": at_ms, "error": error })
+}
+
+/// Every long operation is a job. The agent polls the cursor and never holds a connection open, because the
+/// tunnel caps in flight requests and does not stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobView {
+    pub job_id: String,
+    pub cursor: u64,
+    pub poll_after_ms: u64,
+    pub truncated_before: Option<u64>,
+    pub done: bool,
+}
+
+impl JobView {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "job_id": self.job_id,
+            "cursor": self.cursor,
+            "poll_after_ms": self.poll_after_ms,
+            "truncated_before": self.truncated_before,
+            "done": self.done,
+        })
+    }
+}

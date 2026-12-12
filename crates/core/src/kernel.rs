@@ -1,0 +1,491 @@
+//! Boundary two: the operation set, and the order they must happen in.
+//!
+//! Every operation is the same five steps, in this order, with no exceptions:
+//!
+//! 1. the session gate
+//! 2. the folder line, lexical half
+//! 3. the permission decision
+//! 4. the audit record, written and flushed
+//! 5. the act itself, then the final path check, then the outcome record
+//!
+//! Step four before step five is the whole point. The only thing that may happen before a record exists is a
+//! refusal.
+
+use crate::audit::Chain;
+use crate::jail::{Jail, Refusal};
+use crate::policy::{Cap, Decision, Policy};
+use crate::session::State;
+
+/// Why a guarded read refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GuardedError {
+    /// The resolved path is not inside the workspace.
+    Outside,
+    /// The platform could not resolve or read it.
+    Io(String),
+    /// A system error number, where the platform has one.
+    Os(u32),
+}
+
+/// The platform boundary. This is where Win32 lands, and the only place it does.
+/// The kernel runs on the server thread, so the platform has to be able to travel there with it.
+pub trait Platform: Send {
+    /// Where a file actually ended up, resolved from an open handle on Windows. The second half of the folder
+    /// line depends on this, because a junction or a symlink passes the lexical half and still escapes.
+    fn canonical(&self, absolute: &str) -> Result<String, String>;
+    fn read(&self, absolute: &str) -> Result<Vec<u8>, String>;
+    fn write(&self, absolute: &str, bytes: &[u8]) -> Result<(), String>;
+    fn list(&self, absolute: &str) -> Result<Vec<String>, String>;
+
+    /// Open once, ask where that open handle actually lives, check, then read from the same handle.
+    ///
+    /// The default here is the two step version: resolve, check, then open again. That leaves a window between
+    /// the check and the open in which the path may be swapped for a link pointing somewhere else. A platform
+    /// that can hold a single handle across all three steps must override this, and the Windows one does.
+    fn read_guarded(&self, absolute: &str, contained: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, GuardedError> {
+        let resolved = self.canonical(absolute).map_err(GuardedError::Io)?;
+        if !contained(&resolved) {
+            return Err(GuardedError::Outside);
+        }
+        self.read(absolute).map_err(GuardedError::Io)
+    }
+
+    /// Whether something is there, and distinctly not "whether it can be read". The write path needs to tell
+    /// "there is nothing here to destroy" from "there is something here I cannot read", because the first is a file
+    /// to remove on undo and the second is a reason not to write at all.
+    fn exists(&self, absolute: &str) -> Result<bool, String> {
+        match std::fs::metadata(absolute) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.kind().to_string()),
+        }
+    }
+
+    /// Remove a file. Undoing a write that created a file means taking it away again. Removing a path removes the
+    /// entry itself rather than following it, so this cannot be used to delete something outside by pointing at it.
+    fn remove(&self, absolute: &str) -> Result<(), String> {
+        std::fs::remove_file(absolute).map_err(|e| e.kind().to_string())
+    }
+
+    /// Write with the same promise the guarded read makes. The default resolves the nearest thing along the
+    /// path that already exists, checks that, and then writes through the name. It is the weaker arrangement: a
+    /// link could be swapped in after the check. The Windows implementation does not have that window.
+    fn write_guarded(&self, absolute: &str, bytes: &[u8], contained: &dyn Fn(&str) -> bool) -> Result<(), GuardedError> {
+        let mut candidate = absolute.to_string();
+        loop {
+            match self.canonical(&candidate) {
+                Ok(resolved) => {
+                    if !contained(&resolved) {
+                        return Err(GuardedError::Outside);
+                    }
+                    return self.write(absolute, bytes).map_err(GuardedError::Io);
+                }
+                Err(_) => {
+                    // A path that does not exist yet still has to be checked where it will land, so walk up
+                    // until something exists and check that instead. Either separator, because the folder line
+                    // produces Windows ones whatever machine this is running on.
+                    match candidate.rfind(|c| c == '\\' || c == '/') {
+                        Some(cut) if cut > 0 => candidate.truncate(cut),
+                        _ => return Err(GuardedError::Io("nothing along that path exists".to_string())),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What an undo actually did, which is what a screen shows and a log line records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Undone {
+    pub path: String,
+    /// True when the write had created the file, so undoing it took the file away.
+    pub removed: bool,
+    /// True size of what was put back.
+    pub bytes: u64,
+}
+
+/// The real filesystem. Fine on any platform for the checks that are not Windows specific; Windows replaces
+/// `canonical` with the handle based call.
+pub struct LocalFs;
+
+/// The folder line always produces Windows separators, because the app is a Windows app. This shim exists so
+/// that the folder line can be attacked on a POSIX machine during development. It is test scaffolding, not a
+/// portability layer, and Windows never takes this branch.
+fn native(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        path.to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        path.replace('\\', "/")
+    }
+}
+
+impl Platform for LocalFs {
+    fn canonical(&self, absolute: &str) -> Result<String, String> {
+        std::fs::canonicalize(native(absolute))
+            .map(|p| p.to_string_lossy().to_string())
+            .map_err(|e| e.kind().to_string())
+    }
+    fn read(&self, absolute: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(native(absolute)).map_err(|e| e.kind().to_string())
+    }
+    fn write(&self, absolute: &str, bytes: &[u8]) -> Result<(), String> {
+        let path = native(absolute);
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.kind().to_string())?;
+        }
+        std::fs::write(path, bytes).map_err(|e| e.kind().to_string())
+    }
+    fn list(&self, absolute: &str) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(native(absolute)).map_err(|e| e.kind().to_string())? {
+            let entry = entry.map_err(|e| e.kind().to_string())?;
+            out.push(entry.file_name().to_string_lossy().to_string());
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum KernelError {
+    NotAdmitted,
+    Paused,
+    Jail(Refusal),
+    Denied(&'static str),
+    NeedsApproval(&'static str),
+    OutsideRoot,
+    BudgetExhausted,
+    Platform(String),
+    Audit(String),
+    /// The journal could not be written, so the write it would have made reversible is refused.
+    Journal(String),
+    /// Nothing left to take back. Not an error in the machine, a state of the session.
+    NothingToUndo,
+}
+
+impl KernelError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            KernelError::NotAdmitted => "px1.session.not_admitted",
+            KernelError::Paused => crate::wire::codes::SESSION_PAUSED,
+            KernelError::Jail(r) => r.code(),
+            KernelError::Denied(_) => crate::wire::codes::POLICY_DENIED,
+            KernelError::NeedsApproval(_) => crate::wire::codes::POLICY_NEEDS_APPROVAL,
+            KernelError::OutsideRoot => "px1.jail.outside_root",
+            KernelError::BudgetExhausted => crate::wire::codes::BUDGET_EXHAUSTED,
+            KernelError::Platform(_) => "px1.kernel.platform",
+            KernelError::Audit(_) => "px1.audit.unavailable",
+            KernelError::Journal(_) => "px1.journal.unavailable",
+            KernelError::NothingToUndo => "px1.undo.nothing",
+        }
+    }
+}
+
+pub struct Kernel {
+    jail: Jail,
+    policy: Policy,
+    chain: Chain,
+    platform: Box<dyn Platform>,
+    journal: proxtrace_journal::Journal,
+    state: State,
+    budget: u32,
+    ops: u64,
+}
+
+impl Kernel {
+    pub fn new(
+        jail: Jail,
+        policy: Policy,
+        chain: Chain,
+        platform: Box<dyn Platform>,
+        budget: u32,
+        journal: proxtrace_journal::Journal,
+    ) -> Self {
+        Kernel { jail, policy, chain, platform, journal, state: State::Unpaired, budget, ops: 0 }
+    }
+
+    pub fn set_state(&mut self, state: State) {
+        self.state = state;
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    pub fn tighten(&mut self, cap: Cap) {
+        self.policy = self.policy.clone().denying(cap);
+    }
+
+    pub fn ops_seen(&self) -> u64 {
+        self.ops
+    }
+
+    fn gate(&self) -> Result<(), KernelError> {
+        match self.state {
+            State::Admitted => Ok(()),
+            State::Paused => Err(KernelError::Paused),
+            _ => Err(KernelError::NotAdmitted),
+        }
+    }
+
+    /// A refusal is not an act, so it may be recorded after the decision. It is still recorded, because a
+    /// denial is a security event and the log should show who kept knocking.
+    fn admit_logged(&mut self, at_ms: u64, op: &str, requested: &str, cap: Cap) -> Result<String, KernelError> {
+        match self.admit(requested, cap) {
+            Ok(joined) => Ok(joined),
+            Err(e) => {
+                let _ = self.chain.begin(at_ms, &format!("{}.refused", op), &format!("{} {}", e.code(), requested));
+                Err(e)
+            }
+        }
+    }
+
+    fn admit(&self, requested: &str, cap: Cap) -> Result<String, KernelError> {
+        let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
+        match self.policy.decide(cap) {
+            Decision::Allow => Ok(admitted.joined),
+            Decision::Deny(reason) => Err(KernelError::Denied(reason)),
+            Decision::Ask(reason) => Err(KernelError::NeedsApproval(reason)),
+        }
+    }
+
+    /// Read. The audit record exists and is flushed before a single byte is touched.
+    pub fn read(&mut self, at_ms: u64, requested: &str) -> Result<Vec<u8>, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "read", requested, Cap::Read)?;
+        self.chain
+            .begin(at_ms, "read.intent", requested)
+            .map_err(KernelError::Audit)?;
+
+        // One handle inside the platform covers resolve, check and read, so there is no window between them.
+        match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
+            Ok(bytes) => {
+                let _ = self.chain.finish(at_ms, "read.done", &format!("{} bytes", bytes.len()));
+                Ok(bytes)
+            }
+            Err(GuardedError::Outside) => {
+                let _ = self.chain.finish(at_ms, "read.refused", "resolved outside the workspace");
+                Err(KernelError::OutsideRoot)
+            }
+            Err(GuardedError::Io(e)) => {
+                let _ = self.chain.finish(at_ms, "read.failed", &e);
+                Err(KernelError::Platform(e))
+            }
+            Err(GuardedError::Os(code)) => {
+                let detail = format!("system error {}", code);
+                let _ = self.chain.finish(at_ms, "read.failed", &detail);
+                Err(KernelError::Platform(detail))
+            }
+        }
+    }
+
+    pub fn write(&mut self, at_ms: u64, requested: &str, bytes: &[u8]) -> Result<(), KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "write", requested, Cap::Write)?;
+        self.chain
+            .begin(at_ms, "write.intent", &format!("{} ({} bytes)", requested, bytes.len()))
+            .map_err(KernelError::Audit)?;
+
+        // What this write is about to destroy, written down and flushed before a byte of the new content exists. A
+        // write that cannot be taken back is not made, which is the only version of undo that can be trusted.
+        let previous = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
+            Ok(bytes) => Some(bytes),
+            Err(GuardedError::Outside) => {
+                let _ = self.chain.finish(at_ms, "write.refused", "resolved outside the workspace");
+                return Err(KernelError::OutsideRoot);
+            }
+            Err(_) => {
+                // Not readable. That is either "there is nothing here" or "there is something here I cannot
+                // read", and the difference decides whether this write happens at all.
+                match self.platform.exists(&joined) {
+                    Ok(false) => None,
+                    Ok(true) => {
+                        let reason = "there is a file there that cannot be read";
+                        let _ = self.chain.finish(at_ms, "write.refused", reason);
+                        return Err(KernelError::Platform(reason.to_string()));
+                    }
+                    Err(reason) => {
+                        let _ = self.chain.finish(at_ms, "write.refused", &reason);
+                        return Err(KernelError::Platform(reason));
+                    }
+                }
+            }
+        };
+        let entry = match self.journal.capture(at_ms, requested, previous.as_deref()) {
+            Ok(entry) => entry,
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "write.refused", &reason);
+                return Err(KernelError::Journal(reason));
+            }
+        };
+        let _ = self.chain.begin(at_ms, "write.journalled", &entry.summary());
+
+        match self.platform.write_guarded(&joined, bytes, &|resolved| self.jail.contains_final(resolved)) {
+            Ok(()) => {
+                let _ = self.chain.finish(at_ms, "write.done", requested);
+                Ok(())
+            }
+            Err(GuardedError::Outside) => {
+                let _ = self.chain.finish(at_ms, "write.refused", "resolved outside the workspace");
+                Err(KernelError::OutsideRoot)
+            }
+            Err(GuardedError::Io(e)) => {
+                let _ = self.chain.finish(at_ms, "write.failed", &e);
+                Err(KernelError::Platform(e))
+            }
+            Err(GuardedError::Os(code)) => {
+                let detail = format!("system error {}", code);
+                let _ = self.chain.finish(at_ms, "write.failed", &detail);
+                Err(KernelError::Platform(detail))
+            }
+        }
+    }
+
+    pub fn list(&mut self, at_ms: u64, requested: &str) -> Result<Vec<String>, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "list", requested, Cap::Read)?;
+        self.chain.begin(at_ms, "list.intent", requested).map_err(KernelError::Audit)?;
+        let final_path = self.platform.canonical(&joined).map_err(KernelError::Platform)?;
+        if !self.jail.contains_final(&final_path) {
+            let _ = self.chain.finish(at_ms, "list.refused", "resolved outside the workspace");
+            return Err(KernelError::OutsideRoot);
+        }
+        let entries = self.platform.list(&joined).map_err(KernelError::Platform)?;
+        let _ = self.chain.finish(at_ms, "list.done", &format!("{} entries", entries.len()));
+        Ok(entries)
+    }
+
+    /// A tool call is an act with no file of its own: the gate, the budget, the policy decision and the audit line
+    /// all apply, and the folder line does not, because a tool call is not a path. The paths a tool will touch are
+    /// admitted separately, one by one, with [`Kernel::admit_path`].
+    ///
+    /// The refusal is written to the log as well as returned, because "the agent kept asking for something it may
+    /// not have" is exactly the shape of event somebody reads the log to find.
+    pub fn begin_tool_call(&mut self, at_ms: u64, tool: &str, command: &str, cap: Cap) -> Result<(), KernelError> {
+        self.gate()?;
+        self.spend()?;
+        match self.policy.decide(cap) {
+            Decision::Allow => {}
+            Decision::Deny(reason) => {
+                let _ = self.chain.begin(at_ms, "tool.refused", &format!("{} {} ({})", tool, command, reason));
+                return Err(KernelError::Denied(reason));
+            }
+            Decision::Ask(reason) => {
+                let _ = self.chain.begin(at_ms, "tool.refused", &format!("{} {} ({})", tool, command, reason));
+                return Err(KernelError::NeedsApproval(reason));
+            }
+        }
+        self.chain
+            .begin(at_ms, "tool.intent", &format!("{} {}", tool, command))
+            .map_err(KernelError::Audit)?;
+        Ok(())
+    }
+
+    /// How the call ended. `outcome` is one of the words used elsewhere: done, failed.
+    pub fn end_tool_call(&mut self, at_ms: u64, tool: &str, outcome: &str) {
+        let _ = self.chain.begin(at_ms, &format!("tool.{}", outcome), tool);
+    }
+
+    /// The folder line, without the policy and without a record: used for the paths a tool is about to be given.
+    /// They are checked before the call, so a tool is never handed a path the app would have refused itself.
+    pub fn admit_path(&self, requested: &str) -> Result<String, KernelError> {
+        self.jail.admit(requested).map(|admitted| admitted.joined).map_err(KernelError::Jail)
+    }
+
+    /// Take back the most recent write that has not already been taken back.
+    ///
+    /// Undo is a write, so it goes through the same gate, the same policy and the same record. It is not a way
+    /// around anything: an agent whose write permission has since been removed cannot undo with it.
+    pub fn undo_last(&mut self, at_ms: u64) -> Result<Undone, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let Some(entry) = self.journal.last_live() else {
+            let _ = self.chain.begin(at_ms, "undo.refused", "there is nothing left to take back");
+            return Err(KernelError::NothingToUndo);
+        };
+        self.chain
+            .begin(at_ms, "undo.intent", &format!("{} {}", entry.id, entry.summary()))
+            .map_err(KernelError::Audit)?;
+
+        // The path is admitted again rather than trusted from the record: the folder may have been re-rooted or the
+        // policy tightened since the write, and undo does not get to ignore that.
+        let joined = match self.admit(&entry.path, Cap::Write) {
+            Ok(joined) => joined,
+            Err(error) => {
+                let _ = self.chain.finish(at_ms, "undo.refused", error.code());
+                return Err(error);
+            }
+        };
+
+        let plan = match self.journal.restore_plan(&entry.id) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "undo.failed", &reason);
+                return Err(KernelError::Journal(reason));
+            }
+        };
+
+        let outcome: Result<Undone, KernelError> = match plan {
+            proxtrace_journal::Restore::Remove => match self.platform.remove(&joined) {
+                Ok(()) => Ok(Undone { path: entry.path.clone(), removed: true, bytes: 0 }),
+                Err(reason) => Err(KernelError::Platform(reason)),
+            },
+            proxtrace_journal::Restore::Write(bytes) => {
+                let len = bytes.len() as u64;
+                match self.platform.write_guarded(&joined, &bytes, &|resolved| self.jail.contains_final(resolved)) {
+                    Ok(()) => Ok(Undone { path: entry.path.clone(), removed: false, bytes: len }),
+                    Err(GuardedError::Outside) => Err(KernelError::OutsideRoot),
+                    Err(GuardedError::Io(reason)) => Err(KernelError::Platform(reason)),
+                    Err(GuardedError::Os(code)) => Err(KernelError::Platform(format!("system error {}", code))),
+                }
+            }
+        };
+
+        match outcome {
+            Ok(undone) => {
+                // Marked only after the file is back, so a crash in between leaves an entry that can be tried again.
+                if let Err(reason) = self.journal.mark_undone(&entry.id) {
+                    let _ = self.chain.finish(at_ms, "undo.failed", &reason);
+                    return Err(KernelError::Journal(reason));
+                }
+                let _ = self.chain.finish(
+                    at_ms,
+                    "undo.done",
+                    &format!("{} {} ({})", entry.id, undone.path, if undone.removed { "removed" } else { "restored" }),
+                );
+                Ok(undone)
+            }
+            Err(error) => {
+                let _ = self.chain.finish(at_ms, "undo.failed", error.code());
+                Err(error)
+            }
+        }
+    }
+
+    pub fn journal(&self) -> &proxtrace_journal::Journal {
+        &self.journal
+    }
+
+    fn spend(&mut self) -> Result<(), KernelError> {
+        if self.budget == 0 {
+            return Err(KernelError::BudgetExhausted);
+        }
+        self.budget -= 1;
+        self.ops += 1;
+        Ok(())
+    }
+
+    pub fn remaining(&self) -> u32 {
+        self.budget
+    }
+}

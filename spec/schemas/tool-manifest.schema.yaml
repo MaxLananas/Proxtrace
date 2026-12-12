@@ -1,0 +1,97 @@
+# Proxtrace tool-manifest.schema.yaml — annotated schema + example for `tools/*.yaml`
+#
+# Tools are DECLARATIVE. A manifest maps onto built-in executors; it is not code and cannot
+# introduce new privileges (ADR-007). `requires` is enforced by the policy engine, not advisory:
+# a manifest that needs a capability the session lacks shows as greyed-out and returns
+# px1.policy.cap_denied.
+#
+# Hot reload: save -> validate -> dry-run -> atomic swap in an ArcSwap snapshot (< 250 ms).
+# A broken manifest NEVER replaces a working one; the previous version keeps serving and the
+# TUI shows the parse error with a line number.
+
+api: px1/tool                 # required, literal
+name: git.recent               # required, ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ , globally unique
+version: 1                     # manifest schema version
+description: Recent commits for a repository path.     # shown in the tool browser + /v1/tools
+enabled: true
+
+# Capabilities this tool needs. The session must hold ALL of them.
+requires:
+  - fs.read
+
+# Typed inputs. Validated before execution; values are substituted into argv as
+# SEPARATE ARRAY ELEMENTS (never string-concatenated into a shell).
+inputs:
+  path:
+    type: path                 # path | str | int | bool | enum | duration_ms
+    required: true
+    description: Repository root inside an allowed scope.
+  count:
+    type: int
+    default: 10
+    min: 1
+    max: 200
+  format:
+    type: enum
+    values: [oneline, short, medium]
+    default: oneline
+
+# Ordered steps. Each step is one built-in executor invocation.
+steps:
+  - id: log
+    run: exec.pwsh
+    argv: ["git", "-C", "${path}", "log", "--${format}", "-n", "${count}"]
+    timeout_ms: 5000
+    expect_exit: [0, 128]      # 128 = "not a git repo"; handled by `output` below
+    allow_failure: true
+
+# Output: a tiny mustache-style template over step results. No expressions, no logic.
+output: |
+  {{ if eq .steps.log.exit 128 }}not a git repository: ${path}
+  {{ else }}{{ .steps.log.stdout }}{{ end }}
+
+limits:
+  output_bytes: 65536
+  timeout_ms: 10000            # outer cap; per-step timeouts are also enforced
+  max_parallel: 1              # concurrent invocations of THIS tool (per session)
+
+# Optional: require human approval on first run *after any change* to this file.
+approval:
+  first_run: true              # default true for custom tools; settable false by the human only
+
+# ---------------------------------------------------------------------------
+# Second example: no exec at all — pure file tool. Zero new privilege surface.
+# ---------------------------------------------------------------------------
+# api: px1/tool
+# name: notes.append
+# description: Append a timestamped line to a notes file.
+# requires: [fs.write]
+# inputs:
+#   text: { type: str, required: true, max_len: 4096 }
+#   file: { type: path, default: "%USERPROFILE%/src/notes.md" }
+# steps:
+#   - run: fs.edit
+#     args:
+#       path: "${file}"
+#       mode: append
+#       content: "- [{{ now }}] ${text}\n"
+# output: "appended ${text.length} bytes to ${file}"
+# limits: { output_bytes: 4096 }
+#
+# ---------------------------------------------------------------------------
+# Executor vocabulary (v1)
+#   exec.pwsh, exec.cmd (off by default), fs.read, fs.write, fs.edit, fs.list, fs.stat,
+#   fs.mkdir, fs.move, fs.delete, fs.watch, sys.info, proc.list, proc.kill, env.get,
+#   clip.read, clip.write, net.dial, reg.read, tool.self
+#
+# Substitution rules
+#   ${var}          -> raw value, validated, passed as its own argv element
+#   "$(..." and "<%" and "{{" are NOT substitution syntax inside argv; only ${} is
+#   {{ }}           -> template syntax, permitted ONLY in `output`
+#   Nowhere is a string evaluated as code. There is no eval, ever.
+#
+# Forbidden in manifests (hard errors)
+#   run: with an absolute path or a non-built-in executor name
+#   argv entries containing a shell metacharacter sequence joined to a variable
+#   requires: listing a capability under `deny_always` in permissions.yaml
+#   any key named `script`, `shell`, `eval`, `template_code`, or `plugin`
