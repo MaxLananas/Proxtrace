@@ -18,7 +18,7 @@ fn proxtrace() -> &'static str {
     env!("CARGO_BIN_EXE_proxtrace")
 }
 
-/// A folder of its own per test, so two tests never share a settings file or a journal.
+/// A folder of its own per test, so two tests never share a settings file or a record.
 fn home(name: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!("proxtrace-living-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -80,12 +80,12 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
         eprintln!("no script on this machine, so the window cannot be shown to a pseudo terminal");
         return;
     }
-    let (text, ok) = watch("tabs", &["3", "5", "4", "2", "q"], &[]);
+    let (text, ok) = watch("tabs", &["2", "4", "3", "1", "q"], &[]);
     assert!(ok, "the window did not close cleanly:\n{}", text);
 
     // The frame itself: a title, the four tabs, and the keys that do something.
     assert!(text.contains("proxtrace"), "no title:\n{}", text);
-    for tab in ["Session", "Journal", "Policy", "Tools", "Settings"] {
+    for tab in ["Session", "Policy", "Tools", "Settings"] {
         assert!(text.contains(tab), "the {} tab was not drawn:\n{}", tab, text);
     }
     assert!(text.contains("Q quit"), "the keys were not drawn:\n{}", text);
@@ -102,7 +102,7 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     // The tools tab lists what an agent can actually call, which is the answer to "what can this thing do".
     assert!(text.contains("fs.edit"), "the tools tab was never drawn:\n{}", text);
     assert!(text.contains("Built in"), "the built-in tools were not marked as Built in:\n{}", text);
-    assert!(text.contains("nothing has happened yet"), "the journal said nothing:\n{}", text);
+    assert!(text.contains("nothing has happened yet"), "the session said nothing:\n{}", text);
     // The session id is on the Session tab, because it is the one fact an agent cannot work out for itself: without it
     // a real agent can pair and then sign nothing.
     assert!(text.contains("ses_"), "the session id was nowhere on the screen:\n{}", text);
@@ -276,7 +276,7 @@ fn the_permission_list_can_be_read_and_changed_from_the_command_line() {
 fn the_policy_tab_lists_what_each_tool_does_unasked() {
     // Three sections down from the top of the tab, which is where the tools are: the rail is how a person gets there
     // without walking every path and pattern in between.
-    let (text, ok) = watch("modes", &["3", "]", "]", "]", "q"], &[]);
+    let (text, ok) = watch("modes", &["2", "]", "]", "]", "q"], &[]);
     assert!(ok, "the window did not close cleanly:\n{}", text);
     assert!(
         text.contains("Unasked") && text.contains("what each tool does without asking"),

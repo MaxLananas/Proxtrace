@@ -447,7 +447,7 @@ fn with_no_tunnel_the_note_says_the_address_is_local() {
             break;
         }
         all.push_str(&buffer);
-        if all.contains("Every write can be taken back") {
+        if all.contains("Nothing you do is taken back afterwards") {
             break;
         }
     }
@@ -643,7 +643,9 @@ fn a_report_is_written_where_it_was_asked_for_and_leaves_nothing_personal_in_it(
         "seq": 0, "at_ms": 1770000000000u64, "kind": "fs.write",
         "detail": "C:\\Users\\someone\\private-taxes\\amounts.csv 221 bytes token=NOTAREALTOKEN", "prev": "", "rec": "x"
     });
-    std::fs::write(app.join("audit/session.jsonl"), format!("{}\n", record)).unwrap();
+    let record_dir = app.join("audit/0123456789abcdef");
+    std::fs::create_dir_all(&record_dir).unwrap();
+    std::fs::write(record_dir.join("session.jsonl"), format!("{}\n", record)).unwrap();
 
     let out = app.join("report.txt");
     let outcome = run(
@@ -676,9 +678,9 @@ fn the_report_command_takes_no_words_it_does_not_understand() {
 #[test]
 fn uninstalling_without_an_answer_leaves_everything_alone() {
     let app = scratch("uninstallno");
-    std::fs::create_dir_all(app.join("audit")).unwrap();
+    std::fs::create_dir_all(app.join("audit/0123456789abcdef")).unwrap();
     std::fs::write(app.join("settings.json"), b"{}").unwrap();
-    std::fs::write(app.join("audit/session.jsonl"), b"a\n").unwrap();
+    std::fs::write(app.join("audit/0123456789abcdef/session.jsonl"), b"a\n").unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_proxtrace"))
         .env("PROXTRACE_APP_DIR", &app)
@@ -699,7 +701,7 @@ fn uninstalling_without_an_answer_leaves_everything_alone() {
     assert!(said.contains("nothing was deleted"), "{}", said);
     assert!(said.contains("not in that list"), "it should say which folders it will not touch:\n{}", said);
     assert!(app.join("settings.json").exists(), "settings were deleted after a no");
-    assert!(app.join("audit/session.jsonl").exists(), "the record was deleted after a no");
+    assert!(app.join("audit/0123456789abcdef/session.jsonl").exists(), "the record was deleted after a no");
 }
 
 /// With `--yes` the app's own folder goes and the folders that were opened to agents stay, byte for byte.
@@ -708,11 +710,9 @@ fn uninstalling_deletes_the_apps_own_folder_and_never_a_workspace() {
     let app = scratch("uninstallyes");
     let exe = app.join(if cfg!(windows) { "proxtrace.exe" } else { "proxtrace" });
     copy_program(env!("CARGO_BIN_EXE_proxtrace"), &exe);
-    std::fs::create_dir_all(app.join("audit")).unwrap();
-    std::fs::create_dir_all(app.join("journal")).unwrap();
+    std::fs::create_dir_all(app.join("audit/0123456789abcdef")).unwrap();
     std::fs::write(app.join("settings.json"), br#"{"privacy":"open"}"#).unwrap();
-    std::fs::write(app.join("audit/session.jsonl"), b"one\n").unwrap();
-    std::fs::write(app.join("journal/backup-1"), b"a file a write replaced").unwrap();
+    std::fs::write(app.join("audit/0123456789abcdef/session.jsonl"), b"one\n").unwrap();
 
     // Two folders that belong to the person, one of which the app has a policy for.
     let workspace = std::env::temp_dir().join(format!("proxtrace-keep-{}", std::process::id()));
@@ -730,7 +730,6 @@ fn uninstalling_deletes_the_apps_own_folder_and_never_a_workspace() {
     // Everything the program kept is gone, including the policy file inside the folder it deleted.
     assert!(!app.join("settings.json").exists(), "settings survived");
     assert!(!app.join("audit").exists(), "the record survived");
-    assert!(!app.join("journal").exists(), "the journal survived");
     assert!(!app.join("workspaces").exists(), "the per-folder policies survived");
     assert!(!exe.exists(), "the program survived");
 
@@ -822,7 +821,7 @@ fn the_tools_command_lists_what_exists_and_what_still_needs_a_decision() {
 
     let outcome = run(&app, &["tools"]);
     assert_eq!(outcome.code, 0, "{}", outcome.everything());
-    for name in ["fs.read", "fs.write", "fs.edit", "fs.stat", "fs.mkdir", "fs.delete", "undo", "self", "sys.info"] {
+    for name in ["fs.read", "fs.write", "fs.edit", "fs.stat", "fs.mkdir", "fs.delete", "self", "sys.info"] {
         assert!(outcome.said(name), "{} was not listed:\n{}", name, outcome.everything());
     }
     assert!(outcome.said("a-program"), "{}", outcome.everything());

@@ -73,7 +73,6 @@ fn kernel_with(lend_allowed: bool) -> Kernel {
         Chain::new(Box::new(Quiet)),
         Box::new(TwoFolders { files: Arc::new(Mutex::new(files)) }),
         500,
-        proxtrace_journal::Journal::memory(),
     );
     kernel.set_state(State::Admitted);
     kernel

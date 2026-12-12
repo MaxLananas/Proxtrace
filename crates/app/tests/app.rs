@@ -109,6 +109,23 @@ impl Drop for Running {
     }
 }
 
+/// Everything the app wrote to its session record, wherever the per-folder record lives.
+///
+/// The record is kept per folder, in `audit/<hash>/session.jsonl`, so a test that wants "what was written" says so
+/// rather than naming one file that no longer exists.
+fn session_record(app: &std::path::Path) -> String {
+    let mut all = String::new();
+    if let Ok(entries) = std::fs::read_dir(app.join("audit")) {
+        for entry in entries.flatten() {
+            let path = entry.path().join("session.jsonl");
+            if let Ok(text) = std::fs::read_to_string(path) {
+                all.push_str(&text);
+            }
+        }
+    }
+    all
+}
+
 fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let base = std::env::temp_dir().join(format!("proxtrace-app-{}-{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -220,7 +237,8 @@ fn nothing_is_answered_until_a_human_hands_over_the_code() {
 
     // The read was written down before it happened and again when it finished, which is the half of the promise
     // that is easy to forget because nothing fails when it is missing.
-    let audit = std::fs::read_to_string(app.join("audit/session.jsonl")).expect("the app wrote no audit file");
+    let audit = session_record(&app);
+    assert!(!audit.is_empty(), "the app wrote no audit file");
     assert!(audit.contains("read.intent"), "no intent line in the audit: {}", audit);
     assert!(audit.contains("read.done"), "no done line in the audit: {}", audit);
 
@@ -236,6 +254,81 @@ fn nothing_is_answered_until_a_human_hands_over_the_code() {
     assert_eq!(status, 401);
 
     std::fs::remove_dir_all(app.parent().unwrap()).ok();
+}
+
+/// The promise the whole admission design exists for, tested across two folders: being let into one is not being let
+/// into another.
+///
+/// Found in 1.8.3 by reading rather than by running: the pairing was one file for the whole machine, so an agent
+/// admitted to the first folder was silently admitted to every folder opened afterwards — collected in `notes`, and
+/// this is the test that keeps it fixed.
+#[test]
+fn one_folders_admission_is_not_anothers() {
+    let base = std::env::temp_dir().join(format!("proxtrace-app-separate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let app = base.join("app");
+    let first = base.join("one");
+    let second = base.join("two");
+    for folder in [&app, &first, &second] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("hello.txt"), b"hello from the workspace").unwrap();
+    }
+    admit_on_the_code_alone(&app);
+
+    let agent = AgentKey::from_seed(&[9u8; 32]);
+    {
+        let mut running = Running::start(&app, &first, None);
+        let address = running.expect("listening:");
+        let session = running.expect("session:");
+        let begin = b"{\"name\":\"laptop\"}".to_vec();
+        let (status, reply) = ask(
+            &address,
+            &request(&agent, "POST", "/px1/pair/begin", &begin, proxtrace_server::PAIR_SESSION, "n1"),
+        );
+        assert_eq!(status, 200, "{}", reply);
+        let code = running.code_on_screen();
+        let prove = format!("{{\"code\":\"{}\"}}", code).into_bytes();
+        let (status, reply) = ask(
+            &address,
+            &request(&agent, "POST", "/px1/pair/prove", &prove, proxtrace_server::PAIR_SESSION, "n2"),
+        );
+        assert_eq!(status, 200, "{}", reply);
+        let (status, _) = ask(&address, &request(&agent, "GET", "/px1/hello", &[], &session, "n3"));
+        assert_eq!(status, 200, "the agent was not admitted to the folder it paired with");
+    }
+
+    // The same app folder, a different workspace: nobody is in, and the agent from the first folder is a stranger.
+    let folders = |app: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(app.join("audit"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.path().is_dir())
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    let first_records = folders(&app);
+    assert_eq!(first_records.len(), 1, "the first folder left no record of its own: {:?}", first_records);
+
+    let mut running = Running::start(&app, &second, None);
+    let address = running.expect("listening:");
+    let session = running.expect("session:");
+    let waiting = running.expect("pairing:");
+    assert!(waiting.contains("waiting for an agent"), "a second folder inherited the first one's agent: {}", waiting);
+
+    let (status, _) = ask(&address, &request(&agent, "GET", "/px1/hello", &[], &session, "n1"));
+    assert_eq!(status, 401, "the agent admitted to another folder was let into this one");
+
+    // And the second folder's record is a file of its own, so one folder's chain cannot break another's.
+    let later = folders(&app);
+    assert_eq!(later.len(), 2, "the two folders share one session record: {:?}", later);
+    assert!(later.contains(&first_records[0]), "the first folder's record moved: {:?}", later);
+
+    std::fs::remove_dir_all(&base).ok();
 }
 
 #[test]
@@ -294,45 +387,3 @@ fn the_app_reports_the_address_the_helper_prints() {
     assert_eq!(url, "https://fake-helper-address.trycloudflare.com", "{}", url);
 }
 
-/// Undo from the terminal, against a journal the app itself wrote.
-#[test]
-fn a_person_can_take_back_the_last_write_without_an_agent() {
-    let (app, workspace) = setup("undo");
-    let file = workspace.join("hello.txt");
-    let original = std::fs::read(&file).unwrap();
-
-    // Write through the app's journal the way the kernel does, then undo from the command line.
-    let journal_dir = app.join("journal");
-    {
-        let mut journal = proxtrace_journal::Journal::open(&journal_dir, proxtrace_journal::DEFAULT_LIMIT).unwrap();
-        let path = std::fs::canonicalize(&workspace).unwrap().to_string_lossy().to_string();
-        journal.capture(1, "hello.txt", Some(&original)).unwrap();
-        let _ = path;
-        std::fs::write(&file, b"the agent changed this").unwrap();
-    }
-    assert_eq!(std::fs::read(&file).unwrap(), b"the agent changed this");
-
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_proxtrace"))
-        .env("PROXTRACE_APP_DIR", &app)
-        .args(["undo", "--workspace"])
-        .arg(&workspace)
-        .output()
-        .unwrap();
-
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(std::fs::read(&file).unwrap(), original, "the file was not put back");
-    let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("hello.txt"), "{}", said);
-
-    // And a second undo has nothing left to take back.
-    let again = std::process::Command::new(env!("CARGO_BIN_EXE_proxtrace"))
-        .env("PROXTRACE_APP_DIR", &app)
-        .args(["undo", "--workspace"])
-        .arg(&workspace)
-        .output()
-        .unwrap();
-    assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("nothing left"));
-
-    std::fs::remove_dir_all(app.parent().unwrap()).ok();
-}

@@ -9,11 +9,11 @@
 //! ```text
 //! proxtrace  <workspace>                    <address>            <state>
 //! ------------------------------------------------ hairline
-//! Session  Journal  Policy  Settings
+//! Session  Policy  Tools  Settings
 //! ------------------------------------------------ hairline
 //! ... body for the current tab ...
 //! ------------------------------------------------ hairline
-//! tab switch   up down move   u take back the last write   q quit
+//! tab switch   up down move   q quit
 //! ```
 //!
 //! Four breakpoints, one accent, and one rule that is enforced by construction rather than by care: no line is ever
@@ -33,5 +33,5 @@ pub use drive::{run, run_panel, Key, Panel, Screen};
 pub use frame::Frame;
 pub use layout::{can_draw, Size, MIN_COLUMNS, MIN_ROWS};
 pub use view::{
-    AskRow, FeedLine, GrantRow, JournalRow, ModeRow, PolicyRow, RowState, SettingRow, Tab, ToolRow, ToolState, View,
+    AskRow, FeedLine, GrantRow, ModeRow, PolicyRow, SettingRow, Tab, ToolRow, ToolState, View,
 };

@@ -66,11 +66,17 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
     );
 
     out.push_str("Once admitted, you may work inside the folder and nowhere else.\n");
-    out.push_str("POST /px1/fs/list with {\"path\": \"sub/folder\"}\n");
+    out.push_str("POST /px1/fs/list with {\"path\": \"sub/folder\"}   the folder, or \".\" for the top of it\n");
     out.push_str("POST /px1/fs/read with {\"path\": \"file.txt\"}\n");
-    out.push_str("POST /px1/fs/write with {\"path\": \"file.txt\", \"text\": \"contents\"}\n");
-    out.push_str("POST /px1/undo with {} to take back your most recent write\n");
+    out.push_str("POST /px1/fs/stat with {\"path\": \"file.txt\"}   size and kind, without reading the bytes\n");
+    out.push_str("POST /px1/fs/write with {\"path\": \"file.txt\", \"text\": \"contents\"}   replaces the file whole\n");
+    out.push_str("POST /px1/fs/edit with {\"path\": \"file.txt\", \"find\": \"old\", \"replace\": \"new\"}   one piece of text\n");
+    out.push_str("POST /px1/fs/search with {\"needle\": \"text\", \"path\": \"sub/folder\"}   the field is needle, not query\n");
+    out.push_str("POST /px1/fs/mkdir with {\"path\": \"sub/folder\"}\n");
+    out.push_str("POST /px1/fs/delete with {\"path\": \"file.txt\"}   there is no undo behind this one\n");
+    out.push_str("GET /px1/sys/info for the machine this folder is on\n");
     out.push_str("GET /px1/hello to ask where this stands\n");
+    out.push_str("GET /px1/self to read what this session allows you: every tool, whether it is allowed, and the version\n");
 
     if tools.is_empty() {
         out.push_str("\nNo tools are offered in this session, so the folder is all there is.\n");
@@ -87,8 +93,12 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
          path is the same refusal.\n",
     );
     out.push_str(
-        "Every write is recorded before it happens, and the record is kept outside the folder, so you cannot read it \
-         or change it. Every write can be taken back, including yours.\n",
+        "Every change is recorded before it happens, and the record is kept outside the folder, so you cannot read it \
+         or change it. Nothing you do is taken back afterwards: a delete is a delete, so ask if you are unsure.\n",
+    );
+    out.push_str(
+        "A refusal comes back with a code you can act on — px1.policy.denied, px1.jail.escape, \
+         px1.request.bad_request. That code is the whole answer: asking again in a different spelling is asking again.\n",
     );
     out
 }

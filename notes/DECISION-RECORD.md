@@ -2906,3 +2906,103 @@ journal records "there is nothing at that path" rather than a number.
 **How it was found.** Not by a test. By being the agent: pairing over a Cloudflare tunnel, reading a code out of a
 person's window, being asked "let arena-agent in", being told no with a note, and then reading back a file it had just
 undone. That is the second release in a row whose most useful fix came from the far side of the wire.
+
+# Part 42 — the journal, and the three things that were not keyed by anything (1.8.4)
+
+The owner, after 1.8.3 was published and while the next session was still writing down what it had found:
+
+> fix the bleed issue and do everything we talked about
+
+and, on being offered three ways to deal with the journal:
+
+> i want C
+
+Option C was: **remove it**. Not "off by default" (B), not "in memory for the session" (A).
+
+### D-152. One folder cannot inherit another folder's agent
+
+`paired.json` was one file for the machine, and `main.rs` handed it to the pairing room at startup. So the second
+folder the app ever opened started **already paired with the agent the first folder admitted** — its name in the
+header, the "welcome back" note addressed to it, its key accepted without a code and without a person letting it in.
+That is 1.8.2's admission default disabled for every folder after the first, by a file name.
+
+It is now `workspaces/<hash16>/paired.json`, the same folder the policy already lived in, named by the same hash of the
+same path. `proxtrace forget` grew `--workspace DIR`; with no folder it drops every folder's remembered agent, which is
+what the old flag-less command meant and no longer describes.
+
+**Why this shape and not a key inside one file.** A map in one `paired.json` would have been a smaller diff, and it
+would have kept the failure mode: one file that every session rewrites whole, so a badly timed write from folder A can
+lose the record for folder B. Two folders that never share a file cannot corrupt each other's.
+
+**The test is the promise, not the file name.** `one_folders_admission_is_not_anothers` runs the real binary twice
+against two real folders: pair in the first, then open the second and check that it says "waiting for an agent" and that
+the same key is refused with 401. It fails on 1.8.3.
+
+### D-153. One chain per folder
+
+`audit/session.jsonl` was one file the whole machine appended to. Two folders therefore interleaved two hash chains,
+and verifying that file reports a break — which is worse than having no record, because it teaches the person that the
+check is noise. It is now `audit/<hash16>/session.jsonl`, keyed the same way.
+
+`audit/installs.jsonl` stays machine-wide, on purpose: an install happens before any folder is opened and an update
+after the folder is closed, so it is about the machine and always was.
+
+`proxtrace report` sums every folder's record and names none of them. A report is a thing people paste.
+
+### D-154. The journal is removed, not disabled
+
+Three findings, in the order they arrived:
+
+1. **It crossed the folder line.** Entries held the path *as it was asked for* — relative to the asking session's
+   folder — and `undo_last` re-admitted that path through the *current* folder's jail, which allowed it. Folder B could
+   undo folder A's write onto whatever B had at that name. It also always took the newest entry, so while A was busy, B
+   could not undo its own writes at all.
+2. **It was a second copy of the person's files, kept for nobody.** The copies outlived the session, in a folder the
+   person had to remember to look at.
+3. **Nothing depended on it that a permission cannot do earlier.** `delete` has been its own capability, `deny` by
+   default, since 1.5.0. The undo was never the protection; it was a way to make an allowed act reversible after the
+   fact, which is the wrong end of the decision.
+
+Removed: the crate (465 lines), `POST /px1/undo`, the `undo` builtin (twelve tools now, not thirteen),
+`KernelError::Journal`, `KernelError::NothingToUndo`, `px1.journal.unavailable`, `px1.undo.nothing`, the `u` key, the
+Journal tab (four tabs now, `1`–`4`), `proxtrace undo`, the journal line in `serve`'s output and in `uninstall`'s list,
+and the README sentence "every write can be taken back".
+
+**Why not B.** A feature that exists and is off is still audited, still documented, still one setting away from the
+bug — and the bug is the one where a folder reaches into another. A switch does not fix a boundary; it schedules the
+next report of it.
+
+**Why not A.** An in-memory journal lives exactly as long as the session, which is not long enough for the thing people
+would reach for it for, and long enough to keep the crossing bug: two sessions in one process still share it.
+
+What is left is what the product claimed first: **the record is written before the act, and the record is the whole of
+it.** `fs.delete` still reads the bytes first — only so its answer can say how many were lost.
+
+There is one cost and it is paid openly: a mistaken delete is now a lost file. That is why `delete` is `deny` by default,
+why it is a capability of its own rather than a corner of `write`, and why the handoff note now says, in the agent's own
+words, "nothing you do is taken back afterwards: a delete is a delete, so ask if you are unsure."
+
+### D-155. `sys.info` no longer sends the account name
+
+The catalogue called it "the operating system, the architecture and how many cores, and nothing about you", and it
+sent `USERNAME`. `env.get USERNAME` was refused under the `env` row while this endpoint handed the same fact over. The
+field is gone rather than declared: `os`, `arch`, `cpus`, `host`. The hostname keeps its defence — it is in the tunnel
+address the agent already read — and the test now asserts the exact field set, so a field added later has to be argued
+for in the test instead of arriving quietly.
+
+### D-156. The note names the whole surface
+
+The handoff note listed five endpoints of fifteen and said "every write can be taken back, including yours". It now
+names all of them, including `/px1/self` (the only way to learn what a session allows), and says the two things an
+agent most needs and least likes: `fs.search` takes `needle`, not `query`, and a refusal code is the whole answer.
+
+### Counting
+
+487 tests, one of them opt-in — eighteen fewer than 1.8.3 because the journal's tests went with the journal, and one
+more because the boundary now has a test that runs two folders through the real program. New: two folders keep two
+pairings, two records and two policies; a refused undo route answers 404; `sys.info`'s field set is pinned; the note
+names every endpoint.
+
+**How it was found.** The owner, from use, in one sentence: "when i have one workspace on and i open another workspace
+the first workspace bleeds into the other one." Nothing in the test suite could have found it, because every test
+opened one folder.

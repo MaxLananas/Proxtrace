@@ -16,7 +16,7 @@
 //!
 //! **Nobody attending means no.** [`AskDesk::nobody`] refuses rather than accepting, so a person who starts the server
 //! from a script with no window gets refusals that name the reason instead of a silent yes that looks the same in the
-//! journal as a person agreeing.
+//! record as a person agreeing.
 //!
 //! The lock here is never held across a sleep: the window answers through the same mutex the raiser is looking at, so
 //! holding it while waiting would deadlock against the only thing that can end the wait.
@@ -89,7 +89,7 @@ impl Answer {
 enum Behaviour {
     /// A person reads the ask and answers it.
     Attend,
-    /// No person. Refuse with the reason, so a form of words in the journal never looks like a person agreeing.
+    /// No person. Refuse with the reason, so a form of words in the record never looks like a person agreeing.
     Nobody(String),
     /// The answer is known before the question: tests and tools that drive the server without a window.
     Always(Answer),

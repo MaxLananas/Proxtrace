@@ -79,13 +79,17 @@ pub fn build(app_dir: &Path, note: &str) -> String {
     out.push('\n');
 
     out.push_str("[record]\n");
-    let session = app_dir.join("audit").join("session.jsonl");
-    out.push_str(&format!("session records: {}\n", count_lines(&session)));
+    // One record per folder, so the count is of all of them. The report does not say which folder is which: that is
+    // the user's business, and a report is a thing people paste.
+    let sessions: Vec<std::path::PathBuf> =
+        crate::paths::session_dirs(app_dir).iter().map(|dir| dir.join("session.jsonl")).collect();
+    let total: usize = sessions.iter().map(|path| count_lines(path)).sum();
+    out.push_str(&format!("session records: {}\n", total));
     out.push_str(&format!("install records: {}\n", count_lines(&app_dir.join("audit").join("installs.jsonl"))));
     // Kinds and nothing else. A detail holds a path or the text of an operation, and both are the user's.
     let mut kinds: Vec<String> = Vec::new();
-    for line in read_lines(&session).iter().rev().take(20) {
-        if let Ok(record) = serde_json::from_str::<proxtrace_core::audit::Record>(line) {
+    for line in sessions.iter().flat_map(|path| read_lines(path)).rev().take(20) {
+        if let Ok(record) = serde_json::from_str::<proxtrace_core::audit::Record>(&line) {
             if kinds.len() < 6 {
                 kinds.push(record.kind);
             }
@@ -148,7 +152,9 @@ mod tests {
         let dir = a_dir("quiet");
         // A record of the sort a real session writes: the kind is useful, the detail is the user's business.
         let hidden = r#"{"seq":0,"at_ms":1,"kind":"fs.write","detail":"C:\\Users\\someone\\secret-project\\main.rs 4021 bytes token=abc123456789012345678901234","prev":"","rec":"x"}"#;
-        std::fs::write(dir.join("audit").join("session.jsonl"), format!("{}\n", hidden)).unwrap();
+        let session = dir.join("audit").join("0000000000000000");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(session.join("session.jsonl"), format!("{}\n", hidden)).unwrap();
         let text = build(&dir, "");
         assert!(text.contains("fs.write"), "the kind should survive:\n{}", text);
         for secret in ["someone", "secret-project", "main.rs", "abc123456789"] {

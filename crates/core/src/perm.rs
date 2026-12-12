@@ -123,9 +123,9 @@ pub struct Builtin {
 /// Every tool this build ships, with the default a folder starts with.
 ///
 /// The rule behind the defaults, written down so it can be argued with: **a tool that only reads gets `Auto`, and a
-/// tool that changes anything gets `Ask`.** Reading costs the person nothing they cannot see in the journal afterwards,
+/// tool that changes anything gets `Ask`.** Reading costs the person nothing they cannot see in the record afterwards,
 /// and asking about every read would train somebody to press yes without looking, which is worse than not asking.
-pub const BUILTINS: [Builtin; 11] = [
+pub const BUILTINS: [Builtin; 10] = [
     Builtin { name: "fs.read", what: "read a file", default: Mode::Auto },
     Builtin { name: "fs.list", what: "list a folder", default: Mode::Auto },
     Builtin { name: "fs.stat", what: "size and times of a file", default: Mode::Auto },
@@ -135,7 +135,6 @@ pub const BUILTINS: [Builtin; 11] = [
     Builtin { name: "fs.mkdir", what: "make a folder", default: Mode::Ask },
     Builtin { name: "fs.move", what: "move or rename a file", default: Mode::Ask },
     Builtin { name: "fs.delete", what: "delete a file", default: Mode::Ask },
-    Builtin { name: "undo", what: "take back its last write", default: Mode::Ask },
     Builtin { name: "tools.call", what: "run one of the approved programs", default: Mode::Ask },
 ];
 

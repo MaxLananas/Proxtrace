@@ -67,7 +67,6 @@ fn kernel_with(policy: Policy) -> Kernel {
         Chain::new(Box::new(Quiet)),
         Box::new(AWorkspace { files: Arc::new(Mutex::new(files)) }),
         500,
-        proxtrace_journal::Journal::memory(),
     );
     kernel.set_state(State::Admitted);
     kernel

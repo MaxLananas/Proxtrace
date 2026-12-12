@@ -82,7 +82,6 @@ fn kernel_over(root: &str, policy: Policy) -> Kernel {
         Chain::new(Box::new(VecSink::default())),
         Box::new(ThisMachine),
         100,
-        proxtrace_journal::Journal::memory(),
     );
     kernel.set_state(State::Admitted);
     kernel
@@ -152,6 +151,10 @@ fn body_of(response: &Response) -> Value {
 
 fn read_body(path: &str) -> Vec<u8> {
     format!("{{\"path\":\"{}\"}}", path.replace('\\', "\\\\")).into_bytes()
+}
+
+fn write_body(path: &str, text: &str) -> Vec<u8> {
+    serde_json::json!({ "path": path, "text": text }).to_string().into_bytes()
 }
 
 const NOW: u64 = 1_760_000_000_000;
@@ -550,7 +553,6 @@ fn server_with(
         Chain::new(Box::new(Log(std::sync::Arc::clone(&lines)))),
         Box::new(ThisMachine),
         100,
-        proxtrace_journal::Journal::memory(),
     );
     kernel.set_state(State::Admitted);
     let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
@@ -665,134 +667,6 @@ fn a_tool_that_says_no_keeps_its_own_reason() {
     std::fs::remove_dir_all(&base).ok();
 }
 
-// -------------------------------------------------------------------------------------------------------------
-// Undo. These use a real journal on disk, because a journal in memory cannot put anything back.
-// -------------------------------------------------------------------------------------------------------------
-
-fn server_with_journal(
-    tag: &str,
-) -> (Server, AgentKey, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::path::PathBuf, String) {
-    let base = temp_root(tag);
-    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
-    let key = AgentKey::from_seed(&[tag.len() as u8 + 3; 32]);
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let journal = proxtrace_journal::Journal::open(&base.join("journal"), proxtrace_journal::DEFAULT_LIMIT).unwrap();
-    let mut kernel = Kernel::new(
-        Jail::new(&root, cfg!(windows)),
-        read_write_policy(),
-        Chain::new(Box::new(Log(std::sync::Arc::clone(&lines)))),
-        Box::new(ThisMachine),
-        100,
-        journal,
-    );
-    kernel.set_state(State::Admitted);
-    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
-    let (notices, _inbox) = std::sync::mpsc::channel();
-    let server = saying_yes(Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default())));
-    (server, key, lines, base, root)
-}
-
-fn write_body(path: &str, text: &str) -> Vec<u8> {
-    serde_json::json!({ "path": path, "text": text }).to_string().into_bytes()
-}
-
-#[test]
-fn a_write_over_a_file_can_be_taken_back() {
-    let (mut server, key, _lines, base, root) = server_with_journal("undo_restore");
-    let file = std::path::Path::new(&root).join("hello.txt");
-    assert_eq!(std::fs::read(&file).unwrap(), b"hello from the workspace");
-
-    let body = write_body("hello.txt", "the agent rewrote this");
-    let response = server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1"), NOW);
-    assert_eq!(response.status, 200, "{:?}", body_of(&response));
-    assert_eq!(std::fs::read(&file).unwrap(), b"the agent rewrote this");
-
-    let response = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n2"), NOW);
-    assert_eq!(response.status, 200, "{:?}", body_of(&response));
-    assert_eq!(body_of(&response)["result"]["removed"], false);
-    assert_eq!(std::fs::read(&file).unwrap(), b"hello from the workspace", "the file was not put back");
-    std::fs::remove_dir_all(&base).ok();
-}
-
-#[test]
-fn undoing_a_file_that_did_not_exist_before_removes_it() {
-    let (mut server, key, _lines, base, root) = server_with_journal("undo_remove");
-    let file = std::path::Path::new(&root).join("note.txt");
-
-    let body = write_body("note.txt", "brand new");
-    server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1"), NOW);
-    assert!(file.exists());
-
-    let response = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n2"), NOW);
-    assert_eq!(response.status, 200, "{:?}", body_of(&response));
-    assert_eq!(body_of(&response)["result"]["removed"], true);
-    assert!(!file.exists(), "a file the agent created survived its undo");
-    std::fs::remove_dir_all(&base).ok();
-}
-
-#[test]
-fn undoing_twice_walks_back_two_writes() {
-    let (mut server, key, _lines, base, root) = server_with_journal("undo_twice");
-    let file = std::path::Path::new(&root).join("hello.txt");
-    let original = std::fs::read(&file).unwrap();
-
-    for (step, text) in [(1u64, "first"), (2, "second")] {
-        let body = write_body("hello.txt", text);
-        let at = NOW + step;
-        server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, at, &format!("w{}", step)), at);
-        assert_eq!(std::fs::read(&file).unwrap(), text.as_bytes());
-    }
-
-    let first_undo = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW + 10, "u1"), NOW + 10);
-    assert_eq!(first_undo.status, 200);
-    assert_eq!(std::fs::read(&file).unwrap(), b"first", "the second write was not taken back first");
-
-    let second_undo = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW + 11, "u2"), NOW + 11);
-    assert_eq!(second_undo.status, 200);
-    assert_eq!(std::fs::read(&file).unwrap(), original, "the original never came back");
-    std::fs::remove_dir_all(&base).ok();
-}
-
-#[test]
-fn there_is_nothing_to_undo_at_the_beginning_and_the_app_says_so() {
-    let (mut server, key, _lines, base, _root) = server_with_journal("undo_empty");
-    let response = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n1"), NOW);
-    assert_eq!(response.status, 409, "{:?}", body_of(&response));
-    assert_eq!(body_of(&response)["error"]["code"], "px1.undo.nothing");
-    std::fs::remove_dir_all(&base).ok();
-}
-
-#[test]
-fn an_undo_is_written_down_like_anything_else() {
-    let (mut server, key, lines, base, _root) = server_with_journal("undo_audit");
-    let body = write_body("hello.txt", "changed");
-    server.handle(&envelope(&key, "POST", "/px1/fs/write", &body, NOW, "n1"), NOW);
-    server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW + 1, "n2"), NOW + 1);
-
-    let written = lines.lock().unwrap().join("\n");
-    let journalled = written.find("write.journalled").expect("the capture was not recorded");
-    let intent = written.find("undo.intent").expect("no undo intent");
-    let done = written.find("undo.done").expect("no undo done");
-    assert!(journalled < intent, "the write was journalled after the undo:\n{}", written);
-    assert!(intent < done);
-    std::fs::remove_dir_all(&base).ok();
-}
-
-#[test]
-fn a_write_is_refused_when_it_cannot_be_made_reversible() {
-    // A journal whose folder cannot be created is the only way to test this without mocking the filesystem, so the
-    // journal is opened on a path that is a file rather than a folder.
-    let base = temp_root("undo_blocked");
-    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
-    let blocked = base.join("not-a-folder");
-    std::fs::write(&blocked, b"this is a file").unwrap();
-    assert!(proxtrace_journal::Journal::open(&blocked, 10).is_err(), "a file was used as a journal folder");
-
-    // With no journal there is no kernel that can write, which is the point: the refusal happens at construction.
-    std::fs::remove_dir_all(&base).ok();
-    let _ = root;
-}
-
 /// The tools an agent needs to work without falling back to a shell: ask what a path is, make a folder, change one
 /// piece of text, and delete a file that can still come back.
 #[test]
@@ -880,21 +754,19 @@ fn an_edit_changes_one_place_or_nothing_at_all() {
 }
 
 #[test]
-fn a_deleted_file_is_gone_from_the_disk_and_back_after_an_undo() {
-    // A journal that keeps what it recorded, because the point of this test is that undo really puts the bytes back.
+fn a_deleted_file_is_gone_from_the_disk_and_stays_gone() {
+    // Nothing puts it back any more, which is why delete is a capability of its own and starts at deny.
     let base = temp_root("delete");
     let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
     let key = AgentKey::from_seed(&[7u8; 32]);
     let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
     let (notices, _inbox) = std::sync::mpsc::channel();
-    let journal = proxtrace_journal::Journal::open(&base.join("journal"), 32).unwrap();
     let mut kernel = Kernel::new(
         Jail::new(&root, cfg!(windows)),
         Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Delete),
         Chain::new(Box::new(VecSink::default())),
         Box::new(ThisMachine),
         100,
-        journal,
     );
     kernel.set_state(State::Admitted);
     let mut server = saying_yes(Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default())));
@@ -906,10 +778,10 @@ fn a_deleted_file_is_gone_from_the_disk_and_back_after_an_undo() {
     assert_eq!(body_of(&response)["result"]["bytes"], 24);
     assert!(!file.exists(), "the file is still there");
 
-    // The delete was journalled before it happened, so the journal can put the bytes back.
+    // And nothing offers to bring it back: the route that used to is gone, so the answer is a 404 rather than a 200.
     let undo = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n2"), NOW);
-    assert_eq!(undo.status, 200, "{:?}", body_of(&undo));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello from the workspace");
+    assert_eq!(undo.status, 404, "{:?}", body_of(&undo));
+    assert!(!file.exists(), "the file came back");
     std::fs::remove_dir_all(&base).ok();
 }
 
@@ -941,7 +813,7 @@ fn a_session_can_say_what_it_is_capable_of() {
     let builtin = result["builtin"].as_array().expect("a list of built-in tools");
     assert!(builtin.len() >= 10, "{:?}", builtin);
     let names: Vec<&str> = builtin.iter().filter_map(|tool| tool["name"].as_str()).collect();
-    for expected in ["fs.read", "fs.write", "fs.edit", "fs.stat", "fs.mkdir", "fs.delete", "undo", "self"] {
+    for expected in ["fs.read", "fs.write", "fs.edit", "fs.stat", "fs.mkdir", "fs.delete", "self"] {
         assert!(names.contains(&expected), "{} is missing from {}", expected, names.join(", "));
     }
     assert!(result["left"].as_u64().unwrap_or(0) > 0);
@@ -957,9 +829,16 @@ fn sys_info_says_what_the_machine_is_and_nothing_about_the_person_on_it() {
     assert_eq!(result["os"], std::env::consts::OS);
     assert_eq!(result["arch"], std::env::consts::ARCH);
     assert!(result["cpus"].as_u64().unwrap_or(0) >= 1);
-    // No path, no workspace name, no token. The fields that exist are the ones listed here.
-    let keys: Vec<&str> = result.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys.len(), 5, "{:?}", keys);
+    // No path, no workspace name, no token, and no account name. The fields that exist are the ones listed here, so
+    // a field added later has to be argued for in this line rather than arriving quietly.
+    let mut keys: Vec<&str> = result.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["arch", "cpus", "host", "os"], "{:?}", keys);
+    // The account name is the one thing this can leak by accident, so it is checked by name as well as by count.
+    let account = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
+    if !account.is_empty() {
+        assert!(!body_of(&response).to_string().contains(&account), "the answer carried the account name");
+    }
     std::fs::remove_dir_all(&base).ok();
 }
 
@@ -1214,7 +1093,7 @@ fn reading_is_never_a_question() {
 #[test]
 fn a_question_nobody_answers_becomes_a_refusal_that_says_so() {
     // A desk with nobody behind it is the case of a server started by a script. The write must not happen, and the
-    // sentence must say why, so the journal never shows a silent yes where a person is claimed to be.
+    // sentence must say why, so the record never shows a silent yes where a person is claimed to be.
     let base = temp_root("perm-nobody");
     let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
     let key = AgentKey::from_seed(&[3u8; 32]);

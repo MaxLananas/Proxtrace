@@ -32,7 +32,7 @@ An `@` anywhere else in a name is ordinary, so `notes/@home.txt` still works.
 
 | Attempt | Answer |
 |---|---|
-| write, edit, mkdir, delete, undo inside it | `px1.jail.lent_read_only`, before the policy is consulted |
+| write, edit, mkdir, delete inside it | `px1.jail.lent_read_only`, before the policy is consulted |
 | hand a lent path to a tool | `px1.jail.lent_read_only` — a tool is a program this app did not write |
 | `@paperwork/../../etc/passwd` | `px1.jail.parent_escape` |
 | read it while the `lend` row is off | `px1.policy.denied` (the row is off by default) |
@@ -51,4 +51,4 @@ granting is a thing only a person does, from the app's own folder.
 
 Because the ask was "let it read this", and a lend that grew a write bit would grow it silently: nobody re-reads a list
 they wrote a month ago. If somebody wants an agent to *change* a folder, that is what opening that folder as the
-workspace is for — the whole policy, the journal and the undo come with it.
+workspace is for — the whole policy comes with it, and a record of its own.

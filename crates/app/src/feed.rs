@@ -60,17 +60,6 @@ impl Tail {
         let seconds = at_ms.saturating_sub(self.started_at_ms) / 1000;
         format!("{}:{:02}", seconds / 60, seconds % 60)
     }
-
-    /// How long ago, in words short enough for a column.
-    pub fn age(&self, at_ms: u64, now_ms: u64) -> String {
-        let seconds = now_ms.saturating_sub(at_ms) / 1000;
-        match seconds {
-            0..=9 => format!("{}s", seconds),
-            10..=59 => format!("{}s", seconds),
-            60..=3599 => format!("{}m", seconds / 60),
-            _ => format!("{}h", seconds / 3600),
-        }
-    }
 }
 
 fn parse(line: &[u8]) -> Option<Line> {
@@ -159,8 +148,5 @@ mod tests {
         let tail = Tail::new(dir.join("session.jsonl"), 1_000_000);
         assert_eq!(tail.elapsed(1_000_000), "0:00");
         assert_eq!(tail.elapsed(1_065_000), "1:05");
-        assert_eq!(tail.age(1_000_000, 1_005_000), "5s");
-        assert_eq!(tail.age(1_000_000, 1_120_000), "2m");
-        assert_eq!(tail.age(1_000_000, 7_400_000), "1h");
     }
 }

@@ -105,9 +105,9 @@ pub trait Platform: Send {
         self.read(absolute).map_err(GuardedError::Io)
     }
 
-    /// Whether something is there, and distinctly not "whether it can be read". The write path needs to tell
-    /// "there is nothing here to destroy" from "there is something here I cannot read", because the first is a file
-    /// to remove on undo and the second is a reason not to write at all.
+    /// Whether something is there, and distinctly not "whether it can be read". The write path used to need the
+    /// difference to decide what an undo would restore; it still needs it, because a path that exists and cannot be
+    /// read is a reason not to write at all rather than a file to create.
     fn exists(&self, absolute: &str) -> Result<bool, String> {
         match std::fs::metadata(absolute) {
             Ok(_) => Ok(true),
@@ -160,16 +160,6 @@ pub trait Platform: Send {
             }
         }
     }
-}
-
-/// What an undo actually did, which is what a screen shows and a log line records.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Undone {
-    pub path: String,
-    /// True when the write had created the file, so undoing it took the file away.
-    pub removed: bool,
-    /// True size of what was put back.
-    pub bytes: u64,
 }
 
 /// The real filesystem. Fine on any platform for the checks that are not Windows specific; Windows replaces
@@ -228,10 +218,6 @@ pub enum KernelError {
     BudgetExhausted,
     Platform(String),
     Audit(String),
-    /// The journal could not be written, so the write it would have made reversible is refused.
-    Journal(String),
-    /// Nothing left to take back. Not an error in the machine, a state of the session.
-    NothingToUndo,
     /// A search for nothing. Refused rather than answered with every line in the folder, which is what matching the
     /// empty string would do.
     EmptyNeedle,
@@ -277,8 +263,6 @@ impl KernelError {
             KernelError::BudgetExhausted => crate::wire::codes::BUDGET_EXHAUSTED,
             KernelError::Platform(_) => "px1.kernel.platform",
             KernelError::Audit(_) => "px1.audit.unavailable",
-            KernelError::Journal(_) => "px1.journal.unavailable",
-            KernelError::NothingToUndo => "px1.undo.nothing",
             KernelError::LentReadOnly => "px1.jail.lent_read_only",
             KernelError::EmptyNeedle => "px1.search.empty",
             KernelError::Missing => "px1.fs.not_found",
@@ -294,7 +278,6 @@ pub struct Kernel {
     policy: Policy,
     chain: Chain,
     platform: Box<dyn Platform>,
-    journal: proxtrace_journal::Journal,
     state: State,
     budget: u32,
     ops: u64,
@@ -307,9 +290,8 @@ impl Kernel {
         chain: Chain,
         platform: Box<dyn Platform>,
         budget: u32,
-        journal: proxtrace_journal::Journal,
-    ) -> Self {
-        Kernel { jail, policy, chain, platform, journal, state: State::Unpaired, budget, ops: 0 }
+        ) -> Self {
+        Kernel { jail, policy, chain, platform, state: State::Unpaired, budget, ops: 0 }
     }
 
     pub fn set_state(&mut self, state: State) {
@@ -443,40 +425,6 @@ impl Kernel {
         self.chain
             .begin(at_ms, "write.intent", &format!("{} ({} bytes)", requested, bytes.len()))
             .map_err(KernelError::Audit)?;
-
-        // What this write is about to destroy, written down and flushed before a byte of the new content exists. A
-        // write that cannot be taken back is not made, which is the only version of undo that can be trusted.
-        let previous = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
-            Ok(bytes) => Some(bytes),
-            Err(GuardedError::Outside) => {
-                let _ = self.chain.finish(at_ms, "write.refused", "resolved outside the workspace");
-                return Err(KernelError::OutsideRoot);
-            }
-            Err(_) => {
-                // Not readable. That is either "there is nothing here" or "there is something here I cannot
-                // read", and the difference decides whether this write happens at all.
-                match self.platform.exists(&joined) {
-                    Ok(false) => None,
-                    Ok(true) => {
-                        let reason = "there is a file there that cannot be read";
-                        let _ = self.chain.finish(at_ms, "write.refused", reason);
-                        return Err(KernelError::platform_or_missing(reason.to_string()));
-                    }
-                    Err(reason) => {
-                        let _ = self.chain.finish(at_ms, "write.refused", &reason);
-                        return Err(KernelError::platform_or_missing(reason));
-                    }
-                }
-            }
-        };
-        let entry = match self.journal.capture(at_ms, requested, previous.as_deref()) {
-            Ok(entry) => entry,
-            Err(reason) => {
-                let _ = self.chain.finish(at_ms, "write.refused", &reason);
-                return Err(KernelError::Journal(reason));
-            }
-        };
-        let _ = self.chain.begin(at_ms, "write.journalled", &entry.summary());
 
         match self.platform.write_guarded(&joined, bytes, &|resolved| self.jail.contains_final(resolved)) {
             Ok(()) => {
@@ -652,9 +600,8 @@ impl Kernel {
 
     /// Rename one file inside the workspace.
     ///
-    /// A move is a write to two paths, so it is admitted twice, journalled once, and refused if the destination is
-    /// already there. The journal entry is the move itself rather than a copy of the file: undoing it puts the file
-    /// back under its old name and takes the new name away, which is what a person means by taking a rename back.
+    /// A move is a write to two paths, so it is admitted twice and refused if the destination is already there. There
+    /// is no undo behind it: once this returns, the old name is gone.
     pub fn move_file(&mut self, at_ms: u64, from: &str, to: &str) -> Result<(), KernelError> {
         self.gate()?;
         self.spend()?;
@@ -686,15 +633,6 @@ impl Kernel {
             let _ = self.chain.finish(at_ms, "move.refused", "the destination already exists");
             return Err(KernelError::WouldOverwrite);
         }
-        let entry = match self.journal.capture_move(at_ms, to, from, &bytes) {
-            Ok(entry) => entry,
-            Err(reason) => {
-                let _ = self.chain.finish(at_ms, "move.refused", &reason);
-                return Err(KernelError::Journal(reason));
-            }
-        };
-        let _ = self.chain.begin(at_ms, "move.journalled", &entry.summary());
-
         // Written first, then removed: a crash in between leaves two copies of the file, which a person can see and
         // sort out, rather than none, which they cannot.
         match self.platform.write_guarded(&to_joined, &bytes, &|resolved| self.jail.contains_final(resolved)) {
@@ -810,8 +748,8 @@ impl Kernel {
         Ok(Edit { path: requested.to_string(), places: found, bytes: after.len(), delta: removed })
     }
 
-    /// Delete one file, journalled first. Undo puts the bytes back, which is the only reason this is allowed to exist
-    /// in a program whose whole claim is that nothing it does is final.
+    /// Delete one file. Nothing puts the bytes back any more: they are read first only so the answer can say how many
+    /// of them went. The `delete` row of the policy is the whole of the protection, which is why it starts at `deny`.
     pub fn delete(&mut self, at_ms: u64, requested: &str) -> Result<u64, KernelError> {
         self.gate()?;
         self.spend()?;
@@ -820,8 +758,7 @@ impl Kernel {
             .begin(at_ms, "delete.intent", requested)
             .map_err(KernelError::Audit)?;
 
-        // The bytes are read before the file is removed, and the journal is flushed, so a crash in between leaves a
-        // file that can still be put back rather than one that cannot.
+        // The bytes are read before the file is removed so the answer can say how many were lost. They are not kept.
         let previous = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
             Ok(bytes) => bytes,
             Err(GuardedError::Outside) => {
@@ -834,14 +771,6 @@ impl Kernel {
                 return Err(KernelError::platform_or_missing(reason.to_string()));
             }
         };
-        let entry = match self.journal.capture(at_ms, requested, Some(&previous)) {
-            Ok(entry) => entry,
-            Err(reason) => {
-                let _ = self.chain.finish(at_ms, "delete.refused", &reason);
-                return Err(KernelError::Journal(reason));
-            }
-        };
-        let _ = self.chain.begin(at_ms, "delete.journalled", &entry.summary());
         if let Err(reason) = self.platform.remove(&joined) {
             let _ = self.chain.finish(at_ms, "delete.failed", &reason);
             return Err(KernelError::platform_or_missing(reason));
@@ -892,124 +821,6 @@ impl Kernel {
             return Err(KernelError::LentReadOnly);
         }
         Ok(admitted.joined)
-    }
-
-    /// Take back the most recent write that has not already been taken back.
-    ///
-    /// Undo is a write, so it goes through the same gate, the same policy and the same record. It is not a way
-    /// around anything: an agent whose write permission has since been removed cannot undo with it.
-    pub fn undo_last(&mut self, at_ms: u64) -> Result<Undone, KernelError> {
-        self.gate()?;
-        self.spend()?;
-        let Some(entry) = self.journal.last_live() else {
-            let _ = self.chain.begin(at_ms, "undo.refused", "there is nothing left to take back");
-            return Err(KernelError::NothingToUndo);
-        };
-        self.chain
-            .begin(at_ms, "undo.intent", &format!("{} {}", entry.id, entry.summary()))
-            .map_err(KernelError::Audit)?;
-
-        // The path is admitted again rather than trusted from the record: the folder may have been re-rooted or the
-        // policy tightened since the write, and undo does not get to ignore that.
-        let joined = match self.admit(&entry.path, Cap::Write) {
-            Ok(joined) => joined,
-            Err(error) => {
-                let _ = self.chain.finish(at_ms, "undo.refused", error.code());
-                return Err(error);
-            }
-        };
-
-        let plan = match self.journal.restore_plan(&entry.id) {
-            Ok(plan) => plan,
-            Err(reason) => {
-                let _ = self.chain.finish(at_ms, "undo.failed", &reason);
-                return Err(KernelError::Journal(reason));
-            }
-        };
-
-        let outcome: Result<Undone, KernelError> = match plan {
-            proxtrace_journal::Restore::Remove => match self.platform.remove(&joined) {
-                Ok(()) => Ok(Undone { path: entry.path.clone(), removed: true, bytes: 0 }),
-                Err(reason) => Err(KernelError::platform_or_missing(reason)),
-            },
-            proxtrace_journal::Restore::Move { from, size, hash } => {
-                // The file is read from where the move left it, checked against what was recorded, and then put back
-                // under its old name. Reading first means a file that has changed since cannot be moved back as if it
-                // had not.
-                let bytes = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
-                    Ok(bytes) => bytes,
-                    Err(GuardedError::Outside) => {
-                        let _ = self.chain.finish(at_ms, "undo.refused", "resolved outside the workspace");
-                        return Err(KernelError::OutsideRoot);
-                    }
-                    Err(_) => {
-                        let reason = "the file that was moved is not there any more, so it cannot be put back";
-                        let _ = self.chain.finish(at_ms, "undo.refused", reason);
-                        return Err(KernelError::platform_or_missing(reason.to_string()));
-                    }
-                };
-                let digest = proxtrace_journal::hash_of(&bytes);
-                if bytes.len() as u64 != size || digest != hash {
-                    let reason = "the file has changed since it was moved, so it was not put back";
-                    let _ = self.chain.finish(at_ms, "undo.refused", reason);
-                    return Err(KernelError::Journal(reason.to_string()));
-                }
-                let back = match self.admit(&from, Cap::Write) {
-                    Ok(joined) => joined,
-                    Err(error) => {
-                        let _ = self.chain.finish(at_ms, "undo.refused", error.code());
-                        return Err(error);
-                    }
-                };
-                match self.platform.write_guarded(&back, &bytes, &|resolved| self.jail.contains_final(resolved)) {
-                    Ok(()) => {}
-                    Err(GuardedError::Outside) => return Err(KernelError::OutsideRoot),
-                    Err(GuardedError::Io(reason)) => return Err(KernelError::platform_or_missing(reason)),
-                    Err(GuardedError::Missing) => return Err(KernelError::Missing),
-                    Err(GuardedError::Os(code)) => {
-                        return Err(KernelError::platform_or_missing(format!("system error {}", code)))
-                    }
-                }
-                match self.platform.remove(&joined) {
-                    Ok(()) => Ok(Undone { path: from.clone(), removed: false, bytes: size }),
-                    Err(reason) => Err(KernelError::platform_or_missing(reason)),
-                }
-            }
-            proxtrace_journal::Restore::Write(bytes) => {
-                let len = bytes.len() as u64;
-                match self.platform.write_guarded(&joined, &bytes, &|resolved| self.jail.contains_final(resolved)) {
-                    Ok(()) => Ok(Undone { path: entry.path.clone(), removed: false, bytes: len }),
-                    Err(GuardedError::Outside) => Err(KernelError::OutsideRoot),
-                    Err(GuardedError::Io(reason)) => Err(KernelError::platform_or_missing(reason)),
-                    Err(GuardedError::Missing) => Err(KernelError::Missing),
-                    Err(GuardedError::Os(code)) => Err(KernelError::platform_or_missing(format!("system error {}", code))),
-                }
-            }
-        };
-
-        match outcome {
-            Ok(undone) => {
-                // Marked only after the file is back, so a crash in between leaves an entry that can be tried again.
-                if let Err(reason) = self.journal.mark_undone(&entry.id) {
-                    let _ = self.chain.finish(at_ms, "undo.failed", &reason);
-                    return Err(KernelError::Journal(reason));
-                }
-                let _ = self.chain.finish(
-                    at_ms,
-                    "undo.done",
-                    &format!("{} {} ({})", entry.id, undone.path, if undone.removed { "removed" } else { "restored" }),
-                );
-                Ok(undone)
-            }
-            Err(error) => {
-                let _ = self.chain.finish(at_ms, "undo.failed", error.code());
-                Err(error)
-            }
-        }
-    }
-
-    pub fn journal(&self) -> &proxtrace_journal::Journal {
-        &self.journal
     }
 
     fn spend(&mut self) -> Result<(), KernelError> {

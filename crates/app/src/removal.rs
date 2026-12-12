@@ -7,7 +7,7 @@
 //! writes itself into the system the first time it starts is the thing this project says it is not, and an entry
 //! nobody asked for is not a feature.
 //!
-//! `uninstall` deletes the app's own folder — settings, the record, the journal, the helper, the approval list — and
+//! `uninstall` deletes the app's own folder — settings, the record, the helper, the approval list — and
 //! then removes this program. The folders that were opened to agents are not touched, because they were never this
 //! program's to delete: they are the user's folders, and the app only ever held a path to them.
 //!
@@ -162,7 +162,6 @@ pub fn will_delete(app_dir: &Path, exe: &Path) -> Vec<(String, u64)> {
     }
     for (folder, label) in [
         ("audit", "the record of what happened"),
-        ("journal", "the copies of files a write replaced"),
         ("helper", "the tunnel helper this app installed"),
         ("pins", "the pins it was told about"),
         ("workspaces", "the policy for each folder it opened"),
@@ -266,7 +265,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("proxtrace-removal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("audit")).unwrap();
-        std::fs::create_dir_all(dir.join("journal")).unwrap();
         std::fs::create_dir_all(dir.join("workspaces")).unwrap();
         std::fs::write(dir.join("settings.json"), b"{}").unwrap();
         std::fs::write(dir.join("audit/session.jsonl"), b"one\ntwo\n").unwrap();
@@ -277,7 +275,6 @@ mod tests {
         let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.contains(&"settings.json"), "{:?}", names);
         assert!(names.iter().any(|n| n.starts_with("audit")), "{:?}", names);
-        assert!(names.iter().any(|n| n.starts_with("journal")), "{:?}", names);
         assert!(names.iter().any(|n| n.starts_with("workspaces")), "{:?}", names);
         // The size is measured rather than guessed, so the number in the question is true.
         let audit = listed.iter().find(|(name, _)| name.starts_with("audit")).map(|(_, size)| *size).unwrap();

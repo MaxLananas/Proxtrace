@@ -165,7 +165,7 @@ impl proxtrace_core::kernel::Platform for ThisMachine {
     }
     /// The folder line always produces Windows separators, so every call that touches the filesystem has to
     /// translate them. Forgetting one is invisible until it matters: a missing file looks absent, and a file that
-    /// exists looks absent too, which is how a journal entry ends up saying "there was nothing here" about a file
+    /// exists looks absent too, which is how a record ends up saying "there was nothing here" about a file
     /// that was there.
     fn metadata(&self, absolute: &str) -> Result<proxtrace_core::kernel::Info, String> {
         let meta = std::fs::metadata(absolute.replace('\\', "/")).map_err(|e| e.kind().to_string())?;

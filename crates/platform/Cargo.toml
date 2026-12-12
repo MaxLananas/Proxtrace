@@ -33,4 +33,3 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
-proxtrace-journal = { path = "../journal" }

@@ -649,8 +649,14 @@ impl Server {
                 if parsed.method != "GET" {
                     return method_only();
                 }
-                // No secrets and nothing that identifies the person beyond the machine's own name, which a session
-                // that is already paired already knows it is talking to.
+                // No secrets and nothing about the person: the operating system, the architecture, how many cores,
+                // and the machine's own name, which is in the tunnel address an admitted agent has already read.
+                //
+                // The account name used to be here. It was the one field that named a human rather than a computer,
+                // the catalogue called this tool "nothing about you" while sending it, and `env.get USERNAME` was
+                // refused under the `env` capability — a refusal that the same session could walk around by asking
+                // this endpoint instead. Removed rather than declared: a field an answer does not need is not a
+                // field an answer should offer.
                 json_response(
                     200,
                     "OK",
@@ -661,7 +667,6 @@ impl Server {
                             "os": std::env::consts::OS,
                             "arch": std::env::consts::ARCH,
                             "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-                            "user": std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default(),
                             "host": std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default(),
                         }),
                     ),
@@ -672,19 +677,6 @@ impl Server {
                     return method_only();
                 }
                 json_response(200, "OK", ok(id, now_ms, json!({ "tools": self.tool_list() })))
-            }
-            "/px1/undo" => {
-                if !post {
-                    return method_only();
-                }
-                match self.kernel().undo_last(now_ms) {
-                    Ok(undone) => json_response(
-                        200,
-                        "OK",
-                        ok(id, now_ms, json!({ "path": undone.path, "removed": undone.removed, "bytes": undone.bytes })),
-                    ),
-                    Err(error) => kernel_refusal(error, id, now_ms),
-                }
             }
             "/px1/tools/call" => {
                 if !post {
@@ -849,10 +841,6 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         KernelError::Denied(_) | KernelError::NeedsApproval(_) => 403,
         KernelError::BudgetExhausted => 429,
         KernelError::Audit(_) => 503,
-        // A journal that cannot be written means the app cannot promise the write can be taken back, so the write
-        // does not happen and the agent is told the app is not ready rather than that the call was wrong.
-        KernelError::Journal(_) => 503,
-        KernelError::NothingToUndo => 409,
         // The request was well formed and describes something that is not there, or is there four times. That is a
         // conflict the agent can fix by itself, which is why it is not a 500.
         KernelError::Ambiguous(_) | KernelError::WouldOverwrite => 409,
@@ -873,7 +861,7 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         _ => "Internal Server Error",
     };
     let detail = match &error {
-        KernelError::Platform(text) | KernelError::Audit(text) | KernelError::Journal(text) => Some(text.clone()),
+        KernelError::Platform(text) | KernelError::Audit(text) => Some(text.clone()),
         KernelError::Denied(cap) | KernelError::NeedsApproval(cap) => Some(cap.to_string()),
         KernelError::Ambiguous(text) => Some(text.clone()),
         _ => None,
@@ -964,7 +952,6 @@ fn tool_for(path: &str) -> Option<&'static str> {
         "/px1/fs/mkdir" => "fs.mkdir",
         "/px1/fs/move" => "fs.move",
         "/px1/fs/delete" => "fs.delete",
-        "/px1/undo" => "undo",
         "/px1/tools/call" => "tools.call",
         _ => return None,
     })
@@ -999,7 +986,6 @@ fn verb(tool: &str) -> &'static str {
         "fs.mkdir" => "make a folder at",
         "fs.move" => "move",
         "fs.delete" => "delete",
-        "undo" => "take back its last write",
         _ => "use",
     }
 }

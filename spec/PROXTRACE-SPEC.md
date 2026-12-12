@@ -779,16 +779,15 @@ up with an agent calling endpoints that answer 404.
 | `POST /px1/fs/list` | read | names in a folder inside the workspace |
 | `POST /px1/fs/read` | read | bytes as text, or base64 when the file is not text |
 | `POST /px1/fs/search` | read | find a needle in the folder or one part of it: file, line number and text, with the limits in the answer |
-| `POST /px1/fs/move` | write | rename one file, refusing an existing destination; one undo puts it back |
+| `POST /px1/fs/move` | write | rename one file, refusing an existing destination |
 | `GET /px1/env` | env | the names `env.get` will answer for |
 | `POST /px1/env/get` | env | one of those names, and never a name that says it is a secret |
 | `POST /px1/fs/stat` | read | size and kind, without pulling the file through the session |
-| `POST /px1/fs/write` | write | replace a file whole, journalled first |
+| `POST /px1/fs/write` | write | replace a file whole, in one step |
 | `POST /px1/fs/edit` | write | replace one piece of text, refusing unless it appears exactly as often as asked |
 | `POST /px1/fs/mkdir` | write | make a folder, and any folders above it |
-| `POST /px1/fs/delete` | delete | delete one file, journalled first so undo puts the bytes back |
-| `POST /px1/undo` | write | take back the most recent write or delete |
-| `GET /px1/sys/info` | — | OS, architecture, core count. No user, no hostname, no paths |
+| `POST /px1/fs/delete` | delete | delete one file. There is no undo behind it |
+| `GET /px1/sys/info` | — | OS, architecture, core count, and the machine's own name. No account name, no paths |
 | `GET /px1/self` | — | session id, state, budget left, every capability's decision, the built-in catalogue, the custom tools |
 | `GET /px1/tools` | — | the custom tools that are running |
 | `POST /px1/tools/call` | per tool | run one command of one approved tool |
@@ -821,7 +820,7 @@ a permission slip the prisoner can sign. The resolution:
   Policy tab shows it.
 - **A lent folder has a name**, because a path is a terrible thing to type: `@paperwork/march.pdf`, `@invoices` for the
   folder itself. A leading `@` names a lent folder and nothing else; an `@` anywhere else is an ordinary character.
-- **It is read only.** `fs.write`, `fs.edit`, `fs.mkdir`, `fs.delete` and `undo` into a lent path are refused with
+- **It is read only.** `fs.write`, `fs.edit`, `fs.mkdir` and `fs.delete` into a lent path are refused with
   `px1.jail.lent_read_only`, whatever the policy says. A tool's path arguments are refused the same way, because a tool
   is a program this app did not write.
 - **Using one is its own capability.** `lend` is a policy row and is off by default, so lending a folder and letting an
@@ -861,19 +860,14 @@ quiet (a service, a headless session) nothing is played, because an unknown has 
 window also writes down what happened, so a person who could not hear it can still see it. There is no toast, no tray
 icon and no notification centre: each of those is a thing to configure and then be annoyed by.
 
-### 8.2e A rename, and one undo that means it (added in 1.5.0)
+### 8.2e A rename, and no undo behind it (added in 1.5.0, cut down in 1.8.4)
 
 `fs.move` takes `from` and `to`, admits both as writes, and refuses when the destination exists (`px1.fs.exists`).
 Moving onto a file is not a rename, and choosing which of the two to keep is not this program's decision.
 
-The journal grew a third kind of entry for it: `moved`, recording the old name, the size and the hash, and **no copy of
-the bytes** — the file is one name away, and copying it would double the space a rename costs. Undo reads the file where
-the move left it, checks it against that hash, writes it back under the old name and removes the new one. If the file has
-changed since, the undo is refused rather than putting different bytes back under an old name, because that is a lie
-about what happened, and a person who is pressing undo is a person who wants the truth.
-
-It is one entry rather than two captures for the same reason: two entries would mean pressing undo twice and being left
-with the file in neither place.
+Until 1.8.4 the journal held a `moved` entry for it — the old name, the size and a hash — and one undo put the file back
+under its old name. That whole surface is gone; see 8.2g for why, and for what replaced it (nothing: a rename is a
+rename, and the record is what says it happened).
 
 ### 8.2f The machine's settings, from a fixed list (added in 1.5.0)
 
@@ -943,7 +937,7 @@ unbuilt; this is one switch, and it is named as one switch.
 ### 8.2k A question must not stop the program (added in 1.8.1)
 
 Found the same day, from the other side of the tunnel. A write was held waiting for a person, and the person found
-that **the window had frozen**: the frame read the journal through the server's lock, the held request was holding
+that **the window had frozen**: the frame read the record through the server's lock, the held request was holding
 that lock, and so the drawing stopped — and with it the key that would have answered the question. The app was locked
 out for the full two minutes with its own question on screen.
 
@@ -962,6 +956,61 @@ work. One connection is one thread, so a question costs a thread and a connectio
 
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
+
+### 8.2n One folder cannot reach into another (added in 1.8.4)
+
+The owner opened a second folder while the first was still running and saw the first one bleed into it: the agent's
+name in the header, and a feed that was not this folder's. Reading the code found three things kept per *machine* that
+should have been per *folder*, and the policy, which was already right:
+
+| what | was | is |
+| --- | --- | --- |
+| remembered agent | `paired.json` | `workspaces/<hash16>/paired.json` |
+| session record | `audit/session.jsonl` | `audit/<hash16>/session.jsonl` |
+| journal | `journal/` | gone |
+
+The pairing one was the serious one. The second folder started **already paired with the agent the first folder
+admitted**, which defeats the admission default 1.8.2 was about: an agent that got in once stayed in for every folder
+opened afterwards, because the file that says "this agent may come back" did not say which folder it meant. The hash is
+the same hash the policy is already named by, so the two now live side by side and neither can be read as the other.
+
+The record one was quieter and just as wrong: two folders appended to one hash chain, so the file interleaved two
+chains and a verification of it would report a break — a record that fails to check is worse than no record, because it
+teaches the person that the check is noise. `proxtrace forget` now takes `--workspace DIR`; without one it drops every
+folder's remembered agent, which is what the old flag-less command meant.
+
+The journal is 8.2o. The test that holds this together is `one_folders_admission_is_not_anothers` in
+`crates/app/tests/app.rs`, and it runs the real program twice against two real folders rather than calling into the
+crates.
+
+### 8.2o The journal is gone, and what replaced it (added in 1.8.4)
+
+Since 1.4.0 the app kept a journal: a copy of the bytes of every file a write replaced and every file a delete removed,
+so that `POST /px1/undo`, the `u` key, the Journal tab and `proxtrace undo` could put the last one back. It is removed
+in 1.8.4 — the crate, the endpoint, the key, the tab, the command and the promise — for three reasons, in the order
+they were found:
+
+1. **It crossed the folder line.** One journal for the machine, and entries held *the path as it was asked for*, which
+   is relative to the folder of the session that asked. An undo in folder B therefore re-admitted folder A's relative
+   path through B's jail, and B's jail allowed it: the undo landed on whatever B had at that name. It also always took
+   the newest entry, so while A was busy B could not undo its own writes at all.
+2. **It was a second copy of the person's data, kept for no one.** The copies outlived the session that made them, in
+   a folder the person had to remember to look at and to delete. Every release note that said "your folder is the
+   only thing this program touches" had a caveat nobody read.
+3. **Nothing depended on it that a permission cannot do better.** `delete` is its own capability and has been `deny`
+   by default since 1.5.0, so the protection was never the undo — the undo was a way to make an allowed delete
+   reversible after the fact. Taking a permission back is the same decision, made earlier.
+
+What is left is the promise the product was actually built on: **the record is written before the act, and the record
+is the whole of it.** `fs.delete` reads the bytes first only so the answer can say how many were lost. The wire no
+longer answers `POST /px1/undo` at all — a 404, like any route that does not exist — and `px1.journal.unavailable`,
+`px1.undo.nothing`, `KernelError::Journal` and `KernelError::NothingToUndo` are gone with their codes. The catalogue is
+twelve tools; the screen has four tabs.
+
+This was decided as a removal rather than as an option. The alternatives were to keep the journal off by default, or to
+keep it in memory for the length of a session; both were rejected because a feature that exists and is off is a feature
+that is still audited, still documented, still one setting away from a bug, and the bug in question is the one where a
+folder reaches into another one.
 
 ### 8.2m Nothing is there is an answer (added in 1.8.3)
 
@@ -1056,7 +1105,7 @@ The policy answered *what may be done to this folder*. It did not answer the que
 
 | mode | what happens | who is bothered |
 | --- | --- | --- |
-| `auto` | it runs, and the journal shows what it did | nobody, until afterwards |
+| `auto` | it runs, and the record shows what it did | nobody, until afterwards |
 | `ask` | the request is held; a person answers | the person, in the window or at the prompt |
 | `deny` | it does not run and never reaches the folder | nobody |
 
@@ -1072,13 +1121,13 @@ exchange. The note travels as the `detail` of `px1.policy.denied`, with the tool
 ```
 
 **The defaults.** A tool that only reads runs (`fs.read`, `fs.list`, `fs.stat`, `fs.search`); a tool that changes
-anything waits (`fs.write`, `fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `undo`, `tools.call`); anything not on that
+anything waits (`fs.write`, `fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `tools.call`); anything not on that
 list waits too, because a tool that appears at runtime came from a program somebody approved for one purpose. Asking
 about every read would train a person to press yes without looking, which is worse than not asking.
 
 **Nothing unanswered becomes a yes.** An ask is held for 120 seconds and then refused, in words that say so. A server
 started with no window refuses every ask with the reason rather than quietly allowing it: a person who runs this from a
-script must not find writes in the journal that look as though a person agreed.
+script must not find writes in the record that look as though a person agreed.
 
 **Where it is decided.** In the server, before the folder is touched and after the signature is checked, so a refusal
 by a person cannot be distinguished from a refusal by the policy by anything except the sentence. The request is held
@@ -1609,7 +1658,7 @@ name, file name, file contents, key, pairing code, session id, command line. Fou
 by putting a realistic record with a path and a secret in it and checking that neither reaches the file. The
 report is shown to the person and sent by the person; the app has no channel of its own and does not want one.
 
-**`proxtrace uninstall`** lists what it is about to delete — settings, the record, the journal, the helper, the
+**`proxtrace uninstall`** lists what it is about to delete — settings, the record, the helper, the
 pins, the approvals, the per-folder policies, and the program — asks once, and deletes all of it. **The folders
 that were opened to agents are not touched**, because they were never the app's: it held a path to them and
 nothing more. Deleting the folder that holds a policy file is not deleting the folder the policy was for, and a

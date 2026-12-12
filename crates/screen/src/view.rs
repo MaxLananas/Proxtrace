@@ -8,21 +8,19 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Session,
-    Journal,
     Policy,
     Tools,
     Settings,
 }
 
 impl Tab {
-    pub fn all() -> [Tab; 5] {
-        [Tab::Session, Tab::Journal, Tab::Policy, Tab::Tools, Tab::Settings]
+    pub fn all() -> [Tab; 4] {
+        [Tab::Session, Tab::Policy, Tab::Tools, Tab::Settings]
     }
 
     pub fn title(&self) -> &'static str {
         match self {
             Tab::Session => "Session",
-            Tab::Journal => "Journal",
             Tab::Policy => "Policy",
             Tab::Tools => "Tools",
             Tab::Settings => "Settings",
@@ -31,8 +29,7 @@ impl Tab {
 
     pub fn next(&self) -> Tab {
         match self {
-            Tab::Session => Tab::Journal,
-            Tab::Journal => Tab::Policy,
+            Tab::Session => Tab::Policy,
             Tab::Policy => Tab::Tools,
             Tab::Tools => Tab::Settings,
             Tab::Settings => Tab::Session,
@@ -42,8 +39,7 @@ impl Tab {
     pub fn previous(&self) -> Tab {
         match self {
             Tab::Session => Tab::Settings,
-            Tab::Journal => Tab::Session,
-            Tab::Policy => Tab::Journal,
+            Tab::Policy => Tab::Session,
             Tab::Tools => Tab::Policy,
             Tab::Settings => Tab::Tools,
         }
@@ -52,10 +48,9 @@ impl Tab {
     pub fn index(&self) -> usize {
         match self {
             Tab::Session => 0,
-            Tab::Journal => 1,
-            Tab::Policy => 2,
-            Tab::Tools => 3,
-            Tab::Settings => 4,
+            Tab::Policy => 1,
+            Tab::Tools => 2,
+            Tab::Settings => 3,
         }
     }
 }
@@ -65,31 +60,6 @@ pub struct FeedLine {
     pub at: String,
     pub kind: String,
     pub detail: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowState {
-    /// The write is still there and can be taken back.
-    Live,
-    /// It was taken back.
-    Undone,
-}
-
-impl RowState {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            RowState::Live => "can undo",
-            RowState::Undone => "undone",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JournalRow {
-    pub path: String,
-    pub state: RowState,
-    pub size: String,
-    pub age: String,
 }
 
 /// One path in the policy, as the Policy tab draws it: the path, and what may be done inside it.
@@ -252,8 +222,6 @@ pub struct View {
     pub ops: String,
     pub budget: String,
     pub feed: Vec<FeedLine>,
-    pub journal: Vec<JournalRow>,
-    pub journal_room: String,
     pub policy: Vec<PolicyRow>,
     /// Paths inside the folder with their own read and write. Drawn under the capability rows, and editable there.
     pub grants: Vec<GrantRow>,
@@ -297,8 +265,6 @@ impl Default for View {
             ops: "0".to_string(),
             budget: String::new(),
             feed: Vec::new(),
-            journal: Vec::new(),
-            journal_room: String::new(),
             policy: Vec::new(),
             grants: Vec::new(),
             ignores: Vec::new(),
@@ -324,7 +290,6 @@ impl View {
     pub fn row_count(&self) -> usize {
         match self.tab {
             Tab::Session => self.feed.len(),
-            Tab::Journal => self.journal.len(),
             // The cursor walks the capability rows, then the path grants, then the patterns kept out, because all
             // three are edited from the same list with the same keys.
             Tab::Policy => self.policy.len() + self.grants.len() + self.ignores.len() + self.modes.len(),
@@ -335,8 +300,8 @@ impl View {
 
     /// The vertical sections of the tab being drawn, in the order the rail draws them.
     ///
-    /// Empty for the tabs that are one list and should be: a session is a session and a journal is a journal, and
-    /// chopping either up would hide the thing a person opened the tab to read. The two tabs that are chopped up are the
+    /// Empty for the tabs that are one list and should be: a session is a session, and chopping it up would hide the
+    /// thing a person opened the tab to read. The two tabs that are chopped up are the
     /// two that are collections of unrelated switches — policy is capabilities, then paths, then patterns, then tools,
     /// and settings is the window, then admission, then the machine, then trust — and in both the flat list grew until
     /// nobody could find the row they wanted.
@@ -373,7 +338,7 @@ impl View {
                 }
                 out
             }
-            Tab::Session | Tab::Journal | Tab::Tools => Vec::new(),
+            Tab::Session | Tab::Tools => Vec::new(),
         }
     }
 

@@ -6,9 +6,10 @@ Proxtrace is a Windows-only Rust program that publishes one folder from your mac
 Tunnel, so an agent (Arena, Claude Code, Codex, anything that speaks HTTP) can read, write and search inside it,
 and nothing else.
 
-You stay the gatekeeper. One session, one agent, one tunnel. An agent is admitted only after you read a pairing
-code to it, every request after that is signed and replay-protected, every write is journalled before it happens
-and can be taken back, and nothing is left running when you close the window.
+You stay the gatekeeper. One session, one agent, one tunnel, and the admission is per folder. An agent is admitted
+only after you read a pairing code to it, every request after that is signed and replay-protected, every act is
+recorded before it happens and the record is written outside the folder, and nothing is left running when you close
+the window.
 
 **Opening the program is the way in.** Double-click it and you get a window of folders: the ones this machine has
 opened before with the last one already selected, and a line at the top for making a new one. Enter opens the folder
@@ -54,8 +55,7 @@ $ proxtrace serve --workspace C:\Users\you\src
 workspace: C:\Users\you\src
 session: ses_AD5E0SYSA8QNWHKNXTDNKMNJJK
 listening: http://127.0.0.1:36965
-audit: C:\Users\you\AppData\Roaming\proxtrace\audit
-journal: C:\Users\you\AppData\Roaming\proxtrace\journal
+audit: C:\Users\you\AppData\Roaming\proxtrace\audit\7f3c19a04b2e15d8
 tools: find (Search a folder for text without changing anything)
 pairing: waiting for an agent to ask
 helper: C:\Users\you\AppData\Roaming\proxtrace\helper\cloudflared.exe
@@ -76,7 +76,8 @@ entire product, and it is not a small thing. The design compensates with:
 - No secret ever appears in a URL. Every authenticated request is **Ed25519-signed** and replay-protected.
 - The tunnel URL is treated as **public knowledge**, never as authorization.
 - Trust is **ephemeral**: one agent, one session, and `proxtrace forget` drops it.
-- Every write is **recorded before it happens**, and can be taken back afterwards.
+- Every act is **recorded before it happens**, in a hash chain kept outside the folder. Nothing is taken back
+  afterwards: the record says what happened, including what it destroyed.
 - Everything the app keeps lives outside the folder it lends, so an agent cannot read its own record.
 - No stealth mode, no headless-by-default, no silent persistence. If it is running, it is visible.
 
@@ -100,14 +101,15 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.8.3. All six phases are built, 504 tests pass with no warnings and one more is opt-in, and the app runs.
+1.8.4. All six phases are built, 487 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
-write and delete inside the folder. Every write is journalled before it happens, and the last one is one key
-away from being undone, by you on the screen or by the agent over the wire. The audit chain is written before
-each act, flushed, and still verifies when the privacy setting has taken the secrets out of it. The policy is a
-file per folder, editable from the screen or from `proxtrace policy`, exportable and importable whole. A tool is
+write and delete inside the folder. The audit chain is written before each act, flushed, and still verifies when the
+privacy setting has taken the secrets out of it — and it is one chain per folder, so two folders never interleave.
+Remembered agents are per folder too: being admitted to the folder you opened yesterday says nothing about the one you
+open today. The policy is a file per folder, editable from the screen or from `proxtrace policy`, exportable and
+importable whole. A tool is
 a separate program under a deadline, a job object and an approval list: nothing starts until you approve that
 exact file by its hash. Installs and updates are on their own chain.
 
@@ -176,9 +178,9 @@ writable while the rest of the folder is not. Deleting follows writing. On the P
 paths and the kept-out patterns are one list under one cursor: `R`/`W` flip a path, `G` adds one, `I` keeps a pattern
 out, `X` removes the row under the cursor.
 
-**Thirteen tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
-`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,
-and journalled when it destroys something. `fs.edit` is the surgical one: it refuses unless the text it is told to
+**Twelve tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
+`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `sys.info` and `self`, each admitted through the same policy and
+audited before it acts. `fs.edit` is the surgical one: it refuses unless the text it is told to
 replace appears exactly as often as it was told, because an agent that meant one place and hit four is the failure
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
 to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
@@ -213,10 +215,16 @@ fingerprint of the key that signed the last accepted update is pinned on this ma
 key is refused before the version is even compared, with both fingerprints named and one command to accept the change
 on purpose: `proxtrace key trust 9C11 0022 --yes`. `proxtrace key` prints all of it.
 
-**A rename, taken back with one key.** `fs.move` renames a file inside the folder and refuses to rename onto one that is
-already there, because merging two files is not a rename. The journal records the move itself rather than a copy of the
-file, so **one** undo puts it back under its old name — and refuses if the file has been edited since, rather than
-putting changed bytes back as if nothing had happened.
+**A rename that will not quietly lose a file.** `fs.move` renames a file inside the folder and refuses to rename onto
+one that is already there, because merging two files is not a rename. Delete is the same shape: it refuses anything that
+is not exactly one file, and it is its own capability, off by default, because it is the one act nothing takes back.
+
+**Nothing it destroys is taken back.** Until 1.8.4 a journal kept a copy of every file a write replaced and every file
+a delete removed, and `POST /px1/undo`, the `u` key and the Journal tab reached into it. It was removed rather than
+switched off: the journal was one file for the whole machine, so a folder's agent could undo a write made in another
+folder, and the copy of a file kept for a restore outlived the session that made it — a second copy of your data, in a
+place you had to remember to look. `delete` is `deny` by default now, and the record is the promise instead of the
+undo: what happened, when, and to which path.
 
 **The machine's own settings, from a short list.** `env.get` answers for twelve names — `PATH`, `TEMP`, `SYSTEMROOT` and
 friends — and nothing else. A name that says it is a secret (`TOKEN`, `PASSWORD`, `AUTH`, `KEY`) is refused before the
@@ -285,7 +293,7 @@ did not change in transit and it is not a signature, because there is no release
 > going to be any.
 >
 > **Uninstalling takes its own things and nothing else.** `proxtrace uninstall` lists what it will delete, asks once,
-> then deletes its settings, its record, its journal, its helper, its pins, its approvals, its per-folder policies and
+> then deletes its settings, its record, its helper, its pins, its approvals, its per-folder policies and
 > the program. The folders you opened to agents are not in that list: this program held a path to them and never owned
 > them. `proxtrace register` puts Proxtrace in Settings → Apps with an uninstall button, and does it only when asked.
 

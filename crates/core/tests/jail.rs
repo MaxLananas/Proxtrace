@@ -90,8 +90,7 @@ fn a_link_that_points_outside_is_caught_by_the_second_check() {
 
     let canonical_root = std::fs::canonicalize(&root).unwrap().to_string_lossy().to_string();
     let chain = Chain::new(Box::new(VecSink::default()));
-    let mut kernel = Kernel::new(Jail::new(canonical_root, false), Policy::first_session(), chain, Box::new(LocalFs), 100,
-        proxtrace_journal::Journal::memory());
+    let mut kernel = Kernel::new(Jail::new(canonical_root, false), Policy::first_session(), chain, Box::new(LocalFs), 100);
     kernel.set_state(State::Admitted);
 
     // Reading an ordinary file works.

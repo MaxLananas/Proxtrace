@@ -37,19 +37,51 @@ pub fn audit_dir(dir: &Path) -> PathBuf {
     dir.join("audit")
 }
 
-/// Where the previous contents of everything written are kept. Outside the workspace, so the agent cannot reach it.
-pub fn journal_dir(dir: &Path) -> PathBuf {
-    dir.join("journal")
+/// The folder that holds everything this machine remembers about one workspace.
+///
+/// The name is a hash of the folder's own path, exactly as the policy is named, so two folders never share a record
+/// and a record never has to name the folder it belongs to. Before this existed, the pairing and the session audit
+/// were one file each for the whole machine, which meant a second folder inherited the first folder's admitted
+/// agent — the one promise this program makes about who gets in, broken by a shared file name.
+pub fn workspace_dir(app_dir: &Path, workspace: &str) -> PathBuf {
+    app_dir.join("workspaces").join(workspace_key(workspace))
+}
+
+/// The first sixteen characters of the hash, because a folder name that long is already unique and stays readable.
+pub fn workspace_key(workspace: &str) -> String {
+    let name = proxtrace_tunnel::verify::hash(workspace.as_bytes());
+    name[..16].to_string()
+}
+
+/// Where one workspace's session record is kept: its own folder under `audit`, so two folders never interleave two
+/// chains into one file that then fails to verify.
+pub fn session_dir(app_dir: &Path, workspace: &str) -> PathBuf {
+    audit_dir(app_dir).join(workspace_key(workspace))
+}
+
+/// Every session record this machine holds, one per workspace, for the report and for `forget`.
+pub fn session_dirs(app_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(audit_dir(app_dir)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// The one record that survives a restart. It holds a name and a public key, never a secret, so it is safe to read
-/// and boring to steal.
-pub fn paired_path(dir: &Path) -> PathBuf {
-    dir.join("paired.json")
+/// and boring to steal. It is kept per workspace, because being admitted to one folder says nothing about another.
+pub fn paired_path(app_dir: &Path, workspace: &str) -> PathBuf {
+    workspace_dir(app_dir, workspace).join("paired.json")
 }
 
-pub fn load_paired(dir: &Path) -> Option<(String, [u8; 32])> {
-    let text = std::fs::read_to_string(paired_path(dir)).ok()?;
+pub fn load_paired(app_dir: &Path, workspace: &str) -> Option<(String, [u8; 32])> {
+    let text = std::fs::read_to_string(paired_path(app_dir, workspace)).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let name = value.get("name")?.as_str()?.to_string();
     let bytes = proxtrace_core::auth::b64_decode(value.get("public")?.as_str()?)?;
@@ -61,18 +93,38 @@ pub fn load_paired(dir: &Path) -> Option<(String, [u8; 32])> {
     Some((name, public))
 }
 
-pub fn save_paired(dir: &Path, name: &str, public: &[u8; 32]) -> Result<(), String> {
+pub fn save_paired(app_dir: &Path, workspace: &str, name: &str, public: &[u8; 32]) -> Result<(), String> {
+    let path = paired_path(app_dir, workspace);
+    if let Some(parent) = path.parent() {
+        ensure(parent)?;
+    }
     let value = serde_json::json!({ "name": name, "public": proxtrace_core::auth::b64_encode(public) });
-    std::fs::write(paired_path(dir), value.to_string())
-        .map_err(|e| format!("could not remember the pairing: {}", e))
+    std::fs::write(&path, value.to_string()).map_err(|e| format!("could not remember the pairing: {}", e))
 }
 
-pub fn forget_paired(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_file(paired_path(dir)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("could not forget the pairing: {}", e)),
+/// Forget one workspace's admitted agent, or every workspace's when no folder is named.
+pub fn forget_paired(app_dir: &Path, workspace: Option<&str>) -> Result<usize, String> {
+    let paths: Vec<PathBuf> = match workspace {
+        Some(workspace) => vec![paired_path(app_dir, workspace)],
+        None => {
+            let mut found = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(app_dir.join("workspaces")) {
+                for entry in entries.flatten() {
+                    found.push(entry.path().join("paired.json"));
+                }
+            }
+            found
+        }
+    };
+    let mut forgotten = 0;
+    for path in paths {
+        match std::fs::remove_file(&path) {
+            Ok(()) => forgotten += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("could not forget the pairing: {}", e)),
+        }
     }
+    Ok(forgotten)
 }
 
 /// A path as a person reads it.

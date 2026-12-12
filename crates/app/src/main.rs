@@ -12,7 +12,7 @@
 //!    cannot read it and a human has to hand it over.
 //! 3. The human reads the code out, the agent sends it back, and only then is anything admitted.
 //! 4. From that point the agent's signed calls reach the kernel, which is where the folder line, the policy, the
-//!    audit log and the journal live.
+//!    audit log lives.
 //!
 //! Everything the app keeps lives in one folder outside any workspace, so an agent can never read the record of what
 //! it did, and a workspace can be deleted without losing what makes the app work.
@@ -119,7 +119,7 @@ proxtrace register
     when you ask for it: nothing is written into the system on first run.
 
 proxtrace uninstall [--yes]
-    Delete everything this program keeps — settings, the record, the journal, the helper, the pins,
+    Delete everything this program keeps — settings, the record, the helper, the pins,
     the approvals, the per-folder policies — and then the program itself. The folders you opened to
     agents are not touched and are not this program's to delete.
 
@@ -132,11 +132,9 @@ proxtrace key trust FINGERPRINT --yes
     Accept a new release key on purpose, after checking it on the project's own channel. This is the only way a
     change of key is ever accepted, and it says so in the record.
 
-proxtrace forget
-    Drop the agent that was admitted, so the next one has to pair again.
-
-proxtrace undo --workspace DIR
-    Take back the most recent write to that folder, using the journal the app keeps.
+proxtrace forget [--workspace DIR]
+    Drop the agent that was admitted, so the next one has to pair again. Admission is per folder, so without a
+    folder every folder's remembered agent is dropped, and with one only that folder's.
 
 proxtrace lend PATH [ASNAME] --workspace DIR
     Hand one folder outside the workspace to the agent, read only, under a name it can type: @ASNAME.
@@ -218,12 +216,11 @@ fn main() {
         Some("serve") => finish(serve_command(&args[1..])),
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
-        Some("forget") => forget_command(),
+        Some("forget") => forget_command(&args[1..]),
         Some("delete") => finish(delete_command(&args[1..])),
         Some("report") => finish(report_command(&args[1..])),
         Some("register") => finish(register_command()),
         Some("uninstall") => finish(uninstall_command(&args[1..])),
-        Some("undo") => finish(undo_command(&args[1..])),
         Some("tool") => finish(tool_command(&args[1..])),
         Some("tools") => finish(tools_command()),
         Some("key") => finish(key_command(&args[1..])),
@@ -317,7 +314,21 @@ fn finish(outcome: Result<(), String>) -> i32 {
     }
 }
 
-fn forget_command() -> i32 {
+fn forget_command(args: &[String]) -> i32 {
+    let mut workspace = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--workspace" => {
+                workspace = args.get(index + 1).cloned();
+                index += 2;
+            }
+            other => {
+                eprintln!("{} is not a flag this command takes", other);
+                return 1;
+            }
+        }
+    }
     let dir = match paths::app_dir() {
         Ok(d) => d,
         Err(reason) => {
@@ -325,9 +336,13 @@ fn forget_command() -> i32 {
             return 1;
         }
     };
-    match paths::forget_paired(&dir) {
-        Ok(()) => {
-            println!("forgotten. the next agent has to pair from the beginning.");
+    match paths::forget_paired(&dir, workspace.as_deref()) {
+        Ok(forgotten) => {
+            if forgotten == 0 {
+                println!("nothing was remembered, so nothing was forgotten.");
+            } else {
+                println!("forgotten. the next agent has to pair from the beginning.");
+            }
             0
         }
         Err(reason) => {
@@ -341,7 +356,7 @@ fn forget_command() -> i32 {
 ///
 /// The guard is a word rather than a flag, because a flag beside a path is one keystroke from a deletion nobody meant:
 /// `--yes` is accepted for a script that has already decided, and without either the command says what it would do and
-/// stops. There is no undo here — the audit log and the journal are about writes an agent made, not about a person
+/// stops. There is no undo anywhere in this program, and the audit log is about writes an agent made rather than a person
 /// choosing to end a folder.
 fn delete_command(args: &[String]) -> Result<(), String> {
     let mut workspace = None;
@@ -490,22 +505,21 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         .unwrap_or_else(|_| "unknown".to_string());
     let session_id = proxtrace_core::ids::session_id(&boot_nonce, &hostname, now_ms() / 1000);
 
-    let room = match paths::load_paired(&dir) {
+    let room = match paths::load_paired(&dir, &root_text) {
         Some((name, public)) => PairingRoom::already_paired(name, public),
         None => PairingRoom::new(),
     };
     let remembered = room.paired().map(|a| a.name.clone());
 
-    let audit_path = paths::audit_dir(&dir).join("session.jsonl");
-    let file = sink::FileSink::open(&paths::audit_dir(&dir));
+    // One session record per folder. Two folders writing into one file interleaved two chains, and a chain that
+    // verifies is the whole value of the record.
+    let audit_path = paths::session_dir(&dir, &root_text).join("session.jsonl");
+    let file = sink::FileSink::open(&paths::session_dir(&dir, &root_text));
     let chain = Chain::new(Box::new(file));
     let chain = match settings.privacy {
         settings::Privacy::Redacted => chain.redacting(sink::redact),
         settings::Privacy::Full => chain,
     };
-    let journal = proxtrace_journal::Journal::open(&paths::journal_dir(&dir), proxtrace_journal::DEFAULT_LIMIT)
-        .map_err(|reason| format!("writes would not be reversible, so none are allowed: {}", reason))?;
-
     // The folder's own ignore file is read here, into the jail, and merged with the person's list rather than used
     // instead of it: the file can add hiding, never remove it.
     // The folder's own policy is the whole of it: there is no ignore file inside the workspace any more, because the
@@ -520,7 +534,6 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         chain,
         Box::new(ThisMachine),
         500,
-        journal,
     );
 
     // Tools come up before the server does, so an agent never sees a manifest for something that cannot run. And
@@ -568,11 +581,6 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         toolbox.list().into_iter().map(|manifest| (manifest.name, manifest.summary)).collect()
     };
 
-    let (depth, limit) = {
-        let held = kernel.journal();
-        (held.len(), held.limit())
-    };
-
     let (notices, inbox) = std::sync::mpsc::channel();
     let kernel = Arc::new(Mutex::new(kernel));
 
@@ -599,9 +607,7 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     lines.push(format!("workspace: {}", root_text));
     lines.push(format!("session: {}", session_id));
     lines.push(format!("listening: {}", local));
-    lines.push(format!("audit: {}", paths::audit_dir(&dir).display()));
-    lines.push(format!("journal: {}", paths::journal_dir(&dir).display()));
-    lines.push(format!("journal depth: {} of {} writes can be taken back", depth, limit));
+    lines.push(format!("audit: {}", paths::session_dir(&dir, &root_text).display()));
     lines.push(format!("privacy: {}", settings.privacy.as_str()));
     if tool_summaries.is_empty() {
         lines.push("tools: none, so the agent can only read and write files".to_string());
@@ -1044,7 +1050,6 @@ fn uninstall_command(args: &[String]) -> Result<(), String> {
     println!("  {} in all", total);
     println!();
     println!("the folders you opened to agents are not in that list. they are yours, and this program only ever held a path to them.");
-    println!("the journal holds copies of files a write replaced. deleting it means those copies are gone too.");
 
     if !say_yes {
         print!("delete all of it? y or n: ");
@@ -1550,53 +1555,6 @@ fn export_path(given: &str, workspace: &str) -> Result<PathBuf, String> {
 
 fn split_list(text: &str) -> Vec<String> {
     text.split(',').map(|item| item.trim().to_lowercase()).filter(|item| !item.is_empty()).collect()
-}
-
-/// Undo from the terminal, for the person at the keyboard rather than the agent.
-fn undo_command(args: &[String]) -> Result<(), String> {
-    let mut workspace = None;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--workspace" => {
-                workspace = args.get(index + 1).cloned();
-                index += 2;
-            }
-            other => return Err(format!("{} is not a flag this command takes", other)),
-        }
-    }
-    let workspace = workspace.ok_or("--workspace is required, because a journal entry names a folder")?;
-    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
-    let root_text = root.to_string_lossy().to_string();
-
-    let dir = paths::app_dir()?;
-    paths::ensure(&dir)?;
-    let journal = proxtrace_journal::Journal::open(&paths::journal_dir(&dir), proxtrace_journal::DEFAULT_LIMIT)
-        .map_err(|reason| format!("there is no journal to read: {}", reason))?;
-    let mut kernel = Kernel::new(
-        Jail::new(&root_text, cfg!(windows)),
-        proxtrace_core::policy::Policy::deny_all().allowing(proxtrace_core::policy::Cap::Write),
-        Chain::new(Box::new(sink::FileSink::open(&paths::audit_dir(&dir)))),
-        Box::new(ThisMachine),
-        100,
-        journal,
-    );
-    kernel.set_state(proxtrace_core::session::State::Admitted);
-
-    match kernel.undo_last(now_ms()) {
-        Ok(undone) => {
-            if undone.removed {
-                println!("took back the creation of {}", undone.path);
-            } else {
-                println!("put {} back as it was, {} bytes", undone.path, undone.bytes);
-            }
-            Ok(())
-        }
-        Err(proxtrace_core::kernel::KernelError::NothingToUndo) => {
-            Err("there is nothing left to take back".to_string())
-        }
-        Err(other) => Err(format!("{}: the write was not taken back", other.code())),
-    }
 }
 
 /// The app's own record of what was installed on this machine and what replaced the program.

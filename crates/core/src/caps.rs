@@ -39,7 +39,7 @@ pub const BUILTIN: &[Builtin] = &[
     Builtin {
         name: "fs.move",
         caps: &[Cap::Write],
-        summary: "rename a file inside the folder, and take the rename back with one undo",
+        summary: "rename a file inside the folder, and refuse if the new name is taken",
         changes: true,
     },
     Builtin {
@@ -63,7 +63,7 @@ pub const BUILTIN: &[Builtin] = &[
     Builtin {
         name: "fs.write",
         caps: &[Cap::Write],
-        summary: "replace a file whole, journalled first so it can be taken back",
+        summary: "replace a file whole, in one step, so nothing is left half written",
         changes: true,
     },
     Builtin {
@@ -81,19 +81,13 @@ pub const BUILTIN: &[Builtin] = &[
     Builtin {
         name: "fs.delete",
         caps: &[Cap::Delete],
-        summary: "delete one file, journalled first so undo puts it back",
-        changes: true,
-    },
-    Builtin {
-        name: "undo",
-        caps: &[Cap::Write],
-        summary: "take back the most recent write or delete",
+        summary: "delete one file. there is no undo behind this",
         changes: true,
     },
     Builtin {
         name: "sys.info",
         caps: &[],
-        summary: "the operating system, the architecture and how many cores, and nothing about you",
+        summary: "the operating system, the architecture, how many cores, and this machine's own name",
         changes: false,
     },
     Builtin {
@@ -130,7 +124,7 @@ mod tests {
     fn every_tool_in_the_catalogue_is_one_that_exists() {
         // Endpoints this build answers. If a name here is not in that list, the catalogue is promising something the
         // server will 404, and the test below is the only thing that would ever notice.
-        let served = ["fs.list", "fs.read", "fs.search", "fs.move", "env.get", "fs.stat", "fs.write", "fs.edit", "fs.mkdir", "fs.delete", "undo", "sys.info", "self"];
+        let served = ["fs.list", "fs.read", "fs.search", "fs.move", "env.get", "fs.stat", "fs.write", "fs.edit", "fs.mkdir", "fs.delete", "sys.info", "self"];
         for tool in BUILTIN {
             assert!(served.contains(&tool.name), "{} is in the catalogue and not on the wire", tool.name);
         }

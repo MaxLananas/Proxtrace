@@ -17,7 +17,7 @@ use proxtrace_core::kernel::Kernel;
 use proxtrace_core::perm::{Mode, ToolPerms};
 use proxtrace_server::ask::{Answer, AskDesk};
 use proxtrace_screen::hint::HintBox;
-use proxtrace_screen::{FeedLine, JournalRow, Key, PolicyRow, RowState, Screen, SettingRow, Tab, View};
+use proxtrace_screen::{FeedLine, Key, PolicyRow, Screen, SettingRow, Tab, View};
 use proxtrace_server::pairing::Notice;
 use proxtrace_server::Server;
 use proxtrace_tunnel::{ProcessLauncher, Supervisor, TunnelEvent};
@@ -287,7 +287,7 @@ impl Live {
         // Loopback is the one thing a note must not get wrong: an agent told it can reach this from anywhere will
         // wait forever. So the note says which it is by looking at the address it is naming, not at configuration.
         let local_only = self.address.as_deref().map(|address| address == self.local).unwrap_or(true);
-        let returning = crate::paths::load_paired(&self.app_dir).map(|(name, _)| name);
+        let returning = crate::paths::load_paired(&self.app_dir, &self.workspace).map(|(name, _)| name);
         self.handoff_note = match &returning {
             Some(name) => handoff::again(&address, &self.tools, local_only, name),
             None => handoff::text(&address, &self.tools, local_only),
@@ -357,7 +357,7 @@ impl Live {
                     self.hint.set(format!("{} is in", name));
                     self.output.push(format!("paired: {}", name));
                     self.output.push("session: admitted".to_string());
-                    match crate::paths::save_paired(&self.app_dir, &name, &public) {
+                    match crate::paths::save_paired(&self.app_dir, &self.workspace, &name, &public) {
                         Ok(()) => self
                             .output
                             .push(format!("pairing: remembered, so {} comes back next time", name)),
@@ -479,27 +479,6 @@ impl Live {
         self.output.push("handoff: everything below is for the agent. paste it as it is.".to_string());
         for line in handoff::text(&address, &self.tools, true).lines() {
             self.output.push(line.to_string());
-        }
-    }
-
-    pub fn undo(&mut self) {
-        let now = proxtrace_server::now_ms();
-        let outcome = {
-            let mut kernel = self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            kernel.undo_last(now)
-        };
-        match outcome {
-            Ok(undone) => {
-                self.hint.set(if undone.removed {
-                    format!("took back the creation of {}", undone.path)
-                } else {
-                    format!("put {} back as it was", undone.path)
-                });
-            }
-            Err(proxtrace_core::kernel::KernelError::NothingToUndo) => {
-                self.hint.set("there is nothing left to take back");
-            }
-            Err(error) => self.hint.set(format!("{}: nothing was taken back", error.code())),
         }
     }
 
@@ -1152,39 +1131,20 @@ impl Live {
         std::mem::take(&mut self.output)
     }
 
-    fn now(&self) -> u64 {
-        proxtrace_server::now_ms()
-    }
 }
 
 impl Screen for Live {
     fn view(&self) -> View {
-        let (state, agent, ops, remaining, journal, limit) = {
+        let (state, agent, ops, remaining) = {
             let kernel = self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let agent = self.agent_name.clone();
-            let journal = kernel.journal();
             (
                 kernel.state().as_str().to_string(),
                 agent,
                 kernel.ops_seen().to_string(),
                 kernel.remaining().to_string(),
-                journal.entries().to_vec(),
-                journal.limit(),
             )
         };
-
-        let now = self.now();
-        let rows: Vec<JournalRow> = journal
-            .iter()
-            .rev()
-            .map(|entry| JournalRow {
-                path: entry.path.clone(),
-                state: if entry.undone { RowState::Undone } else { RowState::Live },
-                size: format!("{} B", entry.size()),
-                age: self.tail.age(entry.at_ms, now),
-            })
-            .collect();
-        let live = journal.iter().filter(|entry| !entry.undone).count();
 
         let policy = ENFORCED
             .iter()
@@ -1303,8 +1263,6 @@ impl Screen for Live {
             ops,
             budget: remaining,
             feed: self.feed.clone(),
-            journal: rows,
-            journal_room: format!("{} of {} writes can be taken back", live, limit),
             policy,
             grants: self
                 .policy
@@ -1377,14 +1335,10 @@ impl Screen for Live {
                 self.selected = 0;
             }
             Key::Character('2') => {
-                self.tab = Tab::Journal;
-                self.selected = 0;
-            }
-            Key::Character('3') => {
                 self.tab = Tab::Policy;
                 self.selected = 0;
             }
-            Key::Character('4') => {
+            Key::Character('3') => {
                 self.tab = Tab::Tools;
                 self.rescan_tools();
                 // The cursor lands on the first program waiting for a decision, if there is one. Opening the tab on a
@@ -1395,7 +1349,7 @@ impl Screen for Live {
                     .position(|row| !matches!(row.state, proxtrace_screen::ToolState::Builtin))
                     .unwrap_or(0);
             }
-            Key::Character('5') => {
+            Key::Character('4') => {
                 self.tab = Tab::Settings;
                 self.selected = 0;
             }
@@ -1421,7 +1375,6 @@ impl Screen for Live {
                     self.output.push("handoff: the note was copied again".to_string());
                 }
             }
-            Key::Character('u') => self.undo(),
             // Between the sections of a tab that has sections. The arrows still walk every row, so this is a way to
             // get somewhere quickly rather than the only way to get there.
             Key::Character('[') if matches!(self.tab, Tab::Policy | Tab::Settings) => self.jump_section(-1),
@@ -1511,7 +1464,7 @@ pub fn first_run_lines(workspace: &str) -> Vec<String> {
     vec![
         format!("this is the first run for {}", crate::paths::shown_text(workspace)),
         "the folder is opened to one agent at a time, and nothing runs until an agent pairs.".to_string(),
-        "press 3 for the policy, 2 for what can be taken back, 1 for what is happening.".to_string(),
+        "press 2 for the policy, 3 for what this session can do, 1 for what is happening.".to_string(),
         "q quits, and quitting stops the tunnel and the agent with it.".to_string(),
     ]
 }
@@ -1569,7 +1522,6 @@ mod tests {
             Chain::new(Box::new(proxtrace_core::audit::VecSink::default())),
             Box::new(proxtrace_platform::ThisMachine),
             10,
-            proxtrace_journal::Journal::memory(),
         );
         let (notices, inbox) = std::sync::mpsc::channel();
         let desk = AskDesk::attended();
@@ -1762,7 +1714,7 @@ mod tests {
     #[test]
     fn the_window_still_draws_while_a_request_is_holding_the_server() {
         // Found by being the agent on the far end: a held write took the server's lock, a frame needed the same lock
-        // to read the journal, and the window stopped drawing *and* stopped reading keys — so the question it was
+        // to read the record, and the window stopped drawing *and* stopped reading keys — so the question it was
         // showing could not be answered and the person was locked out until the timeout ran out. The window draws
         // from its own handle on the kernel now; this test holds the server and checks that drawing does not care.
         let (mut live, desk) = a_window("drawing");

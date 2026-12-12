@@ -310,8 +310,7 @@ pub fn settings_path(app_dir: &Path) -> PathBuf {
 /// Where one folder's policy lives. The name is derived from the folder's own path, so two folders never share a
 /// policy and a policy never has to name the folder it belongs to.
 pub fn policy_path(app_dir: &Path, workspace: &str) -> PathBuf {
-    let name = proxtrace_tunnel::verify::hash(workspace.as_bytes());
-    app_dir.join("workspaces").join(&name[..16]).join("policy.json")
+    crate::paths::workspace_dir(app_dir, workspace).join("policy.json")
 }
 
 pub fn load_settings(app_dir: &Path) -> Result<Settings, String> {

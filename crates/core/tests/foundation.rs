@@ -91,7 +91,6 @@ fn world() -> (Log, Kernel, FakeFs) {
         chain,
         Box::new(FakeFs { log: log.clone(), files }),
         500,
-        proxtrace_journal::Journal::memory(),
     );
     (log, kernel, fs)
 }
@@ -259,7 +258,6 @@ fn the_budget_stops_the_agent() {
         chain,
         Box::new(FakeFs { log: log.clone(), files }),
         2,
-        proxtrace_journal::Journal::memory(),
     );
     kernel.set_state(State::Admitted);
     assert!(kernel.read(1, "notes.txt").is_ok());

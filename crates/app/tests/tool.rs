@@ -171,6 +171,19 @@ sleep 60
 
 mod loop_through_the_app {
     use super::*;
+
+    /// What the app wrote to its session record, wherever the per-folder record lives.
+    fn session_record(app: &std::path::Path) -> String {
+        let mut all = String::new();
+        if let Ok(entries) = std::fs::read_dir(app.join("audit")) {
+            for entry in entries.flatten() {
+                if let Ok(text) = std::fs::read_to_string(entry.path().join("session.jsonl")) {
+                    all.push_str(&text);
+                }
+            }
+        }
+        all
+    }
     use proxtrace_core::auth::{b64_encode, AgentKey, SignedRequest};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::mpsc::{channel, Receiver};
@@ -369,7 +382,7 @@ mod loop_through_the_app {
         assert!(reply.contains("src/lib.rs"), "{}", reply);
 
         // And it is in the record, which is the half nobody can check by looking at the reply.
-        let audit = std::fs::read_to_string(app.join("audit/session.jsonl")).unwrap_or_default();
+        let audit = session_record(&app);
         assert!(audit.contains("tool.intent"), "{}", audit);
         assert!(audit.contains("tool.done"), "{}", audit);
 
