@@ -24,6 +24,10 @@ use std::sync::mpsc::Receiver;
 /// which is the point of a file this app keeps about itself.
 const LIST: &str = "opened.json";
 
+/// The word somebody has to type before a folder and everything in it is deleted. Short, because it is typed by a
+/// person who meant to, and unmistakable, because it is the only destructive thing this screen can do.
+const DELETE_WORD: &str = "delete";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
     pub path: String,
@@ -49,11 +53,19 @@ pub enum Choice {
 enum Row {
     New,
     Folder { path: String, note: String },
+    /// The machine's own settings, reachable without opening a folder first. Somebody who wants to turn the motion
+    /// off or fetch the helper should not have to start a session to do it.
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Mode {
     Choose,
+    /// The machine's settings, drawn over the list. Escape goes back without opening anything.
+    Settings,
+    /// Deleting a folder for good: the folder and everything in it, plus this machine's memory of it. The word has to
+    /// be typed, because there is no undo for this and no list to put it back on.
+    ConfirmDelete { path: String, typed: String },
     /// Typing the name of a new folder. Escape goes back to the list without making anything.
     Name(String),
     /// The name was typed and a folder of that name is there. Enter makes another one, escape goes back.
@@ -72,6 +84,9 @@ pub struct Launcher {
     history: History,
     selected: usize,
     mode: Mode,
+    /// The machine's settings as last read, so the settings screen can show what a key would change without reading
+    /// the file on every frame.
+    settings: crate::settings::Settings,
     /// Where the last new folder was made, or the reason it was not: a moment, not a mode, so the keys come back.
     hint: HintBox,
     done: bool,
@@ -81,6 +96,7 @@ pub struct Launcher {
 impl Launcher {
     pub fn new(app_dir: &Path) -> Launcher {
         let history = read_history(app_dir);
+        let settings = crate::settings::load_settings(app_dir).unwrap_or_default();
         let home_for_new = default_parent();
         // The folder open last is the one the arrow keys start on, which is the whole convenience of this screen.
         let selected = match &history.last {
@@ -96,6 +112,7 @@ impl Launcher {
             history,
             selected,
             mode: Mode::Choose,
+            settings,
             hint: HintBox::default(),
             done: false,
             choice: None,
@@ -113,6 +130,7 @@ impl Launcher {
         for entry in &self.history.opened {
             rows.push(Row::Folder { path: entry.path.clone(), note: describe(entry) });
         }
+        rows.push(Row::Settings);
         rows
     }
 
@@ -132,6 +150,7 @@ impl Launcher {
                         .set("that folder is not there any more. it stays on the list, and nothing was opened.");
                 }
             }
+            Some(Row::Settings) => self.mode = Mode::Settings,
             None => {}
         }
     }
@@ -175,8 +194,52 @@ impl Launcher {
                 }
                 Key::Enter | Key::Right => self.open_selected(),
                 Key::Character('n') => self.mode = Mode::Name(String::new()),
+                Key::Character('o') => self.open_by_picking(),
+                Key::Character('s') => self.mode = Mode::Settings,
                 Key::Character('h') => self.fetch_helper(),
+                // Two different things, and the difference matters: `x` forgets that this machine has opened the
+                // folder, `D` deletes the folder and everything in it.
                 Key::Character('x') => self.forget_selected(),
+                Key::Character('D') => self.start_delete(),
+                _ => {}
+            },
+            Mode::Settings => match key {
+                Key::Escape | Key::Interrupt | Key::Character('q') => {
+                    self.mode = Mode::Choose;
+                    self.hint.clear();
+                }
+                Key::Character('p') => self.change_setting("privacy"),
+                Key::Character('m') => self.change_setting("motion"),
+                Key::Character('s') => self.change_setting("sound"),
+                Key::Character('a') => self.change_setting("admission"),
+                Key::Character('h') => self.fetch_helper(),
+                _ => {}
+            },
+            Mode::ConfirmDelete { path, typed } => match key {
+                Key::Escape | Key::Interrupt => {
+                    self.mode = Mode::Choose;
+                    self.hint.set("nothing was deleted");
+                }
+                Key::Backspace => {
+                    let mut shorter = typed;
+                    shorter.pop();
+                    self.mode = Mode::ConfirmDelete { path, typed: shorter };
+                }
+                Key::Enter => {
+                    if typed.trim() == DELETE_WORD {
+                        self.delete_for_good(&path);
+                    } else {
+                        self.hint.set(format!("type {} and press enter, or escape to leave it alone", DELETE_WORD));
+                        self.mode = Mode::Choose;
+                    }
+                }
+                Key::Character(character) if !character.is_control() => {
+                    let mut longer = typed;
+                    if longer.chars().count() < 12 {
+                        longer.push(character);
+                    }
+                    self.mode = Mode::ConfirmDelete { path, typed: longer };
+                }
                 _ => {}
             },
             Mode::Name(text) => match key {
@@ -315,6 +378,102 @@ impl Launcher {
         }
     }
 
+    /// Open a folder the system's own window picked, so somebody who has never typed a path can use this.
+    fn open_by_picking(&mut self) {
+        if !proxtrace_platform::picker::available() {
+            self.hint.set("this machine has no folder picker, so make a folder with n, or open one with proxtrace DIR");
+            return;
+        }
+        match proxtrace_platform::picker::pick(proxtrace_platform::picker::Ask::Folder) {
+            Some(chosen) if chosen.is_dir() => self.choose(Choice::Open(chosen)),
+            Some(_) => self.hint.set("that is not a folder"),
+            None => self.hint.set("nothing was chosen"),
+        }
+    }
+
+    /// Ask before deleting. The word has to be typed because there is no undo: the folder, everything in it, the
+    /// policy this machine keeps for it, and its place on this list all go.
+    fn start_delete(&mut self) {
+        let rows = self.rows();
+        if let Some(Row::Folder { path, .. }) = rows.get(self.selected).cloned() {
+            if !Path::new(&path).exists() {
+                // Nothing to delete, so the only thing worth doing is what `x` does.
+                self.forget_selected();
+                self.hint.set("that folder is not there any more, so it was taken off the list only.");
+                return;
+            }
+            self.mode = Mode::ConfirmDelete { path, typed: String::new() };
+        } else {
+            self.hint.set("the cursor is not on a folder, so there is nothing to delete");
+        }
+    }
+
+    /// Delete the folder and everything in it, then forget it. The app's own record of the folder is removed with it,
+    /// because a policy for a folder that is gone is a policy for whatever takes its name next.
+    fn delete_for_good(&mut self, path: &str) {
+        let folder = Path::new(path);
+        let result = std::fs::remove_dir_all(folder);
+        match result {
+            Ok(()) => {
+                let _ = crate::settings::forget_policy(&self.app_dir, path);
+                self.history.opened.retain(|entry| entry.path != path);
+                if self.history.last.as_deref() == Some(path) {
+                    self.history.last = None;
+                }
+                if self.selected >= self.rows().len() {
+                    self.selected = self.rows().len().saturating_sub(1);
+                }
+                let _ = write_history(&self.app_dir, &self.history);
+                self.mode = Mode::Choose;
+                self.hint.set(format!("{} and everything in it is gone.", crate::paths::shown_text(path)));
+            }
+            Err(reason) => {
+                self.mode = Mode::Choose;
+                self.hint.set(format!("nothing was deleted: {}", reason));
+            }
+        }
+    }
+
+    /// One key, one setting, saved immediately: this screen has no save button and should not need one.
+    fn change_setting(&mut self, which: &str) {
+        let mut settings = match crate::settings::load_settings(&self.app_dir) {
+            Ok(settings) => settings,
+            Err(reason) => {
+                self.hint.set(format!("the settings could not be read: {}", reason));
+                return;
+            }
+        };
+        match which {
+            "privacy" => {
+                settings.privacy = match settings.privacy {
+                    crate::settings::Privacy::Full => crate::settings::Privacy::Redacted,
+                    crate::settings::Privacy::Redacted => crate::settings::Privacy::Full,
+                };
+                self.hint.set(format!("privacy is {}", settings.privacy.as_str()));
+            }
+            "motion" => {
+                settings.motion = !settings.motion;
+                self.hint.set(format!("motion is {}", if settings.motion { "on" } else { "off" }));
+            }
+            "sound" => {
+                settings.sound = !settings.sound;
+                self.hint.set(format!("the sound is {}", if settings.sound { "on" } else { "off" }));
+            }
+            "admission" => {
+                settings.pairing = match settings.pairing {
+                    proxtrace_core::perm::Admission::Auto => proxtrace_core::perm::Admission::Manual,
+                    proxtrace_core::perm::Admission::Manual => proxtrace_core::perm::Admission::Auto,
+                };
+                self.hint.set(format!("admission is {}", settings.pairing.as_str()));
+            }
+            _ => return,
+        }
+        if let Err(reason) = crate::settings::save_settings(&self.app_dir, &settings) {
+            self.hint.set(format!("not saved: {}", reason));
+        }
+        self.settings = settings;
+    }
+
     fn draw_choose(&self, frame: &mut Frame, size: Size) {
         let columns = size.columns as usize;
         let rows = size.rows as usize;
@@ -344,6 +503,12 @@ impl Launcher {
                     let line = two_parts(&left, &right, columns);
                     frame.set(row, &decorate(&line, selected, false));
                 }
+                Row::Settings => {
+                    let left = format!(" {} Settings", marker);
+                    let right = "this machine ".to_string();
+                    let line = two_parts(&left, &right, columns);
+                    frame.set(row, &decorate(&line, selected, false));
+                }
                 Row::Folder { path, note } => {
                     // The list is read, so the path is shown the way a person reads it rather than the way
                     // `canonicalize` answered; the entry itself keeps the exact path.
@@ -360,7 +525,7 @@ impl Launcher {
             }
         }
 
-        if entries.len() == 1 {
+        if entries.len() == 2 {
             let row = body_top + 1;
             if row < rows.saturating_sub(2) {
                 frame.set(
@@ -369,6 +534,63 @@ impl Launcher {
                 );
             }
         }
+    }
+
+    /// This machine's settings, before any folder is open. The same switches as the Settings tab inside a session,
+    /// because somebody who wants the motion off should not have to start one to say so.
+    fn draw_settings(&self, frame: &mut Frame, size: Size) {
+        let columns = size.columns as usize;
+        let rows = size.rows as usize;
+        frame.set(2, &format!("{}Settings for this machine{}", DIM, RESET));
+        frame.rule(3);
+        let setting = self.settings.clone();
+        let lines = [
+            ("Privacy", setting.privacy.as_str().to_string(), "what the record is allowed to keep".to_string()),
+            ("Motion", if setting.motion { "on" } else { "off" }.to_string(), "text may move when it does not fit".to_string()),
+            ("Sound", if setting.sound { "on" } else { "off" }.to_string(), "an agent asking may make one".to_string()),
+            (
+                "Admission",
+                setting.pairing.as_str().to_string(),
+                "whether a correct code is enough, or you let each agent in".to_string(),
+            ),
+            ("Helper", self.helper.word().to_string(), self.helper.sentence()),
+            ("Port", if setting.port == 0 { "any".to_string() } else { setting.port.to_string() }, "the loopback port".to_string()),
+        ];
+        let name_width = 12;
+        let value_width = 10;
+        for (index, (name, value, note)) in lines.iter().enumerate() {
+            let row = 5 + index;
+            if row >= rows.saturating_sub(3) {
+                break;
+            }
+            let room = columns.saturating_sub(name_width + value_width + 2);
+            frame.compose(
+                row,
+                &[
+                    (name, name_width),
+                    (value, value_width),
+                    (&format!("{}{}{}", DIM, fit_text(note, room), RESET), room),
+                ],
+            );
+        }
+        frame.set(
+            rows - 3,
+            &format!("{}these are this machine's settings, not this folder's. policy is per folder.{}", DIM, RESET),
+        );
+    }
+
+    /// Deleting a folder, with the word that has to be typed. There is no undo on this screen and no list to put it
+    /// back on, so the screen says exactly what will go.
+    fn draw_delete(&self, frame: &mut Frame, size: Size, path: &str, typed: &str) {
+        let columns = size.columns as usize;
+        frame.set(2, &format!("{}Delete this folder and everything in it{}", WARN, RESET));
+        frame.rule(3);
+        frame.set(5, &format!("{}", fit_text(&crate::paths::shown_text(path), columns)));
+        frame.set(7, &format!("{}This deletes the folder, everything inside it, and this machine's rules for it.{}", DIM, RESET));
+        frame.set(8, &format!("{}It cannot be taken back.{}", DIM, RESET));
+        frame.set(10, &format!("Type {} and press Enter:", DELETE_WORD));
+        let room = columns.saturating_sub(4);
+        frame.set(11, &format!("  {}", fit_text(typed, room)));
     }
 
     fn draw_name(&self, frame: &mut Frame, size: Size, text: &str, taken: bool) {
@@ -421,6 +643,8 @@ impl Panel for Launcher {
             Mode::Choose => self.draw_choose(&mut frame, size),
             Mode::Name(text) => self.draw_name(&mut frame, size, text, false),
             Mode::Taken(name) => self.draw_name(&mut frame, size, name, true),
+            Mode::Settings => self.draw_settings(&mut frame, size),
+            Mode::ConfirmDelete { path, typed } => self.draw_delete(&mut frame, size, path, typed),
         }
 
         // The helper line sits directly above the rule, where a person's eye falls after the list.
@@ -435,10 +659,14 @@ impl Panel for Launcher {
         } else {
             match self.mode {
                 Mode::Choose if !self.helper.is_there() => {
-                    "Up Down choose   Enter open   N new folder   H fetch the tunnel helper   Q quit".to_string()
+                    "Up Down choose   Enter open   O pick a folder   N new folder   S settings   H helper   Q quit"
+                        .to_string()
                 }
-                Mode::Choose => "Up Down choose   Enter open   N new folder   X take off the list   Q quit".to_string(),
+                Mode::Choose => "Up Down choose   Enter open   O pick a folder   N new folder   S settings   D delete   Q quit"
+                    .to_string(),
                 Mode::Name(_) | Mode::Taken(_) => "Type a name   Enter go on   Escape back".to_string(),
+                Mode::Settings => "P privacy   M motion   S sound   A admission   H helper   Escape back".to_string(),
+                Mode::ConfirmDelete { .. } => "Type delete and press Enter   Escape leaves it alone".to_string(),
             }
         };
         frame.set(rows - 1, &format!("{}{}{}", DIM, fit_text(&footer, columns), RESET));
@@ -592,8 +820,11 @@ mod tests {
         let app = a_dir("empty");
         let launcher = launcher_with(&app);
         let rows = launcher.rows();
-        assert_eq!(rows.len(), 1);
+        // The new folder, and the settings for this machine: those two are always there, whether or not a folder has
+        // ever been opened.
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], Row::New);
+        assert_eq!(rows[1], Row::Settings);
         // And the screen says so rather than showing a blank space.
         let frame = launcher.frame(Size::new(90, 20), 0);
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
@@ -765,7 +996,11 @@ mod tests {
         let app = a_dir("corrupt");
         std::fs::write(app.join(LIST), "this is not json").unwrap();
         let launcher = launcher_with(&app);
-        assert_eq!(launcher.rows().len(), 1, "a broken file should leave an empty list, not a broken window");
+        assert_eq!(
+            launcher.rows().len(),
+            2,
+            "a broken file should leave an empty list, not a broken window"
+        );
 
         // Duplicates collapse, and the newest wins.
         std::fs::write(

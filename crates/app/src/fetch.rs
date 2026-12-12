@@ -37,6 +37,24 @@ impl Helper {
     pub fn is_there(&self) -> bool {
         !matches!(self, Helper::None)
     }
+
+    /// One short word for a row, so a settings list can say what is there without a sentence running off the end.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Helper::None => "none",
+            Helper::Installed { .. } => "installed",
+            Helper::OnPath { .. } => "on path",
+        }
+    }
+
+    /// The whole thing, for the line under the list.
+    pub fn sentence(&self) -> String {
+        match self {
+            Helper::None => "no helper: this machine cannot be reached from outside".to_string(),
+            Helper::Installed { version, path } => format!("{} ({})", path, version),
+            Helper::OnPath { path } => format!("{} (found on your path)", path),
+        }
+    }
 }
 
 pub fn status(app_dir: &Path) -> Helper {

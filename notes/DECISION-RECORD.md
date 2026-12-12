@@ -2782,3 +2782,87 @@ is a program people stop reading.
 497 tests, one of them opt-in. New this release: the freeze test (drawing under a held lock), the three-step loop
 (a question does not block another request), one question at a time (oldest first), and one on the app not claiming an
 installer it cannot write.
+
+# Part 40 — seven things the owner could not do (1.8.2)
+
+The list came from use, in the owner's words: inconsistent capitalisation, no way to delete a workspace, no settings
+before a workspace is open, tool rows that cannot be opened, agents joining without being let in, ignore files inside
+the folder, and two tabs ("policy and settings") that were "very confusing to customise".
+
+### D-144. A correct code is not an admission (spec 8.2l)
+
+The pairing code was doing two jobs and only one of them was its own. It proves an agent holds the key it named. It
+does not say that somebody at the machine wants *this* agent in *this* folder now, and treating the first as the
+second meant an agent with the right code was in before a person had looked.
+
+`Admission` is a machine setting, `manual` by default: a proved code raises a desk question — `let <name> in`, tool id
+`pair`, the same desk every other question uses — and a refusal forgets the pairing, so the next attempt starts over.
+`auto` is one keypress away and keeps the old behaviour for someone who wants a machine that admits on the code.
+
+The alternative was a per-workspace setting. It was rejected because the reason to want manual admission is about the
+person, not the folder: somebody who wants to be asked wants to be asked everywhere, and somebody running an
+unattended box wants the opposite everywhere.
+
+### D-145. The folder owns no policy files
+
+`.harnessignore` and `.harnessallow` are deleted, with the module that merged them, the field that carried their note
+and the paragraph that explained it. Two reasons, and the second is the one that decided it:
+
+- Two places to edit one list is one place too many, and the file inside the folder was the one with no undo.
+- An agent with write access could edit the list that was supposed to constrain it. Nothing prevented that, and it was
+  never mentioned anywhere on the screen.
+
+The list lives in workspace settings and is edited from the Policy tab, where every other constraint is.
+
+### D-146. A path arrives from a dialog, or it does not arrive
+
+`proxtrace_platform::picker` runs PowerShell's `FolderBrowserDialog` and `OpenFileDialog` in single-threaded apartment
+mode and takes the answer relative to the folder; `relative_to` refuses an answer outside the folder, and the dialog's
+own cancel is told apart from "there is no dialog on this machine". Typing remains for platforms without a dialog and
+for machines where it will not open, because a feature that only works on Windows is not a fallback, it is a hole.
+
+The dialog blocks the window while it is up. That is what a modal dialog is, and the alternative — a background thread
+and an event the drawing loop polls — buys nothing: the person is answering a dialog, not reading the frame behind it.
+
+### D-147. Deleting a folder is a different act from forgetting it
+
+`x` forgets that this machine has opened a folder and leaves the folder alone. `D` deletes the folder, everything in
+it, this machine's rules for it and its place on the list. They are two keys because they are two acts, and the second
+one requires the word `delete` typed into the screen before anything is removed — not a `y`, which is reflexive.
+
+`proxtrace delete DIR` is the same act without a window: it says what it would do and stops unless `--yes` is given,
+and it refuses a folder within two components of the root even then. A guard that can be typed through by somebody who
+has learned to type it is not a guard, so the wire-level check is geometry rather than a word.
+
+### D-148. Sections are a rail, and the arrows are still one list
+
+Policy and Settings are each four sections drawn down the left, with one section in the body. `[` and `]` step between
+sections; the arrows still move through every row as one list and cross the boundaries on their own. Both were on the
+table and both are here because they answer different questions: `[` is "get me to the paths", the arrows are "let me
+read the next row".
+
+An empty section is stepped over by `[` and `]` — landing on it would move the cursor and show nothing new — and it
+says `(empty)` on the rail so that the fact is not hidden, only not walked to. Below 88 columns the rail becomes a
+heading line over the body.
+
+### D-149. A tool row opens to its hashes
+
+The Tools tab had one line per tool, and the line could not hold the thing the tab is for: a person approving a
+program is approving exact bytes, and twelve characters of a hash are a comparison between rows, not a comparison
+against a file somebody published. Enter opens the row: the path, the hash now, the hash that was approved and when,
+what a difference means, and what the program says it is. The expansion is keyed by name rather than by position,
+because a rescan reorders the list and an open row that jumps to another tool is worse than one that closes.
+
+### D-150. One capitalisation rule, written down
+
+Labels are capitalised; values are not. Tabs, section names, capability columns, states and the first word of a
+sentence are labels. `on`, `off`, `redacted`, `auto`, tool names, paths and hashes are values. The Settings tab had
+`Sound  On` beside `Motion  on`, which is what happens when there is no rule; there is now one, in the spec, and a
+test that holds it on two tabs at once.
+
+### Counting
+
+501 tests, one of them opt-in. New this release: three on manual admission (a proved code held, a person saying yes,
+a folder that said auto asking nobody), four on the picker's `relative_to`, one on opening and closing a tool row, one
+on stepping between sections and crossing them with the arrows, one on the capitalisation rule, and the two launcher
+tests updated for the row that is always there.

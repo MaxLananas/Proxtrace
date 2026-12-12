@@ -67,6 +67,52 @@ impl Mode {
     }
 }
 
+/// Whether an agent that has read the code out correctly still needs a person to let it in.
+///
+/// The code is already a human act: it is on a screen and never on the wire. This is the second question, and it is
+/// separate on purpose — a folder where anybody with the code can walk in is a folder where one misread number is an
+/// admission, and the person watching may want the last word on who is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Admission {
+    /// A correct code is the whole door. For somebody who is showing this to themselves on one machine.
+    Auto,
+    /// A correct code proves the agent is the one the person was talking to. A person then says yes or no. This is
+    /// the default, because the interesting question is not "did it read the twelve characters" but "is this the
+    /// thing I meant to let in".
+    Manual,
+}
+
+impl Admission {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Admission::Auto => "auto",
+            Admission::Manual => "manual",
+        }
+    }
+
+    pub fn means(&self) -> &'static str {
+        match self {
+            Admission::Auto => "a correct code is enough",
+            Admission::Manual => "you let each agent in",
+        }
+    }
+
+    pub fn from_str(text: &str) -> Option<Admission> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "auto" | "automatic" | "code" => Some(Admission::Auto),
+            "manual" | "ask" | "approve" | "approval" => Some(Admission::Manual),
+            _ => None,
+        }
+    }
+}
+
+impl Default for Admission {
+    fn default() -> Self {
+        Admission::Manual
+    }
+}
+
 /// One row of the permission list: a tool, what it is for, and what it does by default.
 pub struct Builtin {
     pub name: &'static str,

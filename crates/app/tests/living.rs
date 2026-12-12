@@ -90,8 +90,14 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     }
     assert!(text.contains("Q quit"), "the keys were not drawn:\n{}", text);
 
-    // And each tab has a body of its own, drawn when its key was pressed.
-    assert!(text.contains("kept out"), "the policy body was never drawn:\n{}", text);
+    // And each tab has a body of its own, drawn when its key was pressed. Policy and Settings are drawn as vertical
+    // sections, so the three names down the left are there even for the rows the body is not showing.
+    for section in ["What may be done", "Paths", "Kept out", "Unasked"] {
+        assert!(text.contains(section), "the policy rail does not name {:?}:\n{}", section, text);
+    }
+    for section in ["The window", "Who gets in", "This machine", "Trust and tools"] {
+        assert!(text.contains(section), "the settings rail does not name {:?}:\n{}", section, text);
+    }
     assert!(text.contains("Privacy"), "the settings body was never drawn:\n{}", text);
     // The tools tab lists what an agent can actually call, which is the answer to "what can this thing do".
     assert!(text.contains("fs.edit"), "the tools tab was never drawn:\n{}", text);
@@ -268,9 +274,16 @@ fn the_permission_list_can_be_read_and_changed_from_the_command_line() {
 
 #[test]
 fn the_policy_tab_lists_what_each_tool_does_unasked() {
-    let (text, ok) = watch("modes", &["3", "q"], &[]);
+    // Three sections down from the top of the tab, which is where the tools are: the rail is how a person gets there
+    // without walking every path and pattern in between.
+    let (text, ok) = watch("modes", &["3", "]", "]", "]", "q"], &[]);
     assert!(ok, "the window did not close cleanly:\n{}", text);
-    for wanted in ["what each tool does unasked", "fs.write", "fs.read", "run", "ask"] {
+    assert!(
+        text.contains("Unasked") && text.contains("what each tool does without asking"),
+        "the section was not opened:\n{}",
+        text
+    );
+    for wanted in ["fs.write", "fs.read", "run", "ask"] {
         assert!(text.contains(wanted), "the policy tab does not show {:?}:\n{}", wanted, text);
     }
     // The footer is covered where it can be seen: a hint owns the bottom line for a few seconds after the session

@@ -150,9 +150,16 @@ fn ask(address: &str, raw: &[u8]) -> (u16, String) {
     (status, reply)
 }
 
+/// The machine's settings file with admission set to auto. This test is about the code handover rather than about the
+/// desk, and the default is that a person still has to let the agent in — which the next test is about.
+fn admit_on_the_code_alone(app: &std::path::Path) {
+    std::fs::write(app.join("settings.json"), r#"{"schema": 1, "pairing": "auto"}"#).unwrap();
+}
+
 #[test]
 fn nothing_is_answered_until_a_human_hands_over_the_code() {
     let (app, workspace) = setup("pair");
+    admit_on_the_code_alone(&app);
     let mut running = Running::start(&app, &workspace, None);
 
     let address = running.expect("listening:");

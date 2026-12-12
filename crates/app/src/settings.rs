@@ -173,6 +173,8 @@ pub struct Settings {
     pub tools: Vec<String>,
     /// What a tool may use on this machine.
     pub limits: Limits,
+    /// Whether a correct pairing code is the whole door or only the first half of it.
+    pub pairing: proxtrace_core::perm::Admission,
 }
 
 impl Default for Settings {
@@ -185,6 +187,7 @@ impl Default for Settings {
             sound: true,
             tools: Vec::new(),
             limits: Limits::default(),
+            pairing: proxtrace_core::perm::Admission::default(),
         }
     }
 }
@@ -320,7 +323,7 @@ pub fn load_settings(app_dir: &Path) -> Result<Settings, String> {
     };
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
-    check_keys(&value, &["schema", "port", "helper", "privacy", "motion", "sound", "tools", "limits"], "settings")?;
+    check_keys(&value, &["schema", "port", "helper", "privacy", "motion", "sound", "tools", "limits", "pairing"], "settings")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!("{} is a version this build does not read", path.display()));
     }
@@ -334,6 +337,10 @@ pub fn load_settings(app_dir: &Path) -> Result<Settings, String> {
     }
     if let Some(motion) = value.get("motion").and_then(|v| v.as_bool()) {
         settings.motion = motion;
+    }
+    if let Some(word) = value.get("pairing").and_then(|v| v.as_str()) {
+        settings.pairing = proxtrace_core::perm::Admission::from_str(word)
+            .ok_or_else(|| format!("pairing is {}, which is neither auto nor manual", word))?;
     }
     if let Some(sound) = value.get("sound").and_then(|v| v.as_bool()) {
         settings.sound = sound;
@@ -355,10 +362,22 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<(), String> 
         "privacy": settings.privacy.as_str(),
         "motion": settings.motion,
         "sound": settings.sound,
+        "pairing": settings.pairing.as_str(),
         "tools": settings.tools,
         "limits": limits_value(&settings.limits),
     });
     write_json(&settings_path(app_dir), &value)
+}
+
+/// Forget everything this machine keeps about a folder: its policy file. Used when the folder itself is deleted, so a
+/// later folder with the same name does not inherit rules somebody set for something else.
+pub fn forget_policy(app_dir: &Path, workspace: &str) -> Result<(), String> {
+    let path = policy_path(app_dir, workspace);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{} could not be removed: {}", path.display(), e)),
+    }
 }
 
 pub fn load_policy(app_dir: &Path, workspace: &str) -> Result<Option<WorkspacePolicy>, String> {
@@ -480,6 +499,8 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
             "privacy": settings.privacy.as_str(),
             "motion": settings.motion,
             "sound": settings.sound,
+            "pairing": settings.pairing.as_str(),
+        "pairing": settings.pairing.as_str(),
             "tools": settings.tools,
             "limits": limits_value(&settings.limits),
         },
@@ -531,7 +552,7 @@ pub fn import(
     let mut report = Imported::default();
 
     if let Some(settings) = value.get("settings") {
-        check_keys(settings, &["port", "helper", "privacy", "motion", "sound", "tools", "limits"], "settings")?;
+        check_keys(settings, &["port", "helper", "privacy", "motion", "sound", "tools", "limits", "pairing"], "settings")?;
         let mut applied = Settings::default();
         applied.port = current.port;
         applied.helper = current.helper.clone();
@@ -849,6 +870,7 @@ mod tests {
             privacy: Privacy::Full,
             motion: false,
             sound: false,
+            pairing: proxtrace_core::perm::Admission::Manual,
             tools: vec!["px-find".to_string()],
             limits: Limits { memory_mb: 256, job_memory_mb: 512, cpu_percent: 25, processes: 8, seconds: 10 },
         };
@@ -917,6 +939,7 @@ mod tests {
             sound: true,
             tools: vec![],
             limits: Limits::default(),
+            pairing: proxtrace_core::perm::Admission::Manual,
         };
         let policy = WorkspacePolicy::first_session();
         let first = export(&settings, Some(&policy));

@@ -118,6 +118,8 @@ pub struct Live {
     pub hint: HintBox,
     pub tab: Tab,
     pub selected: usize,
+    /// The tool whose detail is open on the Tools tab, by name.
+    pub expanded: Option<String>,
     /// Where the last problem report went, if one has been written this session.
     pub reported: Option<PathBuf>,
     /// The contents of the tools folder, as last read. Refreshed by `r` and once when the session starts.
@@ -127,8 +129,6 @@ pub struct Live {
     /// What the jail keeps out: the person's policy list with the folder's own `.harnessignore` merged into it. This
     /// is the list the kernel is given, so the two can never drift apart.
     pub ignoring: Vec<String>,
-    /// What the folder's ignore file said, so the Policy tab can show that it was read.
-    pub folder_ignores: crate::workspace_ignore::FromFile,
     /// One line about the folders lent to this session, in the words the policy tab uses.
     pub lent_note: String,
     /// The note last handed over: on the clipboard, in the record, and available again on `c`.
@@ -145,6 +145,8 @@ pub struct Live {
     /// The name of the agent that is in, kept here for the same reason: asking the server would be a second thing
     /// that stops when a question does.
     pub agent_name: Option<String>,
+    /// Whether a correct pairing code is the whole door. Shared with the server, which asks when it is not.
+    pub admission: Arc<Mutex<proxtrace_core::perm::Admission>>,
     /// Where a request is waiting for a person. Shared with the server thread that is holding the request.
     pub desk: AskDesk,
     /// What each tool does unasked. Shared with the server for the same reason the desk is.
@@ -178,6 +180,7 @@ impl Live {
         perms: Arc<Mutex<ToolPerms>>,
         kernel: Arc<Mutex<Kernel>>,
         agent_name: Option<String>,
+        admission: Arc<Mutex<proxtrace_core::perm::Admission>>,
     ) -> Live {
         // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
         // nobody waits for an agent that cannot arrive.
@@ -202,15 +205,16 @@ impl Live {
             selected: 0,
             reported: None,
             tool_rows: Vec::new(),
+            expanded: None,
             helper: Helper::None,
             ignoring: Vec::new(),
-            folder_ignores: crate::workspace_ignore::FromFile::default(),
             lent_note: String::new(),
             handoff_note: String::new(),
             typing: None,
             lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
             kernel,
             agent_name,
+            admission,
             desk,
             perms,
             announced_ask: 0,
@@ -230,8 +234,10 @@ impl Live {
     /// Re-read the folder's ignore file and rebuild the one list the jail uses. Called at the start and whenever the
     /// person changes the policy, so a file added to the folder mid-session takes effect without a restart.
     pub fn refresh_ignores(&mut self) {
-        self.folder_ignores = crate::workspace_ignore::read(std::path::Path::new(&self.workspace));
-        self.ignoring = crate::workspace_ignore::merge(&self.policy.ignore, &self.folder_ignores);
+        // One list, in one place: the folder's policy. There is deliberately no file inside the folder that can change
+        // what the folder allows or hides — the thing being governed can edit a file inside it, and a guard the guarded
+        // thing can edit is not a guard. What the agent may not see is set in this window and nowhere else.
+        self.ignoring = self.policy.ignore.clone();
         let lent = crate::lend::parse(&self.policy.lend, &self.workspace);
         self.lent_note = lent.summary();
         self.lent = lent;
@@ -712,6 +718,49 @@ impl Live {
         self.grant(&path, read, write);
     }
 
+    /// Pick a folder with the system's own window, or type a path when there is no window to pick from.
+    ///
+    /// The typing path is not a fallback in the sense of a lesser thing: on a machine where the dialog cannot be
+    /// opened, and on every platform that is not Windows, it is the only way, and it works. But where the dialog is
+    /// there it is what a person expects: a typo in a path makes a grant that covers nothing, and nobody has to
+    /// remember where a folder is.
+    pub fn grant_by_picking(&mut self) {
+        if !proxtrace_platform::picker::available() {
+            self.typing = Some(Typing::Grant { text: String::new(), read: true, write: true });
+            return;
+        }
+        match proxtrace_platform::picker::pick(proxtrace_platform::picker::Ask::Folder) {
+            Some(chosen) => match proxtrace_platform::picker::relative_to(&chosen, Path::new(&self.workspace)) {
+                Some(relative) if relative.is_empty() => {
+                    self.hint.set("that is the folder itself, so it is already the whole policy")
+                }
+                Some(relative) => self.grant(&relative, true, true),
+                None => self.hint.set("that folder is outside this workspace, so it cannot be granted here"),
+            },
+            None => self.hint.set("nothing was chosen"),
+        }
+    }
+
+    /// The same for the list of things the agent may not touch: the pattern is the path it chose, relative to the
+    /// folder, which is exactly what a person would have typed.
+    pub fn keep_out_by_picking(&mut self) {
+        if !proxtrace_platform::picker::available() {
+            self.typing = Some(Typing::KeptOut(String::new()));
+            return;
+        }
+        match proxtrace_platform::picker::pick(proxtrace_platform::picker::Ask::File) {
+            Some(chosen) => match proxtrace_platform::picker::relative_to(&chosen, Path::new(&self.workspace)) {
+                Some(relative) if !relative.is_empty() => {
+                    let pattern = relative.clone();
+                    self.ignore(&pattern, true);
+                }
+                Some(_) => self.hint.set("that is the folder itself; keeping the whole folder out would close the session"),
+                None => self.hint.set("that file is outside this workspace, so there is nothing here to keep out"),
+            },
+            None => self.hint.set("nothing was chosen"),
+        }
+    }
+
     /// `A`, `S` or `D` on the row under the cursor: the tool, or the whole row it names.
     fn mode_on_row(&mut self, mode: Mode) {
         match self.policy_row() {
@@ -848,6 +897,18 @@ impl Live {
                     "the sound is off. an agent asking still writes the code on the screen and in the record"
                 });
             }
+            "admission" => {
+                let now = {
+                    let mut held = self.admission.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *held = match *held {
+                        proxtrace_core::perm::Admission::Auto => proxtrace_core::perm::Admission::Manual,
+                        proxtrace_core::perm::Admission::Manual => proxtrace_core::perm::Admission::Auto,
+                    };
+                    self.settings.pairing = *held;
+                    *held
+                };
+                self.hint.set(format!("admission is {}. {}", now.as_str(), now.means()));
+            }
             "privacy" => {
                 self.settings.privacy = match self.settings.privacy {
                     settings::Privacy::Full => settings::Privacy::Redacted,
@@ -916,6 +977,18 @@ impl Live {
                 caps: tool.caps.iter().map(|cap| cap.as_str()).collect::<Vec<_>>().join(","),
                 note: tool.summary.to_string(),
                 state: proxtrace_screen::ToolState::Builtin,
+                detail: vec![
+                    ("Where".to_string(), "inside this program, not a file to approve".to_string()),
+                    (
+                        "What it may use".to_string(),
+                        tool.caps
+                            .iter()
+                            .map(|cap| format!("{} ({})", cap.as_str(), cap.means()))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    ("Changes the disk".to_string(), if tool.changes { "yes".to_string() } else { "no".to_string() }),
+                ],
             })
             .collect();
         for each in found {
@@ -930,9 +1003,51 @@ impl Live {
                     toolbox_folder::State::Gone => proxtrace_screen::ToolState::Missing,
                     toolbox_folder::State::NotATool => proxtrace_screen::ToolState::NotATool,
                 },
+                detail: crate::toolbox_folder::detail(&each),
             });
         }
         self.tool_rows = rows;
+    }
+
+    /// Move the cursor to the first row of the section before or after this one, so a person can cross the whole tab
+    /// without walking the rows in between.
+    fn jump_section(&mut self, direction: i32) {
+        let sections = self.view().sections();
+        if sections.is_empty() {
+            return;
+        }
+        let here = self.view().active_section().unwrap_or(0);
+        // A section with no rows starts at the same place as the one after it, so stepping onto it would look like
+        // nothing happened. Those are stepped over, and the rail says "(empty)" beside them so nothing is hidden.
+        let target = if direction < 0 {
+            (0..here).rev().find(|at| sections[*at].first < sections[here].first && sections[*at].count > 0)
+        } else {
+            (here + 1..sections.len())
+                .find(|at| sections[*at].first > sections[here].first && sections[*at].count > 0)
+        };
+        let Some(target) = target else {
+            self.hint.set("there is no section that way");
+            return;
+        };
+        self.selected = sections[target].first;
+        self.hint.set(format!("{}: {}", sections[target].name.to_lowercase(), sections[target].hint));
+    }
+
+    /// Open the detail under a tool, or close it if it is the one already open.
+    pub fn toggle_expanded_tool(&mut self) {
+        let Some(row) = self.tool_rows.get(self.selected) else { return };
+        let name = row.name.clone();
+        if self.expanded.as_deref() == Some(name.as_str()) {
+            self.expanded = None;
+            self.hint.set(format!("{} is closed again.", name));
+            return;
+        }
+        let extra = row.detail.len();
+        self.expanded = Some(name.clone());
+        self.hint.set(match extra {
+            0 => format!("{} has nothing more to say.", name),
+            _ => format!("{} is open: {} more lines. Enter closes it.", name, extra),
+        });
     }
 
     /// Approve the program on the selected row, at the hash it has right now. The question is not asked twice: the row
@@ -1085,36 +1200,52 @@ impl Screen for Live {
 
         let settings_rows = vec![
             SettingRow {
+                group: 0,
                 name: "Privacy".to_string(),
                 value: self.settings.privacy.as_str().to_string(),
                 note: "what the record is allowed to keep".to_string(),
             },
             SettingRow {
+                group: 0,
                 name: "Motion".to_string(),
                 value: if self.settings.motion { "on" } else { "off" }.to_string(),
                 note: "text may move when it does not fit".to_string(),
             },
             SettingRow {
+                group: 0,
                 name: "Sound".to_string(),
-                value: if self.settings.sound { "On" } else { "Off" }.to_string(),
+                value: if self.settings.sound { "on" } else { "off" }.to_string(),
                 note: "an agent asking may make one, if the machine has been quiet".to_string(),
             },
             SettingRow {
+                group: 1,
+                name: "Admission".to_string(),
+                value: {
+                    let held = self.admission.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    held.as_str().to_string()
+                },
+                note: "whether a correct code is enough, or you let each agent in".to_string(),
+            },
+            SettingRow {
+                group: 1,
                 name: "Session".to_string(),
                 value: self.session.clone(),
                 note: "every request after pairing is signed with it".to_string(),
             },
             SettingRow {
+                group: 1,
                 name: "Address".to_string(),
                 value: self.address.clone().unwrap_or_else(|| self.local.clone()),
                 note: if self.address.is_some() { "public" } else { "this machine only" }.to_string(),
             },
             SettingRow {
+                group: 2,
                 name: "Folder".to_string(),
                 value: crate::paths::shown_text(&self.workspace),
                 note: String::new(),
             },
             SettingRow {
+                group: 2,
                 name: "Tunnel helper".to_string(),
                 value: match &self.helper {
                     Helper::None => "none — nothing outside this machine can reach it".to_string(),
@@ -1124,11 +1255,13 @@ impl Screen for Live {
                 note: if self.helper.is_there() { String::new() } else { "h fetches Cloudflare's release".to_string() },
             },
             SettingRow {
+                group: 2,
                 name: "Problem".to_string(),
                 value: if self.reported.is_some() { "written, not sent".to_string() } else { "e writes a report".to_string() },
                 note: "it holds nothing about you, and you send it".to_string(),
             },
             SettingRow {
+                group: 3,
                 name: "Release key".to_string(),
                 value: crate::trust::release_key()
                     .map(|key| crate::keys::fingerprint(&key))
@@ -1136,6 +1269,7 @@ impl Screen for Live {
                 note: "the key an update has to be signed by".to_string(),
             },
             SettingRow {
+                group: 3,
                 name: "Accepted key".to_string(),
                 value: crate::keys::load(&self.app_dir)
                     .fingerprint
@@ -1143,6 +1277,7 @@ impl Screen for Live {
                 note: "k types another fingerprint, and a key change is the one act worth typing out".to_string(),
             },
             SettingRow {
+                group: 3,
                 name: "Tools".to_string(),
                 value: if self.tools.is_empty() {
                     "none".to_string()
@@ -1183,10 +1318,10 @@ impl Screen for Live {
                 })
                 .collect(),
             ignores: self.policy.ignore.clone(),
-            folder_ignore_note: self.folder_ignores.summary(),
             lent_note: self.lent_note.clone(),
             settings: settings_rows,
             tool_rows: self.tool_rows.clone(),
+            expanded: self.expanded.clone(),
             tools: self.tools.clone(),
             limits: self.settings.limits.sentence(),
             tab: self.tab,
@@ -1287,6 +1422,10 @@ impl Screen for Live {
                 }
             }
             Key::Character('u') => self.undo(),
+            // Between the sections of a tab that has sections. The arrows still walk every row, so this is a way to
+            // get somewhere quickly rather than the only way to get there.
+            Key::Character('[') if matches!(self.tab, Tab::Policy | Tab::Settings) => self.jump_section(-1),
+            Key::Character(']') if matches!(self.tab, Tab::Policy | Tab::Settings) => self.jump_section(1),
             Key::Character('w') if self.tab == Tab::Policy => {
                 let on = !self.policy.allows("write");
                 self.set_capability("write", on);
@@ -1295,12 +1434,8 @@ impl Screen for Live {
                 let on = !self.policy.allows("read");
                 self.set_capability("read", on);
             }
-            Key::Character('g') if self.tab == Tab::Policy => {
-                self.typing = Some(Typing::Grant { text: String::new(), read: true, write: true });
-            }
-            Key::Character('i') if self.tab == Tab::Policy => {
-                self.typing = Some(Typing::KeptOut(String::new()));
-            }
+            Key::Character('g') if self.tab == Tab::Policy => self.grant_by_picking(),
+            Key::Character('i') if self.tab == Tab::Policy => self.keep_out_by_picking(),
             Key::Character('A') if self.tab == Tab::Policy => self.mode_on_row(Mode::Auto),
             Key::Character('S') if self.tab == Tab::Policy => self.mode_on_row(Mode::Ask),
             Key::Character('D') if self.tab == Tab::Policy => self.mode_on_row(Mode::Deny),
@@ -1318,6 +1453,7 @@ impl Screen for Live {
                 _ => self.hint.set("that row is not a path or a pattern, so there is nothing to take away"),
             },
             Key::Character('f') => self.forget_agent(),
+            Key::Character('a') if self.tab == Tab::Settings => self.toggle_setting("admission"),
             Key::Character('m') if self.tab == Tab::Settings => self.toggle_setting("motion"),
             Key::Character('s') if self.tab == Tab::Settings => self.toggle_setting("sound"),
             Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
@@ -1342,6 +1478,9 @@ impl Screen for Live {
             Key::Character('U') if self.tab == Tab::Settings => {
                 self.typing = Some(Typing::Uninstall(String::new()));
             }
+            // Opens and closes the rows underneath a tool: the hash it is, the hash that was approved, and what each
+            // capability lets it do. Enter on a row that is already open closes it, so the same key is both.
+            Key::Enter | Key::Character(' ') if self.tab == Tab::Tools => self.toggle_expanded_tool(),
             Key::Character('a') if self.tab == Tab::Tools => self.approve_selected_tool(),
             Key::Character('x') if self.tab == Tab::Tools => self.forget_selected_tool(),
             Key::Character('r') if self.tab == Tab::Tools => {
@@ -1455,8 +1594,82 @@ mod tests {
             perms,
             kernel,
             None,
+            Arc::new(Mutex::new(proxtrace_core::perm::Admission::default())),
         );
         (live, desk)
+    }
+
+    #[test]
+    fn a_tool_row_opens_to_the_hash_it_is_and_closes_again_on_the_same_key() {
+        let (mut live, _desk) = a_window("expand");
+        live.tab = Tab::Tools;
+        live.tool_rows = vec![proxtrace_screen::ToolRow {
+            name: "fs.write".to_string(),
+            caps: "write".to_string(),
+            note: "replace a file whole".to_string(),
+            state: proxtrace_screen::ToolState::Builtin,
+            detail: vec![
+                ("Where".to_string(), "inside this program, not a file to approve".to_string()),
+                ("What it may use".to_string(), "write (making and changing files in the folder)".to_string()),
+            ],
+        }];
+        live.selected = 0;
+
+        assert_eq!(live.expanded, None, "a row started open");
+        live.key(Key::Enter);
+        assert_eq!(live.expanded.as_deref(), Some("fs.write"), "enter did not open the row");
+        // What it says it did, and what the view carries to the screen: the detail rows are on the view or they are
+        // not drawn at all.
+        assert!(live.hint.text().contains("is open"), "{}", live.hint.text());
+        let view = live.view();
+        assert_eq!(view.expanded.as_deref(), Some("fs.write"));
+        assert_eq!(view.tool_rows[0].detail.len(), 2);
+
+        // The same key closes it, so there is no second key to remember.
+        live.key(Key::Enter);
+        assert_eq!(live.expanded, None, "enter did not close the row again");
+        assert!(live.hint.text().contains("closed"), "{}", live.hint.text());
+    }
+
+    #[test]
+    fn the_sections_of_a_tab_are_one_key_apart_and_the_arrows_cross_them() {
+        let (mut live, _desk) = a_window("sections");
+        live.tab = Tab::Policy;
+        live.selected = 0;
+        assert_eq!(live.view().active_section(), Some(0), "the cursor did not start in the first section");
+
+        // `]` puts the cursor at the top of the next section that has rows in it, without walking a path or a pattern.
+        // In this window there are no paths and nothing kept out, so the first `]` lands on the tools: the two empty
+        // sections are stepped over rather than landed on, and the rail says they are empty.
+        for _ in 0..8 {
+            if live.view().active_section() == Some(3) {
+                break;
+            }
+            live.key(Key::Character(']'));
+        }
+        let sections = live.view().sections();
+        assert_eq!(live.view().active_section(), Some(3));
+        assert_eq!(live.selected, sections[3].first);
+        assert!(live.hint.text().contains("unasked"), "{}", live.hint.text());
+        // And at the last section, the same key says so rather than doing nothing.
+        live.key(Key::Character(']'));
+        assert!(live.hint.text().contains("no section that way"), "{}", live.hint.text());
+
+        // `[` comes back, and stops at the first section rather than wrapping to the last.
+        for _ in 0..3 {
+            live.key(Key::Character('['));
+        }
+        assert_eq!(live.view().active_section(), Some(0));
+        assert_eq!(live.selected, 0);
+
+        // The arrows are still one list, so the cursor leaves the first section on its own and the body switches to
+        // whichever section it lands in — which is the next one that has rows in it.
+        let first_rows = live.view().sections()[0].count;
+        for _ in 0..first_rows {
+            live.key(Key::Down);
+        }
+        assert_eq!(live.selected, first_rows);
+        assert_ne!(live.view().active_section(), Some(0), "the arrows did not cross out of the first section");
     }
 
     #[test]

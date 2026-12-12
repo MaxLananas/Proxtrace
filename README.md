@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.8.1. All six phases are built, 497 tests pass with no warnings and one more is opt-in, and the app runs.
+1.8.2. All six phases are built, 501 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -112,9 +112,24 @@ a separate program under a deadline, a job object and an approval list: nothing 
 exact file by its hash. Installs and updates are on their own chain.
 
 **Opened by clicking.** With no arguments and a terminal the program shows the folders it knows and one line for
-making a new one, and comes back to that list when a session ends. A folder named on the command line joins the same
+making a new one, and comes back to that list when a session ends. That list also opens a folder through the system's
+own picker, edits this machine's settings without opening anything, and deletes a folder outright — the folder and
+everything in it, with a word typed first, because there is no undo for that. A folder named on the command line joins the same
 list, so the window and the flags never disagree about which folders exist. Without a terminal it prints the shortest
 command and exits.
+
+**Nothing joins on a correct code alone.** A code proves an agent holds the key it named; it does not prove that
+anybody wants that agent in this folder right now. By default the proof stops at the desk and waits for a person, and a
+refusal makes the agent pair from the beginning. `Admission` in Settings, or `"pairing": "auto"` in the settings file,
+is the one place that is turned off.
+
+**Settings and policy are four sections each, down the left.** Settings was one list of twelve switches that did not
+belong together, and policy was one list of capabilities, paths, patterns and tools that grew until the part somebody
+came to change was off the bottom. Both are now vertical sections with a rail down the left: `[` and `]` step between
+them, the arrows still walk every row, and each section names its own keys. An empty section says so on the rail.
+
+**A tool row opens.** Enter on a tool shows what the one line could not hold: the whole hash the file has now, the hash
+that was approved and when, what a change since then means, and what each capability in its column lets it do.
 
 **What a tool may spend is now a number, not a default.** A session's tools run inside a ceiling that belongs to the
 machine: a gibibyte a process, two altogether, half the processor, thirty two processes, thirty seconds a call. The

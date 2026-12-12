@@ -16,6 +16,7 @@
 pub mod clipboard;
 pub mod limits;
 pub mod notice;
+pub mod picker;
 pub mod term;
 pub mod tree;
 pub mod verbatim;

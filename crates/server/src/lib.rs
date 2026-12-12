@@ -21,7 +21,7 @@ use ask::{Answer, AskDesk};
 use http1::{ParseError, Parsed, Response};
 use proxtrace_core::auth::{self, NonceCache, SignedRequest};
 use proxtrace_core::kernel::{Kernel, KernelError};
-use proxtrace_core::perm::{Mode, ToolPerms};
+use proxtrace_core::perm::{Admission, Mode, ToolPerms};
 use pairing::{Notice, PairingRoom};
 use tools::{capability, ToolHost};
 use proxtrace_core::errors::ToolError;
@@ -72,6 +72,8 @@ pub struct Server {
     perms: Arc<Mutex<ToolPerms>>,
     /// Where an ask waits for its answer. Shared with the window for the same reason.
     desk: AskDesk,
+    /// Whether a correct code is the whole door, or only half of it.
+    admission: Arc<Mutex<Admission>>,
 }
 
 /// Turning thirty two bytes into a key that can check a signature, and back into bytes that can be compared.
@@ -116,6 +118,7 @@ impl Server {
             desk: AskDesk::nobody(
                 "nobody is at the window to answer this, so it was refused rather than allowed",
             ),
+            admission: Arc::new(Mutex::new(Admission::Manual)),
         };
         if admitted {
             // A machine paired yesterday is paired today: the kernel comes up in the state the room is in.
@@ -137,6 +140,16 @@ impl Server {
     /// Which tools run unasked. The value is shared, not copied: the window keeps the same `Arc`.
     pub fn perms(&self) -> Arc<Mutex<ToolPerms>> {
         self.perms.clone()
+    }
+
+    /// Whether a correct code is enough. Shared with the window, which is where a person changes it.
+    pub fn admission(&self) -> Arc<Mutex<Admission>> {
+        self.admission.clone()
+    }
+
+    pub fn admitting(mut self, admission: Arc<Mutex<Admission>>) -> Server {
+        self.admission = admission;
+        self
     }
 
     /// Point this server at a desk and a permission list. Both are shared with whoever built them.
@@ -314,6 +327,34 @@ impl Server {
         }
         match self.room.prove(&code) {
             Ok(agent) => {
+                // A correct code proves the agent is the one the person was talking to. It does not prove the person
+                // wanted it in: that is a second question, and in the default (manual) it is asked here, after the
+                // code and before anything is admitted. A no takes the pairing back off again — the code has been
+                // spent either way, so the agent has to start from the beginning, which is the honest cost of
+                // getting it wrong.
+                let manual = {
+                    let admission = self.admission.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *admission == Admission::Manual
+                };
+                if manual {
+                    let asked = format!("let {} in", agent.name);
+                    let answer = self.desk.raise("pair", &asked, now_ms);
+                    if !answer.is_accept() {
+                        self.room.forget();
+                        self.kernel().set_state(proxtrace_core::session::State::Unpaired);
+                        let _ = self.notices.send(Notice::Refused {
+                            name: agent.name.clone(),
+                            code: "a person refused the admission",
+                        });
+                        let detail = answer.detail("pair");
+                        let body = json!({
+                            "code": codes::POLICY_DENIED,
+                            "detail": detail,
+                            "hint": "the code was right; a person at the machine said no, and the next attempt starts again",
+                        });
+                        return json_response(403, "Forbidden", err(id, now_ms, body));
+                    }
+                }
                 self.kernel().set_state(proxtrace_core::session::State::Admitted);
                 let _ = self.notices.send(Notice::Paired { name: agent.name.clone(), public: agent.public });
                 // The session id goes back with the admission, and this is the only moment it can: every later

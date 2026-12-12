@@ -164,6 +164,10 @@ pub struct ToolRow {
     /// What it does, or what is wrong with it.
     pub note: String,
     pub state: ToolState,
+    /// The rows under this one when it is open: a label and its value. Everything a person would need to decide about
+    /// this tool and cannot fit on one row — the path it is, the hash it has, the hash that was approved, what each
+    /// capability means — collapses to nothing until it is asked for.
+    pub detail: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +209,33 @@ pub struct SettingRow {
     pub name: String,
     pub value: String,
     pub note: String,
+    /// Which vertical section this row belongs to. Settings that have nothing to do with each other sat in one list of
+    /// twelve, which is why nobody could find the one they wanted.
+    pub group: usize,
+}
+
+/// The names of the settings groups, in the order the rail draws them, each with one line saying what it is about.
+pub const SETTING_GROUPS: &[(&str, &str)] = &[
+    ("The window", "what this screen keeps, and whether it moves"),
+    ("Who gets in", "admission, the session, and where the session is reachable"),
+    ("This machine", "the folder, the helper, and a report"),
+    ("Trust and tools", "the release key, the key an agent holds, and what runs"),
+];
+
+/// One vertical section: the name down the left, and the rows that belong to it.
+///
+/// Sections are contiguous, so a section is a name and the index of its first row; where it ends is wherever the next
+/// one starts. That is one number to keep true instead of two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    pub name: String,
+    /// The line under the name that says what the section is about, shown at the top of the body.
+    pub hint: String,
+    pub first: usize,
+    /// How many rows belong to it: up to where the next section starts.
+    pub count: usize,
+    /// Which group of settings this is, for the tab that groups its rows rather than counting them.
+    pub group: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,18 +264,20 @@ pub struct View {
     pub ask: Option<AskRow>,
     /// The note a refusal is being typed into, shown while it is being typed.
     pub ask_typing: bool,
-    /// One line about the folder's own ignore file, so a person can see it was read and what it contributed.
-    pub folder_ignore_note: String,
     /// One line about the folders lent to this session.
     pub lent_note: String,
     pub settings: Vec<SettingRow>,
     pub tool_rows: Vec<ToolRow>,
+    /// The tool whose detail is open, by name rather than by position, because a rescan reorders the list and an open
+    /// row that jumps to another tool is worse than one that closes.
+    pub expanded: Option<String>,
     pub tools: Vec<(String, String)>,
     /// What one tool may use on this machine, in one line, because a ceiling nobody can see is a ceiling nobody can
     /// argue with.
     pub limits: String,
     pub tab: Tab,
     pub selected: usize,
+
     /// One line of last word: what just happened, or what a key would do here.
     pub hint: String,
     /// False when motion is turned off, which stops the marquee dead.
@@ -272,10 +305,10 @@ impl Default for View {
             modes: Vec::new(),
             ask: None,
             ask_typing: false,
-            folder_ignore_note: String::new(),
             lent_note: String::new(),
             settings: Vec::new(),
             tool_rows: Vec::new(),
+            expanded: None,
             tools: Vec::new(),
             limits: String::new(),
             tab: Tab::Session,
@@ -297,6 +330,73 @@ impl View {
             Tab::Policy => self.policy.len() + self.grants.len() + self.ignores.len() + self.modes.len(),
             Tab::Tools => self.tool_rows.len(),
             Tab::Settings => self.settings.len(),
+        }
+    }
+
+    /// The vertical sections of the tab being drawn, in the order the rail draws them.
+    ///
+    /// Empty for the tabs that are one list and should be: a session is a session and a journal is a journal, and
+    /// chopping either up would hide the thing a person opened the tab to read. The two tabs that are chopped up are the
+    /// two that are collections of unrelated switches — policy is capabilities, then paths, then patterns, then tools,
+    /// and settings is the window, then admission, then the machine, then trust — and in both the flat list grew until
+    /// nobody could find the row they wanted.
+    pub fn sections(&self) -> Vec<Section> {
+        match self.tab {
+            Tab::Policy => [
+                ("What may be done", "what an agent may do at all, whatever it goes on to ask"),
+                ("Paths", "one path in the folder, with its own read and write"),
+                ("Kept out", "patterns the agent is never shown"),
+                ("Unasked", "what each tool does without asking"),
+            ]
+            .iter()
+            .zip([self.policy.len(), self.grants.len(), self.ignores.len(), self.modes.len()])
+            .enumerate()
+            .scan(0usize, |first, (group, ((name, hint), count))| {
+                let section = Section { name: name.to_string(), hint: hint.to_string(), first: *first, count, group };
+                *first += count;
+                Some(section)
+            })
+            .collect(),
+            Tab::Settings => {
+                let mut out: Vec<Section> = Vec::new();
+                for (index, row) in self.settings.iter().enumerate() {
+                    if out.last().map(|last: &Section| last.group) != Some(row.group) {
+                        let (name, hint) = SETTING_GROUPS.get(row.group).copied().unwrap_or(("More", ""));
+                        let first = index;
+                        out.push(Section { name: name.to_string(), hint: hint.to_string(), first, count: 0, group: row.group });
+                    }
+                }
+                // A section's count is where the next one starts, so nothing has to be counted twice.
+                for at in 0..out.len() {
+                    let next = out.get(at + 1).map(|section| section.first).unwrap_or(self.settings.len());
+                    out[at].count = next.saturating_sub(out[at].first);
+                }
+                out
+            }
+            Tab::Session | Tab::Journal | Tab::Tools => Vec::new(),
+        }
+    }
+
+    /// Which section the cursor is in. `None` when the tab is not chopped up, which is every tab but two.
+    pub fn active_section(&self) -> Option<usize> {
+        let sections = self.sections();
+        if sections.is_empty() {
+            return None;
+        }
+        let mut found = 0;
+        for (index, section) in sections.iter().enumerate() {
+            if self.selected >= section.first {
+                found = index;
+            }
+        }
+        Some(found)
+    }
+
+    /// Where the rows of one section start and how many there are, so a body can draw that section and nothing else.
+    pub fn section_rows(&self, index: usize) -> (usize, usize) {
+        match self.sections().get(index) {
+            Some(section) => (section.first, section.count),
+            None => (0, 0),
         }
     }
 }

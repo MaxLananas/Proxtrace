@@ -963,6 +963,63 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2l Seven things the screen could not do (added in 1.8.2)
+
+All seven came from use rather than from review, and five of them are about the same failure: a control that exists
+but cannot be found, or cannot be trusted to mean what it says.
+
+**A correct code is not an admission.** The code proves the agent holds the key it named. It does not prove that
+anybody at the machine wants that agent in this folder now — and the old default behaved as though it did. Admission
+is a machine setting with two values, and `manual` is the default:
+
+| value | what a proved code gets | what is recorded |
+| --- | --- | --- |
+| `manual` | the desk is asked, `let <name> in`; refusal forgets the pairing and the next attempt starts again | the question and the answer, with the tool id `pair` |
+| `auto` | the agent is admitted on the code alone | the admission |
+
+A refusal is `403` with the same `POLICY_DENIED` code every other refusal uses, and a hint that says the code was
+right and a person said no, because an agent that reads "denied" as "wrong code" retries the wrong thing.
+
+**The folder is the only place a policy lives.** `.harnessignore` and `.harnessallow` are gone. They were a second
+place to edit one list, they were inside the folder an agent could write to, and the picker that replaced typing a
+path made them unnecessary: the list is in workspace settings, and a path in it arrives from the system's own dialog
+or not at all.
+
+**Paths come from the picker.** `g`, `i` and `o` open the platform's folder or file dialog and take the answer
+relative to the folder. Typing is still there where there is no dialog — every non-Windows platform, and any machine
+where the dialog cannot be opened — but it is the fallback rather than the way in.
+
+**A folder can be deleted, not only forgotten.** `x` forgets that this machine has opened a folder; `D` deletes the
+folder and everything in it, the machine's rules for it, and its place on the list. The word `delete` is typed first
+because there is no undo for this; `proxtrace delete DIR` asks the same question and takes `--yes` from a script. A
+folder within two components of the root is refused even with `--yes`, because that is a command that deletes a disk.
+
+**Settings are reachable before a folder is.** The first screen carries a `Settings` row, with the same switches as
+the tab inside a session: somebody who wants the motion off should not have to open a folder to say so.
+
+**Settings and policy are vertical sections.** Both tabs were one flat list, and both grew: policy was capabilities,
+then paths, then patterns, then tools, and settings was twelve switches in the order they were written. Both are now a
+rail of named sections on the left and one section in the body:
+
+| tab | sections |
+| --- | --- |
+| Policy | What may be done, Paths, Kept out, Unasked |
+| Settings | The window, Who gets in, This machine, Trust and tools |
+
+`[` and `]` step between sections, skipping the empty ones, and an empty section says `(empty)` on the rail. The
+arrows still walk every row of the tab as one list, crossing from one section into the next, because editing a policy
+means moving between them and a mode to change would be a step backwards. Below 88 columns the rail becomes a heading
+over the body: the same facts, one row taller.
+
+**A tool row opens.** Enter on the Tools tab shows the rows underneath, and they are the only place a whole hash is
+written down: the file, its hash now, the hash that was approved and when, what a difference between them means, and
+what the program says it is. Twelve characters of a hash are enough to compare two rows on a screen and not enough to
+compare a file against one somebody published.
+
+**One capitalisation rule.** Labels are capitalised — tabs, sections, capability columns, states, the first word of a
+sentence; values are not — `on`, `off`, `redacted`, `auto`, a tool name, a path, a hash. The tab that had `On` beside
+`off` is the reason it is written here at all, and a test now holds the rule on two tabs at once.
+
 ### 8.2j What a tool does unasked (added in 1.8.0)
 
 The policy answered *what may be done to this folder*. It did not answer the question a person asks before that one:

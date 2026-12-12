@@ -38,7 +38,6 @@ mod toolbox;
 mod toolbox_folder;
 mod trust;
 mod update;
-mod workspace_ignore;
 
 use live::Live;
 use proxtrace_core::audit::Chain;
@@ -70,6 +69,11 @@ proxtrace --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
 proxtrace DIR
     Open one folder to one agent, and show the one window. A folder on its own is the same thing, which
     is what dragging a folder onto the program gives.
+
+proxtrace delete DIR [--yes]
+    Delete a folder this machine has opened, everything in it, and the rules kept for it. Without --yes it
+    says what it would do and stops. There is no undo, and a folder too close to the root of the machine
+    is refused even with --yes.
 
 proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     The same session, printed as lines instead of drawn. For a machine with no terminal.
@@ -215,6 +219,7 @@ fn main() {
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(),
+        Some("delete") => finish(delete_command(&args[1..])),
         Some("report") => finish(report_command(&args[1..])),
         Some("register") => finish(register_command()),
         Some("uninstall") => finish(uninstall_command(&args[1..])),
@@ -332,6 +337,80 @@ fn forget_command() -> i32 {
     }
 }
 
+/// Delete a folder and everything in it, and this machine's memory of it.
+///
+/// The guard is a word rather than a flag, because a flag beside a path is one keystroke from a deletion nobody meant:
+/// `--yes` is accepted for a script that has already decided, and without either the command says what it would do and
+/// stops. There is no undo here — the audit log and the journal are about writes an agent made, not about a person
+/// choosing to end a folder.
+fn delete_command(args: &[String]) -> Result<(), String> {
+    let mut workspace = None;
+    let mut yes = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--workspace" => {
+                workspace = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--yes" => {
+                yes = Some(true);
+                index += 1;
+            }
+            other if other.starts_with('-') => return Err(format!("{} is not a flag this command takes", other)),
+            other => {
+                workspace = Some(other.to_string());
+                index += 1;
+            }
+        }
+    }
+    let workspace = workspace.ok_or("delete needs a folder: proxtrace delete DIR")?;
+    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
+    if !root.is_dir() {
+        return Err(format!("{} is not a folder", workspace));
+    }
+    // A folder that is somebody's home, or a drive root, is refused before the guard: a word typed on autopilot should
+    // not be able to take a whole disk.
+    let depth = root.components().count();
+    if depth <= 2 {
+        return Err(format!(
+            "{} is too close to the root of this machine. this command deletes folders, not machines.",
+            root.display()
+        ));
+    }
+    if yes.is_none() {
+        println!("this would delete {} and everything in it.", shown(&root));
+        println!("that cannot be taken back. run it again with --yes, or delete the folder yourself.");
+        return Ok(());
+    }
+    let files = count_files(&root);
+    std::fs::remove_dir_all(&root).map_err(|e| format!("nothing was deleted: {}", e))?;
+    let dir = paths::app_dir()?;
+    let root_text = shown(&root);
+    match settings::forget_policy(&dir, &root_text) {
+        Ok(()) => println!("deleted: {} ({} files), and the rules kept for it", root_text, files),
+        Err(reason) => println!("deleted: {} ({} files). the rules could not be removed: {}", root_text, files, reason),
+    }
+    println!("if it was on the list this machine opens, it is gone from that too the next time the list is read.");
+    Ok(())
+}
+
+fn count_files(root: &Path) -> usize {
+    let mut total = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else { continue };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stack.push(entry.path()),
+                Ok(_) => total += 1,
+                Err(_) => {}
+            }
+        }
+    }
+    total
+}
+
 struct Options {
     workspace: String,
     helper: Option<String>,
@@ -429,8 +508,9 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
 
     // The folder's own ignore file is read here, into the jail, and merged with the person's list rather than used
     // instead of it: the file can add hiding, never remove it.
-    let from_folder = workspace_ignore::read(&root);
-    let ignoring = workspace_ignore::merge(&policy.ignore, &from_folder);
+    // The folder's own policy is the whole of it: there is no ignore file inside the workspace any more, because the
+    // agent can write there and a list the agent can edit is not a list.
+    let ignoring = policy.ignore.clone();
     // Folders a person lent are read here, once, and the ones that cannot be read fail closed: a line that names a
     // folder which is not there lends nothing, and the window says which line it was.
     let lent = lend::parse(&policy.lend, &root_text);
@@ -501,9 +581,13 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     // effect only after a restart.
     let perms = Arc::new(Mutex::new(ToolPerms::from_map(&policy.tools)));
     let desk = AskDesk::attended();
+    // Whether a correct code is enough. Shared with the window, where the person changes it, and with the server,
+    // which asks the question when it is not.
+    let admission = Arc::new(Mutex::new(settings.pairing));
     let server = Arc::new(Mutex::new(
         Server::new_shared(kernel.clone(), room, &session_id, notices, Box::new(toolbox))
-            .answering_to(desk.clone(), perms.clone()),
+            .answering_to(desk.clone(), perms.clone())
+            .admitting(admission.clone()),
     ));
 
     let port = options.port.or(Some(settings.port)).unwrap_or(0);
@@ -606,6 +690,7 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         perms,
         kernel.clone(),
         agent_name,
+        admission,
     );
     live.apply_policy();
     if let Some(note) = registration_note {

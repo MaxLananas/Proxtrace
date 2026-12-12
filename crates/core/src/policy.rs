@@ -21,6 +21,21 @@ pub enum Cap {
 }
 
 impl Cap {
+    /// What the word means, for a person reading a row rather than a wire.
+    pub fn means(&self) -> &'static str {
+        match self {
+            Cap::Read => "reading files in the folder",
+            Cap::Write => "making and changing files in the folder",
+            Cap::Delete => "removing files from the folder",
+            Cap::Exec => "starting a program in the folder, and waiting for it",
+            Cap::Spawn => "starting a program that keeps going after the call returns",
+            Cap::Kill => "stopping what it started",
+            Cap::Net => "reaching out to the network",
+            Cap::Lend => "using a folder somebody lent to this session",
+            Cap::Env => "reading a few harmless names out of this machine's environment",
+        }
+    }
+
     /// Every capability this build knows about, in the order the window lists them. One function rather than a copy of
     /// the same eight names in every module that needs them.
     pub fn all() -> Vec<Cap> {

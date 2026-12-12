@@ -46,6 +46,10 @@ pub struct Found {
     pub summary: String,
     pub blake3: String,
     pub state: State,
+    /// The hash that was approved, and when. Shown when the row is opened, because "changed" on its own does not say
+    /// what it changed from, and the promise on record is the thing being compared.
+    pub approved_blake3: Option<String>,
+    pub approved_at_ms: Option<u64>,
 }
 
 /// Read the folder without starting anything. Fast enough to do on every rescan and cheap enough to do on a keypress.
@@ -104,7 +108,15 @@ pub fn scan(app_dir: &Path, workspace: &Path, describe_each: bool, limits: JobLi
         } else {
             state
         };
-        found.push(Found { path: text, name, summary, blake3, state });
+        found.push(Found {
+            path: text,
+            name,
+            summary,
+            blake3,
+            state,
+            approved_blake3: held.map(|entry| entry.blake3.clone()),
+            approved_at_ms: held.map(|entry| entry.at_ms),
+        });
     }
     // Approved tools whose file has gone are still facts worth showing: the approval is a promise about a program
     // that is no longer there, and dropping it silently would leave a list that does not match the disk.
@@ -116,6 +128,8 @@ pub fn scan(app_dir: &Path, workspace: &Path, describe_each: bool, limits: JobLi
                 summary: String::new(),
                 blake3: entry.blake3.clone(),
                 state: State::Gone,
+                approved_blake3: Some(entry.blake3.clone()),
+                approved_at_ms: Some(entry.at_ms),
             });
         }
     }
@@ -245,4 +259,62 @@ mod tests {
         a_program(&dir, ".hidden", "x");
         assert!(scan(&dir, &dir, false, JobLimits::default()).is_empty(), "{:?}", scan(&dir, &dir, false, JobLimits::default()));
     }
+}
+
+/// The rows that open under a tool: what the one-line row cannot hold, in the order somebody deciding would want it.
+///
+/// The hash is the whole point of this screen. A person approving a program is approving those exact bytes, so the
+/// value is shown in full — not shortened to twelve characters, which is enough to compare two programs on a screen
+/// and not enough to compare one against a file somebody downloaded.
+pub fn detail(found: &Found) -> Vec<(String, String)> {
+    let mut rows = vec![
+        ("File".to_string(), found.path.clone()),
+        ("Its hash now".to_string(), found.blake3.clone()),
+    ];
+    match (&found.approved_blake3, found.approved_at_ms) {
+        (Some(hash), Some(at)) => {
+            rows.push(("Approved hash".to_string(), hash.clone()));
+            rows.push(("Approved at".to_string(), when(at)));
+            if hash != &found.blake3 {
+                rows.push((
+                    "What that means".to_string(),
+                    "the bytes changed since somebody said yes, so this is a different program and starts as a stranger"
+                        .to_string(),
+                ));
+            }
+        }
+        _ => rows.push((
+            "Approved hash".to_string(),
+            "nothing. it has never been approved, so nothing starts it".to_string(),
+        )),
+    }
+    rows.push(("What it is".to_string(), match found.summary.is_empty() {
+        true => "the program did not say. a tool that will not describe itself cannot be approved".to_string(),
+        false => found.summary.clone(),
+    }));
+    rows
+}
+
+/// A time a person can read. The record keeps milliseconds since the epoch because a clock can be compared; a screen
+/// needs a date.
+fn when(at_ms: u64) -> String {
+    let seconds = at_ms / 1000;
+    let days = seconds / 86_400;
+    let rest = seconds % 86_400;
+    // Civil date from days since the epoch, good for any date this century and every one before it.
+    let (year, month, day) = civil_from_days(days as i64);
+    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", year, month, day, rest / 3600, (rest % 3600) / 60)
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }

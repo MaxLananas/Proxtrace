@@ -4,7 +4,7 @@
 //! measures a terminal, waits for a key, or knows what time it is: given the same view, size and tick it produces
 //! the same bytes, which is what makes the layout testable at all.
 
-use crate::cells::{fit, width};
+use crate::cells::{self, fit, width};
 use crate::frame::Frame;
 use crate::layout::{breakpoint, can_draw, Breakpoint, Size};
 use crate::marquee;
@@ -260,118 +260,236 @@ fn capitalised(text: &str) -> String {
     }
 }
 
-fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
+/// How wide the rail of section names is. Zero when the window cannot afford one: at that width the section's name is
+/// drawn as a heading over its rows instead, which is the same fact in one more row.
+fn rail_width(shape: Breakpoint) -> usize {
+    match shape {
+        Breakpoint::Narrow => 0,
+        Breakpoint::Tiny => 0,
+        // Wide enough for the longest section name with the marker in front of it and the hairline after it, so no
+        // name is ever cut to "Trust and to…" and no name has to be shortened to fit.
+        Breakpoint::Standard => 20,
+        Breakpoint::Wide => 24,
+    }
+}
+
+/// A tab that is a collection of unrelated lists, drawn with its sections down the left and one section at a time in
+/// the body. The rail is what makes the tab navigable: a person can see the four things this tab is about without
+/// scrolling to the bottom of a list that mixes them.
+fn sectioned(
+    frame: &mut Frame,
+    view: &View,
+    shape: Breakpoint,
+    top: usize,
+    height: usize,
+    body: fn(&mut Frame, &View, Breakpoint, usize, usize),
+) {
     if height == 0 {
         return;
     }
+    let rail = rail_width(shape);
+    if rail == 0 || rail + 24 > frame.width() {
+        let mut inner = Frame::new(frame.width(), height);
+        heading(&mut inner, view, 0);
+        if height > 2 {
+            body(&mut inner, view, Breakpoint::Narrow, 2, height - 2);
+        }
+        for row in 0..height {
+            frame.set(top + row, inner.line(row));
+        }
+        return;
+    }
+    let body_width = frame.width() - rail;
+    let mut left = Frame::new(rail, height);
+    let mut right = Frame::new(body_width, height);
+    rail_column(&mut left, view, height);
+    heading(&mut right, view, 0);
+    if height > 2 {
+        body(&mut right, view, shape, 2, height - 2);
+    }
+    for row in 0..height {
+        frame.set(top + row, &format!("{}{}", left.line(row), right.line(row)));
+    }
+}
+
+/// The names of the sections stacked down the left, the one the cursor is in lit. Every line is exactly the rail's
+/// width and ends with a reset, because the body is written straight after it on the same line.
+fn rail_column(frame: &mut Frame, view: &View, height: usize) {
+    let width = frame.width();
+    let active = view.active_section();
+    for (index, section) in view.sections().iter().enumerate() {
+        if index >= height {
+            break;
+        }
+        let here = active == Some(index);
+        let marker = if here { "\u{25b8} " } else { "  " };
+        // A section with nothing in it says so on the rail, because the keys step over it: a person should be able to
+        // see that there is nothing kept out without walking to the place where nothing is.
+        let text = match section.count {
+            0 => format!("{}{} (empty)", marker, capitalised(&section.name)),
+            _ => format!("{}{}", marker, capitalised(&section.name)),
+        };
+        let room = width.saturating_sub(2);
+        let line = format!(
+            "{}{}{}{}\u{2502}{}",
+            if here { BOLD } else { DIM },
+            cells::fit(&text, room),
+            RESET,
+            DIM,
+            RESET
+        );
+        frame.set(index, &line);
+    }
+}
+
+/// The name of the section being drawn, and what it is about, on the body's first line so the rail never has to be
+/// read on its own.
+fn heading(frame: &mut Frame, view: &View, row: usize) {
+    let Some(index) = view.active_section() else { return };
+    let sections = view.sections();
+    let Some(section) = sections.get(index) else { return };
     let columns = frame.width();
-    let cap_width = if shape == Breakpoint::Narrow { 8 } else { 12 };
+    let name = capitalised(&section.name);
+    if columns < 40 {
+        frame.set(row, &format!("{}{}{}", BOLD, cells::fit(&name, columns), RESET));
+        return;
+    }
+    let name_width = name.chars().count().min(columns / 2);
+    frame.compose(
+        row,
+        &[
+            (&format!("{}{}{}", BOLD, name, RESET), name_width + 1),
+            (&format!("{}{}{}", DIM, cells::fit(&section.hint, columns.saturating_sub(name_width + 1)), RESET), columns.saturating_sub(name_width + 1)),
+        ],
+    );
+}
+
+/// The policy tab, in four sections: what an agent may do at all, the paths inside the folder that have their own read
+/// and write, the patterns it is never shown, and what each tool does without asking.
+///
+/// All four were one list, and the list grew until the part a person came to change was four sections down and could
+/// not be found. The cursor still walks all of them — up and down cross from one section into the next — because a
+/// person editing a policy is often moving between them, and having to change mode to do it would be worse.
+fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
+    sectioned(frame, view, shape, top, height, policy_body);
+}
+
+fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize) {
+    if height == 0 {
+        return;
+    }
+    let Some(section) = view.active_section() else { return };
+    let (first, count) = view.section_rows(section);
+    let columns = frame.width();
     let mut row = top;
-    for (index, item) in view.policy.iter().enumerate() {
-        if row >= top + height {
-            return;
+    let end = top + height;
+    match section {
+        // What may be done at all. The decision is a word, and what it means is under it, because "deny" on its own
+        // never told anybody what they had just turned off.
+        0 => {
+            let cap_width = if shape == Breakpoint::Narrow { 8 } else { 12 };
+            for (index, item) in view.policy.iter().enumerate().take(count) {
+                if row >= end {
+                    return;
+                }
+                let focused = view.selected == first + index;
+                let marker = if focused { "\u{25b8} " } else { "  " };
+                let decision = if item.restrictive {
+                    format!("{}{}{}", DIM, capitalised(&item.decision), RESET)
+                } else {
+                    format!("{}{}{}", ACCENT, capitalised(&item.decision), RESET)
+                };
+                frame.compose(
+                    row,
+                    &[(marker, 2), (&capitalised(&item.cap), cap_width), (&decision, columns.saturating_sub(2 + cap_width))],
+                );
+                row += 1;
+            }
+            // What the last one is being read against, since "deny" is only meaningful next to its opposite.
+            if row < end {
+                frame.set(row, &format!("{}r and w switch read and write; the rest are per tool under Unasked{}", DIM, RESET));
+            }
         }
-        let focused = view.selected == index;
-        let marker = if focused { "\u{25b8} " } else { "  " };
-        let decision = if item.restrictive {
-            format!("{}{}{}", DIM, capitalised(&item.decision), RESET)
-        } else {
-            format!("{}{}{}", ACCENT, capitalised(&item.decision), RESET)
-        };
-        frame.compose(
-            row,
-            &[(marker, 2), (&capitalised(&item.cap), cap_width), (&decision, columns.saturating_sub(2 + cap_width))],
-        );
-        row += 1;
-    }
-
-    // Paths inside the folder, each with its own read and write. This is the part of the policy that a person
-    // actually changes while an agent is working, so it is a list you can put the cursor on rather than a sentence.
-    let flags_width = if shape == Breakpoint::Narrow { 0 } else { 5 };
-    let caps = view.policy.len();
-    if !view.grants.is_empty() && row < top + height {
-        frame.set(row, &format!("{}paths inside the folder{}", DIM, RESET));
-        row += 1;
-    }
-    for (index, grant) in view.grants.iter().enumerate() {
-        if row >= top + height {
-            return;
+        // One path inside the folder, with its own read and write.
+        1 => {
+            let flags_width = if shape == Breakpoint::Narrow { 0 } else { 5 };
+            if view.grants.is_empty() && row < end {
+                frame.set(row, &format!("{}no path has its own permission, so the rows above cover the whole folder{}", DIM, RESET));
+                return;
+            }
+            for (index, grant) in view.grants.iter().enumerate().take(count) {
+                if row >= end {
+                    return;
+                }
+                let focused = view.selected == first + index;
+                let marker = if focused { "\u{25b8} " } else { "  " };
+                let path_width = columns.saturating_sub(2 + flags_width);
+                let path = format!("{}{}{}", if focused { ACCENT } else { "" }, cells::fit(&grant.path, path_width), RESET);
+                let flags = format!("{}{}{}", ACCENT, grant.flags(), RESET);
+                frame.compose(row, &[(marker, 2), (&path, path_width), (&flags, flags_width)]);
+                row += 1;
+            }
         }
-        let focused = view.selected == caps + index;
-        let marker = if focused { "\u{25b8} " } else { "  " };
-        let path_width = columns.saturating_sub(2 + flags_width);
-        let path = format!("{}{}{}", if focused { ACCENT } else { "" }, fit(&grant.path, path_width), RESET);
-        let flags = format!("{}{}{}", ACCENT, grant.flags(), RESET);
-        let pieces: Vec<(&str, usize)> = vec![(marker, 2), (&path, path_width), (&flags, flags_width)];
-        frame.compose(row, &pieces);
-        row += 1;
-    }
-
-    let ignore_start = caps + view.grants.len();
-    if !view.ignores.is_empty() && row < top + height {
-        frame.set(row, &format!("{}kept out{}", DIM, RESET));
-        row += 1;
-    }
-    for (index, pattern) in view.ignores.iter().enumerate() {
-        if row >= top + height {
-            return;
+        // Patterns the agent is never shown.
+        2 => {
+            if view.ignores.is_empty() && row < end {
+                frame.set(row, &format!("{}nothing is kept out. i adds a pattern, and the picker fills it in{}", DIM, RESET));
+                return;
+            }
+            for (index, pattern) in view.ignores.iter().enumerate().take(count) {
+                if row >= end {
+                    return;
+                }
+                let focused = view.selected == first + index;
+                let marker = if focused { "\u{25b8} " } else { "  " };
+                frame.set(
+                    row,
+                    &format!(
+                        "{}{}{}{}",
+                        marker,
+                        if focused { ACCENT } else { "" },
+                        cells::fit(pattern, columns.saturating_sub(3)),
+                        RESET
+                    ),
+                );
+                row += 1;
+            }
         }
-        let focused = view.selected == ignore_start + index;
-        let marker = if focused { "\u{25b8} " } else { "  " };
-        frame.set(
-            row,
-            &format!(
-                "{}{}{}{}",
-                marker,
-                if focused { ACCENT } else { "" },
-                fit(pattern, columns.saturating_sub(3)),
-                RESET
-            ),
-        );
-        row += 1;
-    }
-    if view.ignores.is_empty() && row < top + height {
-        frame.set(row, &format!("{}nothing is kept out{}", DIM, RESET));
-        row += 1;
-    }
-
-    // What each tool does without being asked. The whole point of this list is that a person can see, in one place,
-    // everything that could happen while they are not looking.
-    let mode_start = ignore_start + view.ignores.len();
-    if !view.modes.is_empty() && row < top + height {
-        frame.set(row, &format!("{}what each tool does unasked{}", DIM, RESET));
-        row += 1;
-    }
-    let mode_width = if shape == Breakpoint::Narrow { 5 } else { 6 };
-    let name_width = if shape == Breakpoint::Narrow { 14 } else { 18 };
-    for (index, item) in view.modes.iter().enumerate() {
-        if row >= top + height {
-            return;
+        // What each tool does without being asked. The whole point of this list is that a person can see, in one place,
+        // everything that could happen while they are not looking.
+        _ => {
+            let mode_width = if shape == Breakpoint::Narrow { 5 } else { 6 };
+            let name_width = if shape == Breakpoint::Narrow { 14 } else { 18 };
+            if view.modes.is_empty() && row < end {
+                frame.set(row, &format!("{}no tool has said what it does unasked{}", DIM, RESET));
+                return;
+            }
+            for (index, item) in view.modes.iter().enumerate().take(count) {
+                if row >= end {
+                    return;
+                }
+                let focused = view.selected == first + index;
+                let marker = if focused { "\u{25b8} " } else { "  " };
+                // Not capitalised: this is a name an agent types, not a label. `Fs.write` would be a different tool.
+                let name = item.name.clone();
+                let coloured = match item.mode.as_str() {
+                    "deny" => format!("{}{}{}", ACCENT, item.mode, RESET),
+                    "ask" => format!("{}{}{}", BOLD, item.mode, RESET),
+                    _ => format!("{}{}{}", DIM, item.mode, RESET),
+                };
+                let name_cell = format!("{}{}{}", if focused { ACCENT } else { "" }, cells::fit(&name, name_width), RESET);
+                let rest_width = columns.saturating_sub(2 + name_width + mode_width);
+                let rest = format!("{}{}{}", DIM, cells::fit(&item.what, rest_width), RESET);
+                let pieces: Vec<(&str, usize)> =
+                    vec![(marker, 2), (&name_cell, name_width), (&coloured, mode_width), (&rest, rest_width)];
+                frame.compose(row, &pieces);
+                row += 1;
+            }
+            // The two facts under this list belong to it rather than to the tab.
+            if !view.lent_note.is_empty() && row < end {
+                frame.set(row, &format!("{}{}{}", DIM, view.lent_note, RESET));
+            }
         }
-        let focused = view.selected == mode_start + index;
-        let marker = if focused { "\u{25b8} " } else { "  " };
-        // Not capitalised: this is a name an agent types, not a label. `Fs.write` would be a different tool.
-        let name = item.name.clone();
-        let coloured = match item.mode.as_str() {
-            "deny" => format!("{}{}{}", ACCENT, item.mode, RESET),
-            "ask" => format!("{}{}{}", BOLD, item.mode, RESET),
-            _ => format!("{}{}{}", DIM, item.mode, RESET),
-        };
-        let name_cell = format!("{}{}{}", if focused { ACCENT } else { "" }, fit(&name, name_width), RESET);
-        let rest_width = columns.saturating_sub(2 + name_width + mode_width);
-        let rest = format!("{}{}{}", DIM, fit(&item.what, rest_width), RESET);
-        let pieces: Vec<(&str, usize)> =
-            vec![(marker, 2), (&name_cell, name_width), (&coloured, mode_width), (&rest, rest_width)];
-        frame.compose(row, &pieces);
-        row += 1;
-    }
-
-    if !view.folder_ignore_note.is_empty() && row < top + height {
-        frame.set(row, &format!("{}{}{}", DIM, view.folder_ignore_note, RESET));
-        row += 1;
-    }
-    if !view.lent_note.is_empty() && row < top + height {
-        frame.set(row, &format!("{}{}{}", DIM, view.lent_note, RESET));
     }
 }
 
@@ -419,6 +537,35 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
         let borrowed: Vec<(&str, usize)> = pieces.iter().map(|(text, width)| (text.as_str(), *width)).collect();
         frame.compose(row, &borrowed);
         row += 1;
+        // The rows underneath, when this is the tool somebody opened. They are indented under the name so the list
+        // still reads as a list, and they are the only place the whole hash is ever written down.
+        if view.expanded.as_deref() == Some(item.name.as_str()) {
+            let label_width = if shape == Breakpoint::Narrow { 13 } else { 16 };
+            for (label, value) in &item.detail {
+                // A value with newlines in it is several lines of its own, each one under the same label column.
+                for (at, line) in value.split('\n').enumerate() {
+                    if row >= body_end {
+                        break;
+                    }
+                    let room = columns.saturating_sub(4 + label_width);
+                    let name = if at == 0 { label.as_str() } else { "" };
+                    frame.compose(
+                        row,
+                        &[
+                            ("    ", 4),
+                            (&format!("{}{}{}", DIM, fit(name, label_width), RESET), label_width),
+                            (&format!("{}{}{}", BOLD, fit(line, room), RESET), room),
+                        ],
+                    );
+                    row += 1;
+                }
+            }
+            if row < body_end {
+                // A blank line after the detail, so the next tool is not read as part of this one.
+                frame.set(row, "");
+                row += 1;
+            }
+        }
     }
     if view.tool_rows.is_empty() && row < body_end {
         frame.set(row, &format!("{}No tools yet{}", DIM, RESET));
@@ -428,16 +575,24 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
     }
 }
 
+/// The settings tab, in four sections rather than one list of twelve unrelated switches.
 fn settings(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
+    sectioned(frame, view, shape, top, height, settings_body);
+}
+
+fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize) {
     if height == 0 {
         return;
     }
+    let Some(section) = view.active_section() else { return };
+    let (first, count) = view.section_rows(section);
     let columns = frame.width();
-    let name_width = if shape == Breakpoint::Narrow { 12 } else { 20 };
-    let note_width = if shape == Breakpoint::Wide { 30 } else { 0 };
+    let name_width = if shape == Breakpoint::Narrow { 12 } else { 16 };
+    let note_width = if shape == Breakpoint::Wide { 28 } else { 0 };
     let mut row = top;
-    for (index, item) in view.settings.iter().enumerate() {
-        if row >= top + height {
+    let end = top + height;
+    for (index, item) in view.settings.iter().enumerate().skip(first).take(count) {
+        if row >= end {
             return;
         }
         let focused = view.selected == index;
@@ -445,15 +600,26 @@ fn settings(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, heigh
         let value_width = columns.saturating_sub(2 + name_width + note_width);
         let mut pieces: Vec<(String, usize)> = vec![
             (marker.to_string(), 2),
-            (format!("{}{}{}", DIM, item.name, RESET), name_width),
-            (item.value.clone(), value_width),
+            (format!("{}{}{}", DIM, cells::fit(&item.name, name_width), RESET), name_width),
+            (cells::fit(&item.value, value_width), value_width),
         ];
         if note_width > 0 {
-            pieces.push((format!("{}{}{}", DIM, item.note, RESET), note_width));
+            pieces.push((format!("{}{}{}", DIM, cells::fit(&item.note, note_width), RESET), note_width));
         }
         let borrowed: Vec<(&str, usize)> = pieces.iter().map(|(text, width)| (text.as_str(), *width)).collect();
         frame.compose(row, &borrowed);
         row += 1;
+    }
+    // Per section, the keys that change what is in it. One guide for all twelve switches listed keys that did nothing
+    // on the row the person was looking at.
+    let keys = match section {
+        0 => "p privacy   m motion   s sound",
+        1 => "a admission",
+        2 => "h fetch a helper   e write a report",
+        _ => "k type a key   x export   i import   r open the folder this program is in   U uninstall",
+    };
+    if row < end {
+        frame.set(row, &format!("{}{}{}", DIM, keys, RESET));
     }
 }
 
@@ -467,9 +633,9 @@ fn footer(frame: &mut Frame, view: &View, shape: Breakpoint, row: usize) {
         match view.tab {
             Tab::Session => "C copy the note   1-5 Tabs   Up Down move   U take back the last write   Q quit",
             Tab::Journal => "Up Down move   U take back the last write   Q quit",
-            Tab::Policy => "A S D run, ask or deny a tool   R W read and write of a path   G add path   I keep out   X remove   Q quit",
-            Tab::Tools => "A approve   X take off the list   R read the folder again   Q quit",
-            Tab::Settings => "P privacy   M motion   S sound   E report   H fetch a helper   K keys   Q quit",
+            Tab::Policy => "[ ] section   Up Down row   A S D what a tool does   R W read and write   G I X add, keep out, remove   Q quit",
+            Tab::Tools => "Enter open a row for its hash   A approve   X take off the list   R read the folder again   Q quit",
+            Tab::Settings => "[ ] section   P M S A switches   K key   H helper   X export   Q quit",
         }
         .to_string()
     };
@@ -518,6 +684,7 @@ mod tests {
         ];
         view.ignores = vec![".git".to_string(), "node_modules".to_string()];
         view.settings = vec![SettingRow {
+            group: 0,
             name: "privacy".into(),
             value: "redacted".into(),
             note: "secrets are replaced in the log".into(),
@@ -544,6 +711,57 @@ mod tests {
     }
 
     #[test]
+    fn a_label_is_capitalised_and_a_value_is_not_and_the_same_is_true_on_every_tab() {
+        // The rule the whole window follows, in one place: a label somebody reads — a tab, a section, a column of
+        // capabilities, a state — starts with a capital; a value, a tool name, a path and a sentence in the app's own
+        // voice do not. It was not a rule before, which is why the same list had `On` beside `off` and `Read` beside
+        // `read`.
+        let mut view = sample();
+        view.settings = vec![
+            SettingRow { group: 0, name: "Privacy".into(), value: "redacted".into(), note: String::new() },
+            SettingRow { group: 0, name: "Motion".into(), value: "on".into(), note: String::new() },
+            SettingRow { group: 0, name: "Sound".into(), value: "off".into(), note: String::new() },
+        ];
+        view.tab = Tab::Settings;
+        let rows: Vec<String> = {
+            let frame = render(&view, Size::new(100, 30), 0);
+            (0..30).map(|row| cells::plain(frame.line(row))).collect()
+        };
+        for (label, value) in [("Privacy", "redacted"), ("Motion", "on"), ("Sound", "off")] {
+            let row = rows.iter().find(|row| row.contains(label)).unwrap_or_else(|| panic!("{} was not drawn", label));
+            assert!(row.contains(value), "{} should read {}: {:?}", label, value, row);
+            // The value is a value: it is not capitalised, and neither is any other value on the tab.
+            assert!(!row.contains(" On ") && !row.contains(" Off "), "a value was capitalised: {:?}", row);
+        }
+
+        // A section name is a label, so it is capitalised, and the rail marks the one the cursor is in.
+        let rail = rows.iter().find(|row| row.contains("The window")).expect("no rail").clone();
+        assert!(rail.contains("\u{25b8}"), "the rail did not mark where the cursor is: {:?}", rail);
+        assert!(rail.contains('\u{2502}'), "the rail did not draw its own edge: {:?}", rail);
+        for name in view.sections().iter().map(|section| section.name.clone()) {
+            let mut letters = name.chars();
+            let first = letters.next().unwrap();
+            assert!(first.is_uppercase(), "the section {:?} is a label and was not capitalised", name);
+        }
+
+        // A tool name is a name an agent types, so it is never capitalised, and the capability beside it is a label.
+        let mut view = sample();
+        view.tab = Tab::Tools;
+        view.tool_rows = vec![crate::view::ToolRow {
+            name: "fs.write".into(),
+            caps: "write".into(),
+            note: "replace a file whole".into(),
+            state: ToolState::Builtin,
+            detail: Vec::new(),
+        }];
+        let frame = render(&view, Size::new(100, 30), 0);
+        let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("fs.write"), "{}", all);
+        assert!(!all.contains("Fs.write"), "a tool name was capitalised: {}", all);
+        assert!(all.contains("Write"), "the capability column is a label and was not capitalised: {}", all);
+    }
+
+    #[test]
     fn the_policy_tab_shows_paths_with_their_own_read_and_write() {
         let mut view = sample();
         view.tab = Tab::Policy;
@@ -552,19 +770,24 @@ mod tests {
             crate::view::GrantRow { path: "src".into(), read: true, write: true, note: String::new() },
         ];
         view.ignores = vec!["secrets".to_string()];
-        // The cursor is on the second path, which is where `R` and `W` act.
+        // The cursor is on the second path, which is where `R` and `W` act, and which is also the section the body
+        // shows: one section at a time is the whole design.
         view.selected = view.policy.len() + 1;
         let frame = render(&view, Size::new(100, 30), 0);
         let rows: Vec<String> = (0..30).map(|row| cells::plain(frame.line(row))).collect();
         let all = rows.join("\n");
-        assert!(all.contains("paths inside the folder"), "{}", all);
+        // The rail names every section, and the body is the one the cursor is in.
+        assert!(all.contains("Paths"), "the rail did not name the sections:\n{}", all);
+        assert!(all.contains("Kept out"), "the rail did not name the sections:\n{}", all);
+        assert!(all.contains("one path in the folder"), "the section's own line was not drawn:\n{}", all);
         assert!(all.contains("docs") && all.contains("src"), "{}", all);
         // The flags column says which of the two a path has, and the cursor is on the row it acts on.
         let docs_row = rows.iter().find(|row| row.contains("docs")).unwrap();
         assert!(docs_row.contains("R -"), "the read and write flags were not drawn: {:?}", docs_row);
         let src_row = rows.iter().find(|row| row.contains(" src")).unwrap();
         assert!(src_row.contains("\u{25b8}"), "the cursor was not on the selected path: {:?}", src_row);
-        assert!(all.contains("kept out") && all.contains("secrets"), "{}", all);
+        // The other sections' rows are not drawn at all, which is what makes the tab readable.
+        assert!(!all.contains("secrets"), "a row from another section was drawn:\n{}", all);
     }
 
     #[test]
@@ -613,9 +836,11 @@ mod tests {
             crate::view::ModeRow { name: "fs.write".into(), mode: "ask".into(), what: "write a file".into(), changed: false },
             crate::view::ModeRow { name: "fs.delete".into(), mode: "deny".into(), what: "delete a file".into(), changed: true },
         ];
+        // The cursor is in the last section, which is the one that draws when it is there.
+        view.selected = view.policy.len() + view.grants.len() + view.ignores.len() + 1;
         let frame = render(&view, Size::new(100, 30), 0);
         let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("what each tool does unasked"), "{}", all);
+        assert!(all.contains("what each tool does without asking"), "{}", all);
         // The names are the names an agent types, so they are not capitalised.
         assert!(all.contains("fs.write"), "{}", all);
         assert!(!all.contains("Fs.write"), "{}", all);

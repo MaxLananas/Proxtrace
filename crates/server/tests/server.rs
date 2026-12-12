@@ -1294,3 +1294,103 @@ fn two_questions_are_asked_one_at_a_time_oldest_first() {
     assert!(desk.answer(next.id, Answer::Accept));
     assert_eq!(two.join().unwrap().status, 200);
 }
+
+// -------------------------------------------------------------------------------------------------------------
+// Admission: a correct code gets an agent to the door, and a person decides whether it comes in.
+// -------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_correct_code_is_not_enough_when_a_person_still_has_to_let_the_agent_in() {
+    use proxtrace_core::perm::Admission;
+    let (server, key, inbox, _base, root) = unpaired("admit-manual");
+    let desk = AskDesk::attended();
+    let admission = std::sync::Arc::new(std::sync::Mutex::new(Admission::Manual));
+    let mut server = server.answering_to(desk.clone(), std::sync::Arc::new(std::sync::Mutex::new(ToolPerms::new())));
+    server = server.admitting(admission);
+
+    // Ask, and take the code off the screen the way a person would.
+    let response = server.handle(&pair_envelope(&key, "/px1/pair/begin", br#"{"name":"guest"}"#, "a1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let code = match inbox.recv().expect("a notice") {
+        Notice::Asking { code, .. } => code,
+        other => panic!("expected a code, got {:?}", other),
+    };
+    // The proof waits for a person now, so it goes on its own thread.
+    let server = std::sync::Arc::new(std::sync::Mutex::new(server));
+    let holder = server.clone();
+    let wire = pair_envelope(&key, "/px1/pair/prove", format!(r#"{{"code":"{}"}}"#, code).as_bytes(), "a2");
+    let waiting = std::thread::spawn(move || holder.lock().unwrap().handle(&wire, NOW));
+    let ask = loop {
+        if let Some(ask) = desk.head() {
+            break ask;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(ask.tool, "pair");
+    assert_eq!(ask.line(), "pair wants to let guest in");
+    assert!(desk.answer(ask.id, Answer::DenyNote("not this one".to_string())));
+    let refused = waiting.join().unwrap();
+    assert_eq!(refused.status, 403);
+    let body = body_of(&refused);
+    assert_eq!(body["error"]["code"], codes::POLICY_DENIED);
+    assert!(body["error"]["detail"].as_str().unwrap_or("").contains("not this one"), "{:?}", body["error"]);
+    // And nothing was admitted: the folder is not open to that key.
+    let after = server.lock().unwrap().handle(&envelope(&key, "POST", "/px1/fs/list", &read_body("."), NOW, "a3"), NOW);
+    assert_eq!(after.status, 401, "a refused agent was let in: {:?}", body_of(&after));
+    let _ = root;
+}
+
+#[test]
+fn a_person_letting_the_agent_in_admits_it_with_the_code_it_proved() {
+    use proxtrace_core::perm::Admission;
+    let (server, key, inbox, base, root) = unpaired("admit-yes");
+    let desk = AskDesk::attended();
+    let mut server = server
+        .answering_to(desk.clone(), std::sync::Arc::new(std::sync::Mutex::new(ToolPerms::new())))
+        .admitting(std::sync::Arc::new(std::sync::Mutex::new(Admission::Manual)));
+    server.handle(&pair_envelope(&key, "/px1/pair/begin", br#"{"name":"guest"}"#, "b1"), NOW);
+    let code = match inbox.recv().expect("a notice") {
+        Notice::Asking { code, .. } => code,
+        other => panic!("expected a code, got {:?}", other),
+    };
+    let server = std::sync::Arc::new(std::sync::Mutex::new(server));
+    let wire = pair_envelope(&key, "/px1/pair/prove", format!(r#"{{"code":"{}"}}"#, code).as_bytes(), "b2");
+    let holder = server.clone();
+    let waiting = std::thread::spawn(move || holder.lock().unwrap().handle(&wire, NOW));
+    for _ in 0..600 {
+        if desk.head().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let ask = desk.head().expect("a person should be asked");
+    assert!(desk.answer(ask.id, Answer::Accept));
+    let admitted = waiting.join().unwrap();
+    assert_eq!(admitted.status, 200, "{:?}", body_of(&admitted));
+    assert_eq!(body_of(&admitted)["result"]["state"], "admitted");
+    assert!(body_of(&admitted)["result"]["session"].is_string(), "the session id is how the agent signs");
+    let listed = server.lock().unwrap().handle(&envelope(&key, "POST", "/px1/fs/list", &read_body("."), NOW, "b3"), NOW);
+    assert_eq!(listed.status, 200, "{:?}", body_of(&listed));
+    let _ = (base, root);
+}
+
+#[test]
+fn a_folder_that_said_auto_admits_on_the_code_alone_and_asks_nobody() {
+    use proxtrace_core::perm::Admission;
+    let (server, key, inbox, _base, _root) = unpaired("admit-auto");
+    let desk = AskDesk::attended();
+    let mut server = server
+        .answering_to(desk.clone(), std::sync::Arc::new(std::sync::Mutex::new(ToolPerms::new())))
+        .admitting(std::sync::Arc::new(std::sync::Mutex::new(Admission::Auto)));
+    server.handle(&pair_envelope(&key, "/px1/pair/begin", br#"{"name":"guest"}"#, "c1"), NOW);
+    let code = match inbox.recv().expect("a notice") {
+        Notice::Asking { code, .. } => code,
+        other => panic!("expected a code, got {:?}", other),
+    };
+    let proved = server.handle(
+        &pair_envelope(&key, "/px1/pair/prove", format!(r#"{{"code":"{}"}}"#, code).as_bytes(), "c2"),
+        NOW,
+    );
+    assert_eq!(proved.status, 200, "{:?}", body_of(&proved));
+    assert!(desk.head().is_none(), "auto means auto: nobody should have been asked");
+}
