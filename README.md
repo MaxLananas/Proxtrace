@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.2.0. All six phases are built, 350 tests pass with no warnings and one more is opt-in, and the app runs.
+1.3.0. All six phases are built, 373 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -116,7 +116,23 @@ making a new one, and comes back to that list when a session ends. A folder name
 list, so the window and the flags never disagree about which folders exist. Without a terminal it prints the shortest
 command and exits.
 
-**Does not exist yet, on purpose.** A release key, so an update that arrives with a signed manifest is refused
+**Ten tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.stat`, `fs.write`, `fs.edit`,
+`fs.mkdir`, `fs.delete`, `undo`, `sys.info` and `self`, each admitted through the same policy, audited before it acts,
+and journalled when it destroys something. `fs.edit` is the surgical one: it refuses unless the text it is told to
+replace appears exactly as often as it was told, because an agent that meant one place and hit four is the failure
+that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
+to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
+programs start with every session, with no flags, which is what makes the double-clicked program have tools.
+
+**The tunnel helper is fetched from the window**, not only from a command: `h` on the folder list, and `h` on the
+settings tab, download Cloudflare's release for the platform, hash it, show the hash and install it. Without a helper
+nothing outside the machine can reach it, so the window says that in the warning colour and offers the key rather than
+leaving it to a command nobody knows about.
+
+**Does not exist yet, on purpose.** Most of the tool surface the specification lists beyond the ten above: process control, the clipboard, the registry,
+`net.dial`, screenshots, a filesystem watcher, and shell execution. There are no notifications or do-not-disturb
+either — the pairing code is drawn in the window, which is the one event that has to reach a person. A release key, so
+an update that arrives with a signed manifest is refused
 (`notes/DECISION-RECORD.md`, D-89, D-93 and D-99); the plain road below checks a published hash instead and says
 that this is not a signature. A sandbox: a tool you approve runs with
 your full rights, which is why approving one asks you to read it first. And Windows execution: the `.exe` is

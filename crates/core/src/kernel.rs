@@ -29,6 +29,32 @@ pub enum GuardedError {
 
 /// The platform boundary. This is where Win32 lands, and the only place it does.
 /// The kernel runs on the server thread, so the platform has to be able to travel there with it.
+/// What is at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// What a path turned out to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub path: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// What an edit did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub path: String,
+    pub places: u32,
+    pub bytes: usize,
+    /// Bytes removed by the edit; negative when it added more than it took away.
+    pub delta: i64,
+}
+
+
 pub trait Platform: Send {
     /// Where a file actually ended up, resolved from an open handle on Windows. The second half of the folder
     /// line depends on this, because a junction or a symlink passes the lexical half and still escapes.
@@ -59,6 +85,19 @@ pub trait Platform: Send {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.kind().to_string()),
         }
+    }
+
+    /// Size and kind of whatever is at a path, without reading it. Separate from `read` because an agent asking
+    /// "how big is this" should not pull a hundred megabytes through the session to find out.
+    fn metadata(&self, absolute: &str) -> Result<Info, String> {
+        let meta = std::fs::metadata(absolute).map_err(|e| e.kind().to_string())?;
+        Ok(Info { size: meta.len(), is_dir: meta.is_dir() })
+    }
+
+    /// Make a folder, and anything missing above it. The caller has already checked that the path is inside the
+    /// workspace; this is the act, not the decision.
+    fn create_dir(&self, absolute: &str) -> Result<(), String> {
+        std::fs::create_dir_all(absolute).map_err(|e| e.kind().to_string())
     }
 
     /// Remove a file. Undoing a write that created a file means taking it away again. Removing a path removes the
@@ -164,6 +203,10 @@ pub enum KernelError {
     Journal(String),
     /// Nothing left to take back. Not an error in the machine, a state of the session.
     NothingToUndo,
+    /// The edit does not describe one place in the file: the text was not there, or it was there more than once.
+    /// Named separately because "your search text appears four times" is the difference between an agent that fixes
+    /// itself and one that guesses.
+    Ambiguous(String),
 }
 
 impl KernelError {
@@ -180,6 +223,7 @@ impl KernelError {
             KernelError::Audit(_) => "px1.audit.unavailable",
             KernelError::Journal(_) => "px1.journal.unavailable",
             KernelError::NothingToUndo => "px1.undo.nothing",
+            KernelError::Ambiguous(_) => "px1.fs.no_single_match",
         }
     }
 }
@@ -378,6 +422,131 @@ impl Kernel {
         let entries = self.platform.list(&joined).map_err(KernelError::Platform)?;
         let _ = self.chain.finish(at_ms, "list.done", &format!("{} entries", entries.len()));
         Ok(entries)
+    }
+
+    /// What is at a path: size, and whether it is a folder. Read-only, so it is admitted as a read and costs a unit
+    /// like any other act — a session that can stat ten thousand files is a session doing ten thousand things.
+    pub fn stat(&mut self, at_ms: u64, requested: &str) -> Result<Stat, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "stat", requested, Cap::Read)?;
+        self.chain.begin(at_ms, "stat.intent", requested).map_err(KernelError::Audit)?;
+        let info = match self.platform.metadata(&joined) {
+            Ok(info) => info,
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "stat.failed", &reason);
+                return Err(KernelError::Platform(reason));
+            }
+        };
+        let _ = self.chain.finish(at_ms, "stat.done", &format!("{} bytes, folder: {}", info.size, info.is_dir));
+        Ok(Stat { path: requested.to_string(), size: info.size, is_dir: info.is_dir })
+    }
+
+    /// A folder, and any folders above it that are missing, inside the workspace. Admitted as a write because a
+    /// folder is a thing this session made in somebody's disk.
+    pub fn make_dir(&mut self, at_ms: u64, requested: &str) -> Result<(), KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "mkdir", requested, Cap::Write)?;
+        self.chain.begin(at_ms, "mkdir.intent", requested).map_err(KernelError::Audit)?;
+        match self.platform.create_dir(&joined) {
+            Ok(()) => {
+                let _ = self.chain.finish(at_ms, "mkdir.done", requested);
+                Ok(())
+            }
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "mkdir.failed", &reason);
+                Err(KernelError::Platform(reason))
+            }
+        }
+    }
+
+    /// Replace one piece of text with another, and only when the piece appears exactly as many times as the caller
+    /// says it does. This is the operation an agent needs for a surgical change to a file, and it is deliberately the
+    /// strictest one here: a replace that happens in four places when the agent meant one is not a small bug.
+    ///
+    /// It is a read and then a write, which means it costs two units of the budget and appears in the record twice.
+    /// That is honest: an edit really is both, and pretending otherwise would hide the read from the log.
+    pub fn edit(
+        &mut self,
+        at_ms: u64,
+        requested: &str,
+        find: &str,
+        replace: &str,
+        expected: Option<u32>,
+    ) -> Result<Edit, KernelError> {
+        if find.is_empty() {
+            return Err(KernelError::Ambiguous("there is nothing to look for: the search text is empty".to_string()));
+        }
+        let before = self.read(at_ms, requested)?;
+        let text = match String::from_utf8(before.clone()) {
+            Ok(text) => text,
+            Err(_) => {
+                let _ = self.chain.finish(at_ms, "edit.refused", "the file is not text");
+                return Err(KernelError::Platform(
+                    "this file is not text, so it cannot be edited by matching text".to_string(),
+                ));
+            }
+        };
+        let found = text.matches(find).count() as u32;
+        let wanted = expected.unwrap_or(1);
+        if found != wanted {
+            let reason = if found == 0 {
+                format!("the text to replace is not in this file, so nothing was changed")
+            } else {
+                format!(
+                    "the text to replace appears {} times and this asked for {}. nothing was changed: give a longer piece of text, or set count to {}.",
+                    found, wanted, found
+                )
+            };
+            let _ = self.chain.begin(at_ms, "edit.refused", &format!("{} ({})", reason, requested));
+            return Err(KernelError::Ambiguous(reason));
+        }
+        let after = text.replacen(find, replace, found as usize);
+        let removed = before.len() as i64 - after.len() as i64;
+        self.write(at_ms, requested, after.as_bytes())?;
+        let _ = self.chain.begin(at_ms, "edit.done", &format!("{} ({} places, {} bytes)", requested, found, after.len()));
+        Ok(Edit { path: requested.to_string(), places: found, bytes: after.len(), delta: removed })
+    }
+
+    /// Delete one file, journalled first. Undo puts the bytes back, which is the only reason this is allowed to exist
+    /// in a program whose whole claim is that nothing it does is final.
+    pub fn delete(&mut self, at_ms: u64, requested: &str) -> Result<u64, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "delete", requested, Cap::Delete)?;
+        self.chain
+            .begin(at_ms, "delete.intent", requested)
+            .map_err(KernelError::Audit)?;
+
+        // The bytes are read before the file is removed, and the journal is flushed, so a crash in between leaves a
+        // file that can still be put back rather than one that cannot.
+        let previous = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
+            Ok(bytes) => bytes,
+            Err(GuardedError::Outside) => {
+                let _ = self.chain.finish(at_ms, "delete.refused", "resolved outside the workspace");
+                return Err(KernelError::OutsideRoot);
+            }
+            Err(_) => {
+                let reason = "there is nothing readable there, so nothing was deleted";
+                let _ = self.chain.finish(at_ms, "delete.refused", reason);
+                return Err(KernelError::Platform(reason.to_string()));
+            }
+        };
+        let entry = match self.journal.capture(at_ms, requested, Some(&previous)) {
+            Ok(entry) => entry,
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "delete.refused", &reason);
+                return Err(KernelError::Journal(reason));
+            }
+        };
+        let _ = self.chain.begin(at_ms, "delete.journalled", &entry.summary());
+        if let Err(reason) = self.platform.remove(&joined) {
+            let _ = self.chain.finish(at_ms, "delete.failed", &reason);
+            return Err(KernelError::Platform(reason));
+        }
+        let _ = self.chain.finish(at_ms, "delete.done", requested);
+        Ok(previous.len() as u64)
     }
 
     /// A tool call is an act with no file of its own: the gate, the budget, the policy decision and the audit line

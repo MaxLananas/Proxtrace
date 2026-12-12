@@ -164,6 +164,13 @@ impl proxtrace_core::kernel::Platform for ThisMachine {
     /// translate them. Forgetting one is invisible until it matters: a missing file looks absent, and a file that
     /// exists looks absent too, which is how a journal entry ends up saying "there was nothing here" about a file
     /// that was there.
+    fn metadata(&self, absolute: &str) -> Result<proxtrace_core::kernel::Info, String> {
+        let meta = std::fs::metadata(absolute.replace('\\', "/")).map_err(|e| e.kind().to_string())?;
+        Ok(proxtrace_core::kernel::Info { size: meta.len(), is_dir: meta.is_dir() })
+    }
+    fn create_dir(&self, absolute: &str) -> Result<(), String> {
+        std::fs::create_dir_all(absolute.replace('\\', "/")).map_err(|e| e.kind().to_string())
+    }
     fn exists(&self, absolute: &str) -> Result<bool, String> {
         match std::fs::metadata(absolute.replace('\\', "/")) {
             Ok(_) => Ok(true),

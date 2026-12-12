@@ -767,3 +767,159 @@ fn a_write_is_refused_when_it_cannot_be_made_reversible() {
     std::fs::remove_dir_all(&base).ok();
     let _ = root;
 }
+
+/// The tools an agent needs to work without falling back to a shell: ask what a path is, make a folder, change one
+/// piece of text, and delete a file that can still come back.
+#[test]
+fn a_stat_says_what_is_there_without_reading_it() {
+    let (mut server, key, base, root) = server_for("stat", read_write_policy());
+    let body = read_body("hello.txt");
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/stat", &body, NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let answer = body_of(&response);
+    assert_eq!(answer["result"]["size"], 24);
+    assert_eq!(answer["result"]["dir"], false);
+    assert_eq!(answer["result"]["path"], "hello.txt");
+
+    let folder = server.handle(&envelope(&key, "POST", "/px1/fs/stat", &read_body("."), NOW, "n2"), NOW);
+    assert_eq!(folder.status, 200, "{:?}", body_of(&folder));
+    assert_eq!(body_of(&folder)["result"]["dir"], true);
+    let _ = root;
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_made_folder_is_a_folder_and_it_cannot_be_made_outside() {
+    let (mut server, key, base, root) = server_for("mkdir", read_write_policy());
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/mkdir", &read_body("notes/deep"), NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert!(std::path::Path::new(&root).join("notes/deep").is_dir());
+
+    let escape = server.handle(&envelope(&key, "POST", "/px1/fs/mkdir", &read_body("../outside"), NOW, "n2"), NOW);
+    assert_eq!(escape.status, 403, "a folder was made outside the workspace: {:?}", body_of(&escape));
+    // Either half of the folder line refusing is a refusal: one is a path that walks out, the other a path that
+    // resolves out. The code names which, and both are correct.
+    let code = body_of(&escape)["error"]["code"].as_str().unwrap_or("").to_string();
+    assert!(
+        code == "px1.jail.outside_root" || code == "px1.jail.parent_escape",
+        "{} was not a jail refusal",
+        code
+    );
+    assert!(!std::path::Path::new(&root).parent().unwrap().join("outside").exists());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// The surgical edit, and the two ways it refuses: text that is not there, and text that is there more than once when
+/// one place was asked for.
+#[test]
+fn an_edit_changes_one_place_or_nothing_at_all() {
+    let (mut server, key, base, root) = server_for("edit", read_write_policy());
+    let file = std::path::Path::new(&root).join("hello.txt");
+    std::fs::write(&file, "alpha\nbeta\nalpha\n").unwrap();
+
+    // Two places, one asked for: refused, and the file is untouched.
+    let body = br#"{"path":"hello.txt","find":"alpha","replace":"gamma"}"#.to_vec();
+    let refused = server.handle(&envelope(&key, "POST", "/px1/fs/edit", &body, NOW, "n1"), NOW);
+    assert_eq!(refused.status, 409, "{:?}", body_of(&refused));
+    assert_eq!(body_of(&refused)["error"]["code"], "px1.fs.no_single_match");
+    assert!(body_of(&refused)["error"]["detail"].as_str().unwrap().contains("appears 2 times"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "alpha\nbeta\nalpha\n");
+
+    // Two places, two asked for: done, and it says how many.
+    let body = br#"{"path":"hello.txt","find":"alpha","replace":"gamma","count":2}"#.to_vec();
+    let done = server.handle(&envelope(&key, "POST", "/px1/fs/edit", &body, NOW, "n2"), NOW);
+    assert_eq!(done.status, 200, "{:?}", body_of(&done));
+    assert_eq!(body_of(&done)["result"]["places"], 2);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "gamma\nbeta\ngamma\n");
+
+    // Text that is not there at all: refused, and the reason says so rather than pretending it succeeded.
+    let body = br#"{"path":"hello.txt","find":"delta","replace":"epsilon"}"#.to_vec();
+    let missing = server.handle(&envelope(&key, "POST", "/px1/fs/edit", &body, NOW, "n3"), NOW);
+    assert_eq!(missing.status, 409);
+    assert!(body_of(&missing)["error"]["detail"].as_str().unwrap().contains("not in this file"));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_deleted_file_is_gone_from_the_disk_and_back_after_an_undo() {
+    // A journal that keeps what it recorded, because the point of this test is that undo really puts the bytes back.
+    let base = temp_root("delete");
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[7u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let journal = proxtrace_journal::Journal::open(&base.join("journal"), 32).unwrap();
+    let mut kernel = Kernel::new(
+        Jail::new(&root, cfg!(windows)),
+        Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Delete),
+        Chain::new(Box::new(VecSink::default())),
+        Box::new(ThisMachine),
+        100,
+        journal,
+    );
+    kernel.set_state(State::Admitted);
+    let mut server = Server::new(kernel, room, SESSION, notices, Box::new(FakeHost::default()));
+    let file = std::path::Path::new(&root).join("hello.txt");
+    assert!(file.exists());
+
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &read_body("hello.txt"), NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["bytes"], 24);
+    assert!(!file.exists(), "the file is still there");
+
+    // The delete was journalled before it happened, so the journal can put the bytes back.
+    let undo = server.handle(&envelope(&key, "POST", "/px1/undo", b"", NOW, "n2"), NOW);
+    assert_eq!(undo.status, 200, "{:?}", body_of(&undo));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello from the workspace");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn deleting_needs_the_delete_capability_and_not_merely_write() {
+    let (mut server, key, base, _root) = server_for("nodelete", read_write_policy());
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &read_body("hello.txt"), NOW, "n1"), NOW);
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], codes::POLICY_DENIED);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// An agent that asks what it can do gets the truth: the capabilities, the budget, the tools that exist, and the
+/// machine's shape without anything about the person on it.
+#[test]
+fn a_session_can_say_what_it_is_capable_of() {
+    let (mut server, key, base, _root) = server_for("self", read_write_policy());
+    let response = server.handle(&envelope(&key, "GET", "/px1/self", b"", NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let answer = body_of(&response);
+    let result = &answer["result"];
+    assert_eq!(result["session"], SESSION);
+    assert_eq!(result["state"], "admitted");
+    assert_eq!(result["caps"]["read"], "allow");
+    assert_eq!(result["caps"]["write"], "allow");
+    assert_eq!(result["caps"]["delete"], "deny");
+    assert_eq!(result["caps"]["net"], "deny");
+    // The catalogue is the tools that exist, and it is not empty.
+    let builtin = result["builtin"].as_array().expect("a list of built-in tools");
+    assert!(builtin.len() >= 10, "{:?}", builtin);
+    let names: Vec<&str> = builtin.iter().filter_map(|tool| tool["name"].as_str()).collect();
+    for expected in ["fs.read", "fs.write", "fs.edit", "fs.stat", "fs.mkdir", "fs.delete", "undo", "self"] {
+        assert!(names.contains(&expected), "{} is missing from {}", expected, names.join(", "));
+    }
+    assert!(result["left"].as_u64().unwrap_or(0) > 0);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn sys_info_says_what_the_machine_is_and_nothing_about_the_person_on_it() {
+    let (mut server, key, base, _root) = server_for("sysinfo", read_write_policy());
+    let response = server.handle(&envelope(&key, "GET", "/px1/sys/info", b"", NOW, "n1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    let result = body_of(&response)["result"].clone();
+    assert_eq!(result["os"], std::env::consts::OS);
+    assert_eq!(result["arch"], std::env::consts::ARCH);
+    assert!(result["cpus"].as_u64().unwrap_or(0) >= 1);
+    // No path, no workspace name, no token. The fields that exist are the ones listed here.
+    let keys: Vec<&str> = result.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys.len(), 5, "{:?}", keys);
+    std::fs::remove_dir_all(&base).ok();
+}

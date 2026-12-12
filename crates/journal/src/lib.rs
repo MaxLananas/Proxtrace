@@ -183,11 +183,14 @@ impl Journal {
         match &entry.previous {
             Previous::Absent => Ok(Restore::Remove),
             Previous::Content { hash, blob, size } => {
-                let bytes = match &self.dir {
-                    Some(dir) => std::fs::read(dir.join(blob))
-                        .map_err(|e| format!("the contents of {} are missing: {}", id, e))?,
-                    None => Vec::new(),
+                let Some(dir) = &self.dir else {
+                    return Err(format!(
+                        "{} was recorded in a journal that keeps no contents, so it cannot be put back",
+                        id
+                    ));
                 };
+                let bytes = std::fs::read(dir.join(blob))
+                    .map_err(|e| format!("the contents of {} are missing: {}", id, e))?;
                 if bytes.len() as u64 != *size {
                     return Err(format!("the contents of {} are not the size they were", id));
                 }

@@ -10,12 +10,13 @@ pub enum Tab {
     Session,
     Journal,
     Policy,
+    Tools,
     Settings,
 }
 
 impl Tab {
-    pub fn all() -> [Tab; 4] {
-        [Tab::Session, Tab::Journal, Tab::Policy, Tab::Settings]
+    pub fn all() -> [Tab; 5] {
+        [Tab::Session, Tab::Journal, Tab::Policy, Tab::Tools, Tab::Settings]
     }
 
     pub fn title(&self) -> &'static str {
@@ -23,6 +24,7 @@ impl Tab {
             Tab::Session => "Session",
             Tab::Journal => "Journal",
             Tab::Policy => "Policy",
+            Tab::Tools => "Tools",
             Tab::Settings => "Settings",
         }
     }
@@ -31,7 +33,8 @@ impl Tab {
         match self {
             Tab::Session => Tab::Journal,
             Tab::Journal => Tab::Policy,
-            Tab::Policy => Tab::Settings,
+            Tab::Policy => Tab::Tools,
+            Tab::Tools => Tab::Settings,
             Tab::Settings => Tab::Session,
         }
     }
@@ -41,7 +44,8 @@ impl Tab {
             Tab::Session => Tab::Settings,
             Tab::Journal => Tab::Session,
             Tab::Policy => Tab::Journal,
-            Tab::Settings => Tab::Policy,
+            Tab::Tools => Tab::Policy,
+            Tab::Settings => Tab::Tools,
         }
     }
 
@@ -50,7 +54,8 @@ impl Tab {
             Tab::Session => 0,
             Tab::Journal => 1,
             Tab::Policy => 2,
-            Tab::Settings => 3,
+            Tab::Tools => 3,
+            Tab::Settings => 4,
         }
     }
 }
@@ -96,6 +101,51 @@ pub struct PolicyRow {
     pub restrictive: bool,
 }
 
+/// One row of the tools tab: a built-in tool, or a program in the tools folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolRow {
+    pub name: String,
+    /// The capabilities it needs, as words.
+    pub caps: String,
+    /// What it does, or what is wrong with it.
+    pub note: String,
+    pub state: ToolState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolState {
+    /// Compiled in, always available.
+    Builtin,
+    /// A program in the folder, approved at its current hash.
+    Ready,
+    /// A program in the folder that nobody has approved.
+    NeedsApproval,
+    /// Approved once; the bytes have changed since.
+    Changed,
+    /// The program is not there any more.
+    Missing,
+    /// The file is there and is not a tool.
+    NotATool,
+}
+
+impl ToolState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ToolState::Builtin => "built in",
+            ToolState::Ready => "ready",
+            ToolState::NeedsApproval => "needs approval",
+            ToolState::Changed => "changed since approval",
+            ToolState::Missing => "gone from the folder",
+            ToolState::NotATool => "not a tool",
+        }
+    }
+
+    /// Whether this row is a program a person has to decide about, which is what the cursor may land on.
+    pub fn is_custom(&self) -> bool {
+        !matches!(self, ToolState::Builtin)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingRow {
     pub name: String,
@@ -119,6 +169,7 @@ pub struct View {
     pub policy: Vec<PolicyRow>,
     pub ignores: Vec<String>,
     pub settings: Vec<SettingRow>,
+    pub tool_rows: Vec<ToolRow>,
     pub tools: Vec<(String, String)>,
     pub tab: Tab,
     pub selected: usize,
@@ -145,6 +196,7 @@ impl Default for View {
             policy: Vec::new(),
             ignores: Vec::new(),
             settings: Vec::new(),
+            tool_rows: Vec::new(),
             tools: Vec::new(),
             tab: Tab::Session,
             selected: 0,
@@ -161,6 +213,7 @@ impl View {
             Tab::Session => self.feed.len(),
             Tab::Journal => self.journal.len(),
             Tab::Policy => self.policy.len(),
+            Tab::Tools => self.tool_rows.len(),
             Tab::Settings => self.settings.len(),
         }
     }

@@ -12,10 +12,12 @@
 //! What this does not do is guess. It never opens a folder you did not pick, never creates one without a name you
 //! typed, and never touches a folder it only knows about because it is on a list.
 
+use crate::fetch::{self, Helper, Progress};
 use proxtrace_screen::cells;
 use proxtrace_screen::layout::{can_draw, Size};
 use proxtrace_screen::{Frame, Key, Panel};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 
 /// The list of folders this machine has opened, and which was open last. Small enough to be read and repaired by hand,
 /// which is the point of a file this app keeps about itself.
@@ -59,6 +61,11 @@ enum Mode {
 
 pub struct Launcher {
     app_dir: PathBuf,
+    helper: Helper,
+    /// The fetch, while one is running. The window keeps drawing and polls this; it never waits on a socket.
+    fetching: Option<Receiver<Progress>>,
+    /// What the fetch has said so far, so the status line can name the step rather than a spinner and a shrug.
+    progress: Option<Progress>,
     /// Where a new folder goes unless the person types a full path.
     home_for_new: PathBuf,
     history: History,
@@ -81,6 +88,9 @@ impl Launcher {
         };
         Launcher {
             app_dir: app_dir.to_path_buf(),
+            helper: fetch::status(app_dir),
+            fetching: None,
+            progress: None,
             home_for_new,
             history,
             selected,
@@ -164,6 +174,7 @@ impl Launcher {
                 }
                 Key::Enter | Key::Right => self.open_selected(),
                 Key::Character('n') => self.mode = Mode::Name(String::new()),
+                Key::Character('h') => self.fetch_helper(),
                 Key::Character('x') => self.forget_selected(),
                 _ => {}
             },
@@ -208,6 +219,79 @@ impl Launcher {
                 }
                 _ => {}
             },
+        }
+    }
+
+    /// Fetch the tunnel helper, or say why there is no need to. This is the difference between a program that works
+    /// when it is opened and one that works only after somebody reads the usage.
+    pub fn fetch_helper(&mut self) {
+        if let Some(_running) = &self.fetching {
+            self.hint = "the helper is already being fetched. it is about 55 MB.".to_string();
+            return;
+        }
+        if self.helper.is_there() {
+            self.hint = match &self.helper {
+                Helper::Installed { version, path } => format!("the helper is already here: {} ({})", path, version),
+                Helper::OnPath { path } => format!("the helper is already here: {} (found on your path)", path),
+                Helper::None => String::new(),
+            };
+            return;
+        }
+        self.fetching = Some(fetch::spawn(self.app_dir.clone()));
+        self.progress = Some(Progress::Reading { source: crate::install::official_source() });
+        self.hint = String::new();
+    }
+
+    /// Take whatever the fetch has said. Called every tick, and the reason the fetch runs on its own thread.
+    pub fn poll_helper(&mut self) {
+        let Some(receiver) = &self.fetching else { return };
+        let mut finished = false;
+        while let Ok(progress) = receiver.try_recv() {
+            match &progress {
+                Progress::Reading { .. } => self.progress = Some(progress),
+                Progress::Read { .. } => self.progress = Some(progress),
+                Progress::Installed { version, blake3, bytes } => {
+                    self.helper = fetch::status(&self.app_dir);
+                    self.hint = format!(
+                        "the tunnel helper is installed: {} ({} bytes, blake3 {}). the window can reach the outside now.",
+                        version, bytes, blake3
+                    );
+                    self.progress = None;
+                    finished = true;
+                }
+                Progress::Failed(reason) => {
+                    self.hint = format!("the helper was not fetched: {}", reason);
+                    self.progress = None;
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            self.fetching = None;
+        }
+    }
+
+    fn helper_line(&self) -> Option<(String, bool)> {
+        // The bool is whether the line is a warning, which the caller draws differently. Nothing else on this screen
+        // is allowed to be yellow: a warning that shares a colour with a normal row is not a warning.
+        if let Some(progress) = &self.progress {
+            let said = match progress {
+                Progress::Reading { source } => format!("fetching Cloudflare's release for this platform from {} …", fit_text(source, 90)),
+                Progress::Read { bytes, blake3 } => {
+                    format!("read {} bytes, blake3 {}. placing it …", bytes, &blake3[..blake3.len().min(16)])
+                }
+                Progress::Installed { .. } | Progress::Failed(_) => String::new(),
+            };
+            if !said.is_empty() {
+                return Some((said, false));
+            }
+        }
+        match &self.helper {
+            Helper::None => Some((
+                "no tunnel helper: this machine cannot be reached from outside until one is installed. press h to fetch Cloudflare's release, about 55 MB.".to_string(),
+                true,
+            )),
+            Helper::Installed { .. } | Helper::OnPath { .. } => None,
         }
     }
 
@@ -331,11 +415,20 @@ impl Panel for Launcher {
             Mode::Taken(name) => self.draw_name(&mut frame, size, name, true),
         }
 
+        // The helper line sits directly above the rule, where a person's eye falls after the list.
+        if let Some((line, warning)) = self.helper_line() {
+            let depth = if warning { WARN } else { DIM };
+            frame.set(rows - 3, &format!("{}{}{}", depth, fit_text(&line, columns), RESET));
+        }
+
         frame.rule(rows - 2);
         let footer = if !self.hint.is_empty() {
             format!("{}", self.hint)
         } else {
             match self.mode {
+                Mode::Choose if !self.helper.is_there() => {
+                    "up down choose   enter open   n new folder   h fetch the tunnel helper   q quit".to_string()
+                }
                 Mode::Choose => "up down choose   enter open   n new folder   x take off the list   q quit".to_string(),
                 Mode::Name(_) | Mode::Taken(_) => "type a name   enter go on   escape back".to_string(),
             }
@@ -354,7 +447,9 @@ impl Panel for Launcher {
         }
     }
 
-    fn tick(&mut self) {}
+    fn tick(&mut self) {
+        self.poll_helper();
+    }
 
     fn done(&self) -> bool {
         self.done
@@ -625,6 +720,33 @@ mod tests {
         assert!(read_history(&app).opened.is_empty(), "the list still has it");
         assert!(folder.is_dir(), "the folder itself was deleted");
         assert!(launcher.hint.contains("untouched"), "{}", launcher.hint);
+    }
+
+    #[test]
+    fn with_no_helper_the_window_says_so_and_names_the_key() {
+        let app = a_dir("helper");
+        let mut launcher = launcher_with(&app);
+        launcher.helper = Helper::None;
+        let (line, warning) = launcher.helper_line().expect("there should be a warning");
+        assert!(warning, "no helper is a warning and has to look like one");
+        assert!(line.contains("press h"), "{}", line);
+        assert!(line.contains("55 MB"), "the size belongs in the question: {}", line);
+
+        // With one, there is nothing to say and no key to offer.
+        launcher.helper = Helper::Installed { version: "2026.12.0".to_string(), path: "/x/cloudflared".to_string() };
+        assert_eq!(launcher.helper_line(), None);
+    }
+
+    #[test]
+    fn asking_for_the_helper_when_one_is_there_does_nothing_but_say_so() {
+        let app = a_dir("helperthere");
+        let mut launcher = launcher_with(&app);
+        launcher.helper = Helper::OnPath { path: "/usr/bin/cloudflared".to_string() };
+        launcher.fetch_helper();
+        // Nothing was started: a fetch would have set this, and a test must never reach the network.
+        assert!(launcher.fetching.is_none());
+        assert!(launcher.hint.contains("already here"), "{}", launcher.hint);
+        assert!(launcher.hint.contains("path"), "{}", launcher.hint);
     }
 
     #[test]

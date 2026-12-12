@@ -8,7 +8,7 @@ use crate::cells::{fit, width};
 use crate::frame::Frame;
 use crate::layout::{breakpoint, can_draw, Breakpoint, Size};
 use crate::marquee;
-use crate::view::{RowState, Tab, View};
+use crate::view::{RowState, Tab, ToolState, View};
 
 const RESET: &str = "\u{1b}[0m";
 const ACCENT: &str = "\u{1b}[36m";
@@ -37,6 +37,7 @@ pub fn render(view: &View, size: Size, tick: u64) -> Frame {
         Tab::Session => session(&mut frame, view, shape, body_top, body_height, tick),
         Tab::Journal => journal(&mut frame, view, shape, body_top, body_height, tick),
         Tab::Policy => policy(&mut frame, view, shape, body_top, body_height, tick),
+        Tab::Tools => tools(&mut frame, view, shape, body_top, body_height),
         Tab::Settings => settings(&mut frame, view, shape, body_top, body_height, tick),
     }
 
@@ -108,6 +109,7 @@ fn short(tab: Tab) -> &'static str {
         Tab::Session => "Sess",
         Tab::Journal => "Jour",
         Tab::Policy => "Poli",
+        Tab::Tools => "Tool",
         Tab::Settings => "Sett",
     }
 }
@@ -231,6 +233,52 @@ fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height:
     };
     if row + 1 < top + height {
         frame.set(row + 1, &format!("{}kept out: {}{}", DIM, ignores, RESET));
+    }
+}
+
+/// The tools tab: what an agent can call, and what in the folder is waiting for a decision. Built-in tools first,
+/// because they always work; then the programs, each with the state that decides whether it runs at all.
+fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize) {
+    if height == 0 {
+        return;
+    }
+    let columns = frame.width();
+    let name_width = if shape == Breakpoint::Narrow { 14 } else { 18 };
+    let caps_width = if shape == Breakpoint::Narrow { 0 } else { 8 };
+    let mut row = top;
+    for (index, item) in view.tool_rows.iter().enumerate() {
+        if row >= top + height {
+            return;
+        }
+        let focused = view.selected == index && item.state.is_custom();
+        let marker = if focused { "\u{25b8} " } else { "  " };
+        // A row that is a decision to make is drawn in the warning colour; a row that works is not.
+        let waiting = matches!(item.state, ToolState::NeedsApproval | ToolState::Changed | ToolState::NotATool);
+        let state_width = name_width;
+        let rest = columns.saturating_sub(2 + name_width + caps_width + state_width);
+        let note = if item.note.is_empty() { item.state.as_str().to_string() } else { item.note.clone() };
+        let mut pieces: Vec<(String, usize)> = vec![
+            (marker.to_string(), 2),
+            (format!("{}{}{}", if waiting { ACCENT } else { ACCENT }, item.name, RESET), name_width),
+            (format!("{}{}{}", DIM, item.caps, RESET), caps_width),
+            (format!("{}{}{}", if waiting { DIM } else { DIM }, fit(&note, rest), RESET), rest),
+            (
+                format!(
+                    "{}{}{}",
+                    if waiting { ACCENT } else { DIM },
+                    fit(item.state.as_str(), state_width),
+                    RESET
+                ),
+                state_width,
+            ),
+        ];
+        pieces.retain(|(_, width)| *width > 0);
+        let borrowed: Vec<(&str, usize)> = pieces.iter().map(|(text, width)| (text.as_str(), *width)).collect();
+        frame.compose(row, &borrowed);
+        row += 1;
+    }
+    if view.tool_rows.is_empty() && row < top + height {
+        frame.set(row, &format!("{}no tools{}", DIM, RESET));
     }
 }
 

@@ -768,32 +768,40 @@ death** (§13.3–13.4) and has a dedicated reviewer checklist in `CONTRIBUTING.
 
 ## 08. Tools
 
-### 8.1 Built-in surface (v1)
+### 8.1 Built-in surface (as built, 1.3.0)
 
-| Tool | Caps | Notes |
+This table is the wire as it exists, not as it was planned. The original v1 list is kept at the end of the section as
+the map of what is still missing, because a specification that quietly forgets half its surface is how a product ends
+up with an agent calling endpoints that answer 404.
+
+| Endpoint | Caps | What it does |
 |---|---|---|
-| `sys.info` | `sys.info` | OS build, arch, hostname, user, uptime, free disk, CPU count. No secrets. |
-| `fs.list` | `fs.list` | Paginated (200 entries), sizes, mtimes, link markers |
-| `fs.stat` | `fs.read` | Path, size, hash (opt-in, capped at 256 MiB) |
-| `fs.read` | `fs.read` | UTF-8 text with `offset`/`limit` lines; binary → base64 only with `encoding:"base64"` and a size cap |
-| `fs.write` | `fs.write` | Atomic replace; `mode: create|overwrite|append`; returns diffstat + `blake3` |
-| `fs.edit` | `fs.write` | Exact-string replace with a required unique-match count (agents get this wrong constantly; make it explicit) |
-| `fs.mkdir` / `fs.move` / `fs.delete` | `fs.write` / `fs.delete` | Delete is soft-by-default (recycle bin via `SHFileOperation`) unless `hard:true` + approval |
-| `fs.watch` | `fs.read` | Capped, TTL'd watcher emitting job events — lets an agent react to builds without polling the filesystem itself |
-| `exec.pwsh` | `exec.pwsh` | `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <tmp.ps1>` with argv array, never a concatenated string |
-| `exec.cmd` | `exec.cmd` | Same discipline; opt-in per policy |
-| `proc.list` / `proc.kill` | `proc.read` / `proc.kill` | Kill is tree-wide via Job Object, approval-gated |
-| `env.get` | `env.read` | Deny-list by default (`*TOKEN*`, `*KEY*`, `*SECRET*`, `AWS_*`, …) |
-| `clip.read` / `clip.write` | `clip.*` | Off by default; read requires approval every time |
-| `net.dial` | `net.dial` | Off by default; `HEAD`/`GET` with host allowlist, no bodies over 1 MiB, no chunked uploads |
-| `screen.capture` | `screen.capture` | Off by default; single PNG to the workspace, approval each time |
-| `reg.read` / `reg.write` | `reg.*` | `write` in `deny_always` by default; `read` limited to non-credential hives |
-| `tool.self` | — | Introspection: registered tools, granted caps, remaining budget, session id. Always available; this is how an agent discovers what it can do instead of guessing |
+| `POST /px1/fs/list` | read | names in a folder inside the workspace |
+| `POST /px1/fs/read` | read | bytes as text, or base64 when the file is not text |
+| `POST /px1/fs/stat` | read | size and kind, without pulling the file through the session |
+| `POST /px1/fs/write` | write | replace a file whole, journalled first |
+| `POST /px1/fs/edit` | write | replace one piece of text, refusing unless it appears exactly as often as asked |
+| `POST /px1/fs/mkdir` | write | make a folder, and any folders above it |
+| `POST /px1/fs/delete` | delete | delete one file, journalled first so undo puts the bytes back |
+| `POST /px1/undo` | write | take back the most recent write or delete |
+| `GET /px1/sys/info` | — | OS, architecture, core count. No user, no hostname, no paths |
+| `GET /px1/self` | — | session id, state, budget left, every capability's decision, the built-in catalogue, the custom tools |
+| `GET /px1/tools` | — | the custom tools that are running |
+| `POST /px1/tools/call` | per tool | run one command of one approved tool |
 
-**Universal limits on every tool:** wall-clock timeout, output byte cap, memory hint, argv length cap, and
-path-arg audit. Tool authors cannot opt out of these; they are applied by the executor outside the tool.
+`fs.edit` is the one worth reading twice. It takes `path`, `find`, `replace` and an optional `count`, and it refuses in
+both directions: text that is not there changes nothing, and text that appears four times when one was asked for
+changes nothing and says how many times it was found. An agent that meant one place and hit four is the exact failure
+this endpoint exists to prevent, and the refusal is a 409 with `px1.fs.no_single_match` so the agent can fix itself.
 
-### 8.2 Command execution discipline
+`GET /px1/self` is how an agent finds out what it can do instead of guessing. It is also the same catalogue the
+window's Tools tab draws, from one list in `crates/core/src/caps.rs`, so the screen and the wire cannot disagree.
+
+**Not built, and named here so nobody assumes otherwise:** `fs.watch`, `fs.move`, `proc.list`, `proc.kill`,
+`env.get`, `clip.read`/`clip.write`, `net.dial`, `screen.capture`, `reg.read`/`reg.write`, `exec.pwsh`, `exec.cmd`,
+and the `tool.self` name (that role is `GET /px1/self`). None of these answer; a call to one is a 404 after the gate.
+
+### 8.2 Command execution discipline### 8.2 Command execution discipline
 
 - Arguments are **argv arrays**, never shell strings. The manifest says `argv: ["Get-ChildItem","-LiteralPath",
   "${path}"]`; the executor substitutes variables *after* validation, as separate array elements.
@@ -806,6 +814,22 @@ path-arg audit. Tool authors cannot opt out of these; they are applied by the ex
   `cwd` is jailed, and the child inherits the Job Object so timeouts kill the tree.
 - Child output goes to the job buffer; **no PTY in v1** (ConPTY lands in M4 for interactive tools, behind a
   cap, because a PTY is a much bigger attack surface).
+
+### 8.2a Custom tools: a folder, a description, and an approval (added in 1.3.0)
+
+A tool is a program that is started with the workspace as its argument and speaks one small protocol: it describes
+itself, then answers calls. Any language, no compile step in this project, and no YAML parser to write.
+
+`%APPDATA%\Proxtrace\tools\` is where they go. What happens to a program dropped there:
+
+1. **Found.** The window lists it, and starts it once, briefly, to read what it calls itself and what it does. A file
+   that will not describe itself is shown as *not a tool* rather than offered for approval.
+2. **Not started.** Discovery is not permission. Nothing in that folder runs for a session until a person approves that
+   exact file by its hash — `a` on the Tools tab, `x` to take the approval away, `r` to read the folder again.
+3. **Approved, then changed.** A rebuilt program has different bytes, so it is a different program and it goes back to
+   *changed since approval*. The approval list holds hashes beside paths for exactly this reason.
+4. **Approved programs start with every session**, with no flags anywhere. That is what makes a session opened by
+   double-clicking have tools: the folder is the list, and the approvals decide what runs.
 
 ### 8.3 Custom tools: declarative, hot-reloadable, no compile step
 

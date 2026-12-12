@@ -19,6 +19,7 @@
 
 mod approval;
 mod feed;
+mod fetch;
 mod handoff;
 mod install;
 mod live;
@@ -32,6 +33,7 @@ mod settings;
 mod sink;
 mod source;
 mod toolbox;
+mod toolbox_folder;
 mod trust;
 mod update;
 
@@ -104,6 +106,12 @@ proxtrace forget
 proxtrace undo --workspace DIR
     Take back the most recent write to that folder, using the journal the app keeps.
 
+proxtrace tools
+    Say which tools a session can call: the ones built into the program, and the programs in this app's tools
+    folder with the state of each. The window shows the same list on its Tools tab, where a is approve, x is take
+    the approval away, and r reads the folder again. A program is never started until a person approves that exact
+    file by its hash, and a program that was rebuilt is a different file.
+
 proxtrace tool PROGRAM [--trust]
     Approve one program as a tool, once, by the hash of its bytes. This is the boundary: a tool that
     has not been approved here does not start, is not offered to an agent, and cannot be called. A
@@ -114,7 +122,9 @@ proxtrace tool PROGRAM --workspace DIR [--describe] [--call COMMAND [NAME=VALUE 
     a tool says about itself before an agent ever sees it.
 
 proxtrace helper
-    Say which tunnel helper is installed, if any.
+    Say which tunnel helper is installed, if any. In the window, h fetches one: from the list of folders before a
+    session, and on the settings tab during one. Without a helper nothing outside this machine can reach it, so the
+    window says so and offers the key rather than leaving it to a command nobody knows about.
 
 proxtrace helper add [--from PATH_OR_HTTP] [--pin FILE] [--expect BLAKE3] [--version NAME]
     Install a tunnel helper. With no flags it fetches Cloudflare's own release for this platform
@@ -172,6 +182,7 @@ fn main() {
         Some("uninstall") => finish(uninstall_command(&args[1..])),
         Some("undo") => finish(undo_command(&args[1..])),
         Some("tool") => finish(tool_command(&args[1..])),
+        Some("tools") => finish(tools_command()),
         Some("helper") => finish(helper_command(&args[1..])),
         Some("update") => finish(update_command(&args[1..])),
         Some("handoff") => finish(handoff_command(&args[1..])),
@@ -384,7 +395,17 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     let approved = approval::load(&dir)?;
     let mut permitted = Vec::new();
     let mut unapproved = Vec::new();
-    for program in &options.tools {
+    // Programs in the app's own tools folder that a person approved are started too, with no flag anywhere. That is
+    // what makes a session opened by double-clicking have tools: the folder is the list, and the approval list
+    // decides which of them run.
+    let mut wanted: Vec<String> = options.tools.clone();
+    for program in toolbox_folder::programs_to_start(&dir) {
+        if !wanted.contains(&program) {
+            lines.push(format!("tool: {} (from the tools folder)", program));
+            wanted.push(program);
+        }
+    }
+    for program in &wanted {
         let bytes = match std::fs::read(program) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -601,7 +622,7 @@ fn open_command(args: &[String]) -> Result<(), String> {
 
 /// Where a program is, if it is anywhere on this machine's path. Used for one thing: a person who already has
 /// `cloudflared` should not be made to download a second copy of it.
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{}.exe", name), name.to_string()]
@@ -756,6 +777,38 @@ fn open_in_browser(url: &str) {
     if opened.is_err() {
         println!("the browser could not be opened from here, so the address is above.");
     }
+}
+
+/// What a session can call, on the command line, for anybody who would rather read it than press a tab.
+fn tools_command() -> Result<(), String> {
+    let dir = paths::app_dir()?;
+    let workspace = std::env::current_dir().map_err(|e| format!("there is no folder to look from: {}", e))?;
+    println!("built in:");
+    for tool in proxtrace_core::caps::BUILTIN {
+        let caps: Vec<&str> = tool.caps.iter().map(|cap| cap.as_str()).collect();
+        println!("  {:<12} {:<10} {}", tool.name, caps.join(","), tool.summary);
+    }
+    println!();
+    println!("in {}:", toolbox_folder::folder(&dir).display());
+    let found = toolbox_folder::scan(&dir, &workspace, true);
+    if found.is_empty() {
+        println!("  nothing. a program put in that folder is listed here and is not started until it is approved.");
+        println!("  in the window, the Tools tab does this with a for approve and x for take it away.");
+    }
+    for each in found {
+        let state = match each.state {
+            toolbox_folder::State::Ready => "ready",
+            toolbox_folder::State::NeedsApproval => "needs approval",
+            toolbox_folder::State::Changed => "changed since approval",
+            toolbox_folder::State::Gone => "gone from the folder",
+            toolbox_folder::State::NotATool => "not a tool",
+        };
+        println!("  {:<12} {:<22} {}", each.name, state, each.path);
+        if !each.summary.is_empty() {
+            println!("  {:<12} {:<22} {}", "", "", each.summary);
+        }
+    }
+    Ok(())
 }
 
 /// Put this program in the list windows uninstalls from, when asked to.
@@ -1063,7 +1116,7 @@ fn undo_command(args: &[String]) -> Result<(), String> {
 /// before any folder is opened, and an update happens after the folder it was opened for is closed. Keeping it in the
 /// same shape as the session record means the same check works on it, so a line that was edited afterwards is a line
 /// that fails.
-fn ledger(dir: &Path, kind: &str, detail: &str) -> Result<(), String> {
+pub(crate) fn ledger(dir: &Path, kind: &str, detail: &str) -> Result<(), String> {
     let path = paths::audit_dir(dir).join("installs.jsonl");
     let existing: Vec<String> = std::fs::read_to_string(&path)
         .map(|text| text.lines().map(|line| line.to_string()).collect())

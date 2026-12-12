@@ -801,3 +801,50 @@ fn with_no_arguments_and_a_terminal_the_window_offers_the_folders_it_knows() {
     assert!(said.contains("opened 3 times"), "the list said nothing about it: {:?}", said);
     assert!(output.status.success(), "{:?}", said);
 }
+
+/// The tools a session can call, listed for a person: the built-in ones, and a program in the folder that nobody has
+/// approved, which is not the same as a program that will run.
+#[test]
+fn the_tools_command_lists_what_exists_and_what_still_needs_a_decision() {
+    let app = scratch("toolslist");
+    let folder = app.join("tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a-program"), b"this is not really a tool").unwrap();
+
+    let outcome = run(&app, &["tools"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.everything());
+    for name in ["fs.read", "fs.write", "fs.edit", "fs.stat", "fs.mkdir", "fs.delete", "undo", "self", "sys.info"] {
+        assert!(outcome.said(name), "{} was not listed:\n{}", name, outcome.everything());
+    }
+    assert!(outcome.said("a-program"), "{}", outcome.everything());
+    // A file that will not describe itself is not a tool, and the window says so rather than offering to approve it.
+    assert!(outcome.said("not a tool"), "{}", outcome.everything());
+    // Nothing is approved, so nothing says ready: the folder is a list, not a permission.
+    assert!(!outcome.said("ready"), "{}", outcome.everything());
+}
+
+/// An approval is about one exact file. A program replaced with different bytes goes back to "needs approval", which is
+/// the whole reason the list holds hashes rather than paths.
+#[test]
+fn a_tool_whose_bytes_changed_is_no_longer_approved() {
+    let app = scratch("toolchanged");
+    let folder = app.join("tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("a-program");
+    std::fs::write(&program, b"version one").unwrap();
+    let approved = serde_json::json!({
+        "schema": 1,
+        "approved": [{
+            "name": "a-program",
+            "path": program.display().to_string(),
+            "blake3": proxtrace_tunnel::verify::hash(b"version one"),
+            "at_ms": 1,
+        }],
+    });
+    std::fs::write(app.join("tools.json"), approved.to_string()).unwrap();
+    assert!(run(&app, &["tools"]).said("ready"), "an approved program should say ready");
+
+    std::fs::write(&program, b"version two").unwrap();
+    let outcome = run(&app, &["tools"]);
+    assert!(outcome.said("changed since approval"), "{}", outcome.everything());
+}

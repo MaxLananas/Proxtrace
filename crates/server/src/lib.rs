@@ -325,6 +325,131 @@ impl Server {
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
             }
+            "/px1/fs/stat" => {
+                if !post {
+                    return method_only();
+                }
+                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.stat(now, path) {
+                    Ok(stat) => Ok(json_response(
+                        200,
+                        "OK",
+                        ok(id, now, json!({ "path": stat.path, "size": stat.size, "dir": stat.is_dir })),
+                    )),
+                    Err(error) => Err(kernel_refusal(error, id, now)),
+                })
+            }
+            "/px1/fs/mkdir" => {
+                if !post {
+                    return method_only();
+                }
+                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.make_dir(now, path) {
+                    Ok(()) => Ok(json_response(200, "OK", ok(id, now, json!({ "path": path, "made": true })))),
+                    Err(error) => Err(kernel_refusal(error, id, now)),
+                })
+            }
+            "/px1/fs/delete" => {
+                if !post {
+                    return method_only();
+                }
+                self.with_path(parsed, now_ms, |kernel, path, now| match kernel.delete(now, path) {
+                    Ok(bytes) => Ok(json_response(
+                        200,
+                        "OK",
+                        ok(id, now, json!({ "path": path, "deleted": true, "bytes": bytes })),
+                    )),
+                    Err(error) => Err(kernel_refusal(error, id, now)),
+                })
+            }
+            // The surgical edit. Two strings and, optionally, how many times the first one is expected to appear: an
+            // edit that lands in four places when the agent meant one is the failure this endpoint exists to refuse.
+            "/px1/fs/edit" => {
+                if !post {
+                    return method_only();
+                }
+                let body: Value = match serde_json::from_slice(&parsed.body) {
+                    Ok(v) => v,
+                    Err(_) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                };
+                let Some(path) = string_field(&body, "path") else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                let Some(find) = string_field(&body, "find") else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                let replace = string_field(&body, "replace").unwrap_or_default();
+                let expected = body.get("count").and_then(|v| v.as_u64()).map(|v| v.min(u32::MAX as u64) as u32);
+                let outcome = self.kernel().edit(now_ms, &path, &find, &replace, expected);
+                match outcome {
+                    Ok(edit) => json_response(
+                        200,
+                        "OK",
+                        ok(
+                            id,
+                            now_ms,
+                            json!({ "path": edit.path, "places": edit.places, "bytes": edit.bytes, "delta": edit.delta }),
+                        ),
+                    ),
+                    Err(error) => kernel_refusal(error, id, now_ms),
+                }
+            }
+            // What this session is: the version, the state, what is left of the budget, the tools an agent can call and
+            // the capabilities the policy allows. The spec calls this tool.self, and it is the answer to "what can I do
+            // here" that an agent asks before guessing.
+            "/px1/self" => {
+                if parsed.method != "GET" {
+                    return method_only();
+                }
+                let kernel = self.kernel();
+                let state = kernel.state().as_str();
+                let left = kernel.remaining();
+                let caps = proxtrace_core::caps::all()
+                    .into_iter()
+                    .map(|cap| (cap.as_str().to_string(), Value::String(policy_says(kernel.policy().decide(cap)).to_string())))
+                    .collect::<serde_json::Map<String, Value>>();
+                let tools = self.tool_list();
+                let builtin = proxtrace_core::caps::builtin_tools();
+                drop(kernel);
+                json_response(
+                    200,
+                    "OK",
+                    ok(
+                        id,
+                        now_ms,
+                        json!({
+                            "version": env!("CARGO_PKG_VERSION"),
+                            "protocol": PROTOCOL,
+                            "session": self.session_id,
+                            "state": state,
+                            "left": left,
+                            "caps": caps,
+                            "builtin": builtin,
+                            "tools": tools,
+                        }),
+                    ),
+                )
+            }
+            "/px1/sys/info" => {
+                if parsed.method != "GET" {
+                    return method_only();
+                }
+                // No secrets and nothing that identifies the person beyond the machine's own name, which a session
+                // that is already paired already knows it is talking to.
+                json_response(
+                    200,
+                    "OK",
+                    ok(
+                        id,
+                        now_ms,
+                        json!({
+                            "os": std::env::consts::OS,
+                            "arch": std::env::consts::ARCH,
+                            "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+                            "user": std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default(),
+                            "host": std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default(),
+                        }),
+                    ),
+                )
+            }
             "/px1/tools" => {
                 if parsed.method != "GET" {
                     return method_only();
@@ -463,6 +588,15 @@ impl Server {
     }
 }
 
+/// How a decision reads to somebody who is not this program.
+fn policy_says(decision: proxtrace_core::policy::Decision) -> &'static str {
+    match decision {
+        proxtrace_core::policy::Decision::Allow => "allow",
+        proxtrace_core::policy::Decision::Deny(_) => "deny",
+        proxtrace_core::policy::Decision::Ask(_) => "ask",
+    }
+}
+
 fn pairing_refusal(error: proxtrace_core::pairing::PairError, id: &str, now_ms: u64) -> Response {
     // A wrong code is the only refusal that deliberately looks like a bad signature, so a guesser learns nothing
     // from the shape of the answer.
@@ -502,6 +636,9 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         // does not happen and the agent is told the app is not ready rather than that the call was wrong.
         KernelError::Journal(_) => 503,
         KernelError::NothingToUndo => 409,
+        // The request was well formed and describes something that is not there, or is there four times. That is a
+        // conflict the agent can fix by itself, which is why it is not a 500.
+        KernelError::Ambiguous(_) => 409,
         KernelError::Platform(_) => 500,
     };
     let reason = match status {
@@ -514,6 +651,7 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
     let detail = match &error {
         KernelError::Platform(text) | KernelError::Audit(text) | KernelError::Journal(text) => Some(text.clone()),
         KernelError::Denied(cap) | KernelError::NeedsApproval(cap) => Some(cap.to_string()),
+        KernelError::Ambiguous(text) => Some(text.clone()),
         _ => None,
     };
     let mut body = json!({ "code": error.code() });

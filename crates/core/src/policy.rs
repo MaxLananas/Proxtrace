@@ -17,6 +17,12 @@ pub enum Cap {
 }
 
 impl Cap {
+    /// Every capability this build knows about, in the order the window lists them. One function rather than a copy of
+    /// the same eight names in every module that needs them.
+    pub fn all() -> Vec<Cap> {
+        vec![Cap::Read, Cap::Write, Cap::Delete, Cap::Exec, Cap::Spawn, Cap::Kill, Cap::Net, Cap::Lend]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Cap::Read => "read",
@@ -100,7 +106,7 @@ mod tests {
     use super::*;
 
     fn all_caps() -> Vec<Cap> {
-        vec![Cap::Read, Cap::Write, Cap::Delete, Cap::Exec, Cap::Spawn, Cap::Kill, Cap::Net, Cap::Lend]
+        Cap::all()
     }
 
     #[test]

@@ -80,12 +80,12 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
         eprintln!("no script on this machine, so the window cannot be shown to a pseudo terminal");
         return;
     }
-    let (text, ok) = watch("tabs", &["3", "4", "2", "q"], &[]);
+    let (text, ok) = watch("tabs", &["3", "5", "4", "2", "q"], &[]);
     assert!(ok, "the window did not close cleanly:\n{}", text);
 
     // The frame itself: a title, the four tabs, and the keys that do something.
     assert!(text.contains("proxtrace"), "no title:\n{}", text);
-    for tab in ["Session", "Journal", "Policy", "Settings"] {
+    for tab in ["Session", "Journal", "Policy", "Tools", "Settings"] {
         assert!(text.contains(tab), "the {} tab was not drawn:\n{}", tab, text);
     }
     assert!(text.contains("q quit"), "the keys were not drawn:\n{}", text);
@@ -93,6 +93,9 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     // And each tab has a body of its own, drawn when its key was pressed.
     assert!(text.contains("kept out"), "the policy body was never drawn:\n{}", text);
     assert!(text.contains("privacy"), "the settings body was never drawn:\n{}", text);
+    // The tools tab lists what an agent can actually call, which is the answer to "what can this thing do".
+    assert!(text.contains("fs.edit"), "the tools tab was never drawn:\n{}", text);
+    assert!(text.contains("built in"), "the built-in tools were not marked as built in:\n{}", text);
     assert!(text.contains("nothing has happened yet"), "the journal said nothing:\n{}", text);
 
     // The tunnel is stopped with the window, which is the promise the app makes about closing it.

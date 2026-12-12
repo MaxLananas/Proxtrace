@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod caps;
 pub mod auth;
 pub mod errors;
 pub mod ids;

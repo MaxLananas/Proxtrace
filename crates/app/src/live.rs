@@ -10,6 +10,9 @@
 use crate::feed::{Line as RecordLine, Tail};
 use crate::handoff;
 use crate::settings::{self, Settings, WorkspacePolicy, ENFORCED};
+use crate::fetch::{self, Helper, Progress};
+use crate::toolbox_folder;
+use std::path::Path;
 use proxtrace_screen::{FeedLine, JournalRow, Key, PolicyRow, RowState, Screen, SettingRow, Tab, View};
 use proxtrace_server::pairing::Notice;
 use proxtrace_server::Server;
@@ -42,6 +45,11 @@ pub struct Live {
     pub selected: usize,
     /// Where the last problem report went, if one has been written this session.
     pub reported: Option<PathBuf>,
+    /// The contents of the tools folder, as last read. Refreshed by `r` and once when the session starts.
+    pub tool_rows: Vec<proxtrace_screen::ToolRow>,
+    /// Whether there is a tunnel helper, and a fetch of one while it is running.
+    pub helper: Helper,
+    fetching: Option<std::sync::mpsc::Receiver<Progress>>,
     /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
     pub output: Vec<String>,
     pub done: bool,
@@ -67,7 +75,7 @@ impl Live {
         // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
         // nobody waits for an agent that cannot arrive.
         let local_only = supervisor.is_none();
-        Live {
+        let mut live = Live {
             server,
             notices,
             supervisor,
@@ -85,11 +93,18 @@ impl Live {
             tab: Tab::Session,
             selected: 0,
             reported: None,
+            tool_rows: Vec::new(),
+            helper: Helper::None,
+            fetching: None,
             output: Vec::new(),
             done: false,
             local,
             handoff_printed: false,
-        }
+        };
+        // The tools tab has something to show before a key is pressed. Cheap: no program is started for this.
+        live.rescan_tools();
+        live.helper = fetch::status(&live.app_dir);
+        live
     }
 
     fn lock(&self) -> MutexGuard<'_, Server> {
@@ -99,6 +114,7 @@ impl Live {
     /// Everything that has to happen between two frames: notices from the wire, events from the tunnel, and new
     /// lines in the record.
     pub fn pump(&mut self) {
+        self.poll_helper();
         self.pump_notices();
         self.pump_tunnel();
         self.pump_record();
@@ -261,6 +277,121 @@ impl Live {
         }
     }
 
+    /// Fetch the tunnel helper from inside the session, for the case where somebody picked a folder and only then
+    /// found out that nothing outside this machine can reach them.
+    pub fn fetch_helper(&mut self) {
+        if self.fetching.is_some() {
+            self.hint = "the helper is already being fetched. it is about 55 MB.".to_string();
+            return;
+        }
+        if self.helper.is_there() {
+            self.hint = "there is already a helper, so nothing was fetched.".to_string();
+            return;
+        }
+        self.fetching = Some(fetch::spawn(self.app_dir.clone()));
+        self.hint = "fetching Cloudflare's release for this platform, about 55 MB. the window keeps drawing; the tunnel                      starts on the next session, because this one was built without one."
+            .to_string();
+    }
+
+    fn poll_helper(&mut self) {
+        let Some(receiver) = &self.fetching else { return };
+        let mut finished = false;
+        while let Ok(progress) = receiver.try_recv() {
+            match progress {
+                Progress::Reading { .. } | Progress::Read { .. } => {}
+                Progress::Installed { version, blake3, bytes } => {
+                    self.helper = fetch::status(&self.app_dir);
+                    self.hint = format!("the tunnel helper is installed: {} ({} bytes, blake3 {}).", version, bytes, blake3);
+                    finished = true;
+                }
+                Progress::Failed(reason) => {
+                    self.hint = format!("the helper was not fetched: {}", reason);
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            self.fetching = None;
+        }
+    }
+
+    /// Read the tools folder again. Cheap: it hashes the programs and reads the folder, and it only starts one when
+    /// the tools tab is on screen, because describing a program means running it.
+    pub fn rescan_tools(&mut self) {
+        let describing = self.tab == Tab::Tools;
+        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), describing);
+        let mut rows: Vec<proxtrace_screen::ToolRow> = proxtrace_core::caps::BUILTIN
+            .iter()
+            .map(|tool| proxtrace_screen::ToolRow {
+                name: tool.name.to_string(),
+                caps: tool.caps.iter().map(|cap| cap.as_str()).collect::<Vec<_>>().join(","),
+                note: tool.summary.to_string(),
+                state: proxtrace_screen::ToolState::Builtin,
+            })
+            .collect();
+        for each in found {
+            rows.push(proxtrace_screen::ToolRow {
+                name: each.name.clone(),
+                caps: String::new(),
+                note: if each.summary.is_empty() { each.path.clone() } else { each.summary.clone() },
+                state: match each.state {
+                    toolbox_folder::State::Ready => proxtrace_screen::ToolState::Ready,
+                    toolbox_folder::State::NeedsApproval => proxtrace_screen::ToolState::NeedsApproval,
+                    toolbox_folder::State::Changed => proxtrace_screen::ToolState::Changed,
+                    toolbox_folder::State::Gone => proxtrace_screen::ToolState::Missing,
+                    toolbox_folder::State::NotATool => proxtrace_screen::ToolState::NotATool,
+                },
+            });
+        }
+        self.tool_rows = rows;
+    }
+
+    /// Approve the program on the selected row, at the hash it has right now. The question is not asked twice: the row
+    /// says what it is, and a key that says "yes, that one" is the whole ceremony.
+    pub fn approve_selected_tool(&mut self) {
+        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), true);
+        let builtin = proxtrace_core::caps::BUILTIN.len();
+        let Some(row) = self.tool_rows.get(self.selected).cloned() else { return };
+        if self.selected < builtin {
+            self.hint = "built-in tools are part of the program. there is nothing to approve.".to_string();
+            return;
+        }
+        let Some(each) = found.iter().find(|each| each.name == row.name) else { return };
+        if each.state == toolbox_folder::State::Gone {
+            self.hint = "that program is not in the folder any more, so there is nothing to approve.".to_string();
+            return;
+        }
+        match toolbox_folder::approve(each, &self.app_dir, proxtrace_server::now_ms()) {
+            Ok(()) => {
+                self.hint = format!(
+                    "{} is approved at {}. it starts with the next session; this one was built before you said yes.",
+                    each.name,
+                    &each.blake3[..each.blake3.len().min(12)]
+                );
+                self.rescan_tools();
+            }
+            Err(reason) => self.hint = format!("not approved: {}", reason),
+        }
+    }
+
+    pub fn forget_selected_tool(&mut self) {
+        let builtin = proxtrace_core::caps::BUILTIN.len();
+        if self.selected < builtin {
+            self.hint = "built-in tools are part of the program and cannot be taken off the list.".to_string();
+            return;
+        }
+        let Some(row) = self.tool_rows.get(self.selected).cloned() else { return };
+        let found = toolbox_folder::scan(&self.app_dir, Path::new(&self.workspace), false);
+        let Some(each) = found.iter().find(|each| each.name == row.name) else { return };
+        match toolbox_folder::forget(&each.path, &self.app_dir) {
+            Ok(()) => {
+                self.hint = format!("{} is no longer approved. the program itself was not touched.", each.name);
+                self.rescan_tools();
+            }
+            Err(reason) => self.hint = format!("not changed: {}", reason),
+        }
+    }
+
     /// Write a problem report beside the app's own record and say where it went. Nothing is sent: the screen has no
     /// network of its own, and a report a person chooses to send is the only kind worth having.
     pub fn write_report(&mut self) {
@@ -385,6 +516,15 @@ impl Screen for Live {
                 note: String::new(),
             },
             SettingRow {
+                name: "tunnel helper".to_string(),
+                value: match &self.helper {
+                    Helper::None => "none — nothing outside this machine can reach it".to_string(),
+                    Helper::Installed { version, path } => format!("{} ({})", path, version),
+                    Helper::OnPath { path } => format!("{} (found on your path)", path),
+                },
+                note: if self.helper.is_there() { String::new() } else { "h fetches Cloudflare's release".to_string() },
+            },
+            SettingRow {
                 name: "problem".to_string(),
                 value: if self.reported.is_some() { "written, not sent".to_string() } else { "e writes a report".to_string() },
                 note: "it holds nothing about you, and you send it".to_string(),
@@ -415,6 +555,7 @@ impl Screen for Live {
             policy,
             ignores: self.policy.ignore.clone(),
             settings: settings_rows,
+            tool_rows: self.tool_rows.clone(),
             tools: self.tools.clone(),
             tab: self.tab,
             selected: self.selected,
@@ -447,6 +588,17 @@ impl Screen for Live {
                 self.selected = 0;
             }
             Key::Character('4') => {
+                self.tab = Tab::Tools;
+                self.rescan_tools();
+                // The cursor lands on the first program waiting for a decision, if there is one. Opening the tab on a
+                // list of things that always work would leave the only key that matters pointing at nothing.
+                self.selected = self
+                    .tool_rows
+                    .iter()
+                    .position(|row| !matches!(row.state, proxtrace_screen::ToolState::Builtin))
+                    .unwrap_or(0);
+            }
+            Key::Character('5') => {
                 self.tab = Tab::Settings;
                 self.selected = 0;
             }
@@ -472,6 +624,13 @@ impl Screen for Live {
             Key::Character('m') if self.tab == Tab::Settings => self.toggle_setting("motion"),
             Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
             Key::Character('e') if self.tab == Tab::Settings => self.write_report(),
+            Key::Character('h') if self.tab == Tab::Settings => self.fetch_helper(),
+            Key::Character('a') if self.tab == Tab::Tools => self.approve_selected_tool(),
+            Key::Character('x') if self.tab == Tab::Tools => self.forget_selected_tool(),
+            Key::Character('r') if self.tab == Tab::Tools => {
+                self.rescan_tools();
+                self.hint = "the tools folder was read again.".to_string();
+            }
             _ => {}
         }
     }

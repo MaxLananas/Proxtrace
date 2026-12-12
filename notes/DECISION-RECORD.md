@@ -2052,3 +2052,91 @@ selected, a folder that is gone, a choice, making a folder from a name, a path i
 taken, escape and q, taking a folder off the list, a hand-edited list, opening a folder twice counting up rather than starting over, and every size from 64x14 to 200x60 drawn to
 the exact width), plus the run-as-a-program test that gives the program a real terminal with `script(1)` and asserts
 the list of folders appears.
+
+## Part 31. 1.3.0: the program was not usable, and it said so in three ways
+
+12 December 2026. The owner ran it and reported three things in one line: no way to install cloudflared, none of the
+tools, and no hint that custom tools existed. All three were true, and each was a different kind of failure.
+
+### D-106. The helper is fetched from the window, because without one there is no product
+The tunnel helper was reachable two ways: `proxtrace helper add`, and a yes/no prompt in the printed mode. Both are
+terminal roads, and 1.2.0 made the window the way in — so a person who double-clicked could pick a folder, open a
+session, and only then discover there was no tunnel and no way to get one without going back to a console.
+
+Now `h` fetches it: on the folder list, and on the settings tab during a session. The download runs on a thread and the
+window polls a channel, so the screen keeps drawing instead of looking hung for a minute; the status line names the
+source while it is reading and the size and hash when it lands, and the record gets the same `helper.install.asked`
+entry the command writes. Nothing about the road changed: Cloudflare's own release, over https through `curl`, hashed,
+placed where this app keeps its helper, and the hash recorded so it can be compared against anything Cloudflare
+publishes.
+
+Proved on this machine through a pseudo terminal: `h`, 40,420,102 bytes, blake3 `5edbb567248b…`, and a status line that
+says the window can reach the outside now.
+
+### D-107. Ten tools that exist, and the honest list of the ones that do not
+The specification's §8.1 lists twenty-five endpoints. Seven existed. The gap was invisible from the outside until an
+agent tried one, and it was invisible from the inside because nothing compared the table to the router.
+
+Added: `fs.stat`, `fs.edit`, `fs.mkdir`, `fs.delete`, `sys.info`, and `GET /px1/self`. With what was already there
+that is ten tools, and the window now draws them.
+
+`fs.edit` is the one the brief asked for by name — a surgical edit that is not a shell. It takes the text to find, the
+text to put there, and optionally how many places it expects. It refuses both ways: text that is not there changes
+nothing, and text that appears twice when one was asked for changes nothing and says `appears 2 times`. The refusal is
+a 409 with `px1.fs.no_single_match`, which is the difference between an agent that fixes itself and one that guesses.
+
+`fs.delete` journals the bytes before removing the file, so `undo` puts it back, and the test walks exactly that: delete,
+gone from the disk, undo, the bytes are the same again.
+
+`GET /px1/self` answers "what can I do here" — session, state, budget left, every capability's decision, and the
+catalogue — from `crates/core/src/caps.rs`, which is also what the Tools tab draws. One list, so the screen and the
+wire cannot drift.
+
+The spec's table is now the wire as it exists, with the unbuilt half named at the end of the section instead of
+pretended. A catalogue that lists a thing the server 404s is worse than a short catalogue.
+
+### D-108. Custom tools: a folder, a description and an approval
+The brief wanted custom tools in any language, described by a manifest. The manifest exists and is what a running tool
+says about itself; what was missing was anywhere to put one.
+
+`%APPDATA%\Proxtrace\tools\` is that place. A program there is **found** — the window starts it once, briefly, reads
+what it calls itself and what it does, and shows it. It is **not started for a session** until a person approves that
+exact file by its hash: `a` on the Tools tab, `x` to take the approval away, `r` to read the folder again.
+
+Three details are the whole safety story, and each has a test:
+
+- **discovery is not permission.** A program in the folder that nobody approved does not run, and the test asserts the
+  list of programs a session would start is empty.
+- **a rebuilt tool is a different program.** The hash changes, the row says *changed since approval*, and the session
+  starts nothing. An approval that survived an edit would be an approval of a name, not of a file.
+- **approved programs start with every session, with no flags.** That is what makes a double-clicked program have
+  tools: the folder is the list. `tool: … (from the tools folder)` is printed in the printed mode so it is never a
+  surprise what a session brought up.
+
+A file that will not describe itself is shown as **not a tool** rather than offered for approval, because an approval
+button for something that cannot answer a call is a button that does nothing.
+
+The YAML manifest the brief imagined is not built. A tool that describes itself over the existing protocol needs no
+parser in this program, works in any language, and cannot drift from what the tool actually does.
+
+### D-109. What the raw notes asked for that is still not here
+The owner asked for the notes to be checked against the build, so:
+
+- **`.harnessignore`** — deliberately not built, and R-14 says why: a guard the agent can edit is not a guard. The
+  ignore list is policy, kept in the app's folder, and the window's Policy tab edits it.
+- **`.harnessallow`** — same answer, same entry.
+- **notifications and do-not-disturb** — not built. The pairing code is drawn in the window and the window is what a
+  person is looking at, so the one event that has to reach them does. A notification tier system is still a design
+  question, not an oversight, and D-52 is where it lives.
+- **privacy mode censoring user names and paths** — built, as `privacy: redacted` on the settings tab: the record is
+  written with paths and secrets replaced, and the chain still verifies.
+- **a wider tool surface (process, clipboard, registry, network, screen, shell)** — not built. Named in §8.1 so nobody
+  has to guess.
+
+### Counting
+373 tests, one of them opt-in. No warnings. New this release: six on the wire for `stat`, `mkdir`, `edit` (both
+refusals), `delete` with a real journal and an undo, `delete` needing the delete capability, `self` and `sys.info`; six
+on the tools folder (found but not started, rebuilt, gone, approval removed, notes ignored, and three catalogue
+invariants that fail if the list names something the server does not answer); two on the window's helper line; two run
+as the program for the `tools` command; and the living test now presses `4` and checks the built-in tools are on
+screen.
