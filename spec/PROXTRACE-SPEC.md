@@ -1199,7 +1199,9 @@ running program through the same `swap` the signed path uses — the old one is 
 by the new one on its next start. `--check` stops before replacing, `--yes` skips the single question, `--expect
 HASH` names the hash yourself for a release that publishes none. The check is on the transfer and on GitHub's
 record; **it is not a signature**, and the command says that at the moment it updates rather than in a footnote.
-`--from` still takes a signed manifest and refuses without a key.
+A build for a platform the release does not carry — every release here is Windows — refuses before it downloads,
+because a Windows executable is not an update for a Linux or macOS build. `--from` still takes a signed manifest and
+refuses without a key.
 
 **`proxtrace report`** writes a file, and nothing else. What it holds: the version, the platform, the settings, the
 sizes and names of what this app keeps, which tools are approved, how many records the session and install chains

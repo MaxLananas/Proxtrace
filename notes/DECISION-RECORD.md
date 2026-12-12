@@ -1902,6 +1902,19 @@ other. A hash published in the same release as the file it describes proves the 
 not prove who published the release, and the command prints that sentence when it replaces the program, not in a
 footnote.
 
+Every release this project makes is a Windows program, because that is the machine the owner uses and the only one
+the workflow builds. A Linux or macOS build therefore refuses before it downloads anything: taking a windows
+executable over a linux one would not be an update, it would be a replaced binary that cannot run. The sentence says
+which platform it is and that the road here is a build from source or a signed manifest.
+
+**Proved against the real release, twice.** On 12 December 2026, from a build deliberately made to look like 1.0.3:
+`update --check` read the newest release as v1.1.0, downloaded 1,895,936 bytes, printed
+`e455fcab723c9eafa92780c180ae456d750cf5db5fb708a83b8377689c67bdfa`, and said
+`checked: the file hashes to what release v1.1.0 publishes beside it`. Then `update --yes` from a copy of the binary
+replaced that copy with the release's program — the file on disk is 1,895,936 bytes and hashes to the same value, and
+the version it was running is beside it as `proxtrace.old`. The comparison was made against GitHub's own
+`proxtrace.exe.sha256` asset, which is the exact thing the command claims to check and nothing more.
+
 ### D-100. A report is a file the person sends, and the app has no channel
 "Anonymous" cannot mean "the app quietly tells us a little" — a little is a user name and a folder name, given enough
 of it. So the shape is: the app writes a file, shows it, and the person sends it or does not.

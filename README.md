@@ -133,7 +133,8 @@ did not change in transit and it is not a signature, because there is no release
 > `proxtrace.exe` attached to it, checks the file against the `proxtrace.exe.sha256` published beside it in the same
 > release, and replaces itself after one question. `--check` looks without replacing, `--yes` skips the question,
 > `--expect HASH` names the hash yourself. What that proves is where the file came from and that it is the file the
-> release says it is; **it is not a signature**, and the command says so. A signed manifest still works with
+> release says it is; **it is not a signature**, and the command says so. A build that is not for Windows refuses
+> before downloading anything, because a Windows executable is not an update for it. A signed manifest still works with
 > `--from`, and is still refused, because there is no release key for it to be checked against.
 >
 > **A problem report is yours to send.** `proxtrace report`, or `e` on the settings tab, writes a file holding the
