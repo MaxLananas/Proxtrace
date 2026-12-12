@@ -265,3 +265,51 @@ Recorded so it does not get built by accident: **`lend` stays read-only and no p
 workspace.** *Kept out* (`--ignore`, the `i` key) stays what it is — things inside the workspace the agent cannot see —
 and *allow* stays scoped to the folder that was opened. The design was written up as D-162 in the decision record; that
 part stands as the reason it was not done in 1.8.5, not as a plan.
+
+---
+
+## O-6. Copy the door's three lines when an agent is at the door
+
+**Reported by** the owner, 2026-12-13: *"another note when the agent is on the door make it also auto copy the 3
+liner."* No code until the question at the end is answered.
+
+**What the three lines are.** The Session tab draws this, and only while a code exists (`render::session`):
+
+```
+hand this to the agent, all of it:
+  Address https://presently-urge-temporary-purchased.trycloudflare.com
+  Code    187Y0E8SCZMK
+  Session ses_SVND3Z44CM6H6HYB80GBKG7QZB
+```
+
+Today that block is drawn and nothing else happens: the person retypes or hand-selects the address, reads the code
+out loud, and hand-selects the session id. The handoff note (the long one, `c` to re-copy) is a different thing, and it
+deliberately has **no code in it** — `handoff.rs` says why: *"the code is read out by a human, and a note with a code in
+it can be forwarded."*
+
+**The conflict, said plainly.** Auto-copying all three lines puts the code on the clipboard next to the two things the
+person is already pasting into the agent — one Ctrl+V and the agent has the code, and the step that was supposed to
+prove a person is at this machine becomes a formality the agent can satisfy on its own. Any process running as that
+user can also usually read the clipboard, so the code would sit in a place far more readable than a window.
+
+**Three shapes, and what each costs:**
+
+1. **Copy all three lines, as asked.** One paste, no retyping. Cost: the code travels by clipboard, and the pairing rule
+   weakens from "a human read it out" to "a human pressed nothing, it was already there".
+2. **Copy Address and Session; leave Code on the screen.** Saves exactly the two facts that are painful to retype and
+   keeps the one fact that has to cross by voice crossing by voice. Consistent with what `handoff.rs` already decided.
+3. **Copy all three, but on a key (`c` or Enter on the door block) rather than automatically.** Same content as 1, but it
+   is an act the person took rather than something that happened while they were reading — and `c` already exists for
+   re-copying the handoff note, so this extends a key that is already there.
+
+**Recommendation: 2, with 3 as the escape hatch** — auto-copy the two lines that are miserable to retype (address and
+session id, and the address changes on every tunnel), and let a key copy all three for the person who has decided that
+is what they want. The owner's threat model is the owner's to set; this is what the code says, not a veto.
+
+**If it is built, one detail that will bite:** the door block is redrawn when the tunnel address arrives, because the
+address it names changes from loopback to the tunnel. So the copy has to happen again on that change — a clipboard
+holding `http://127.0.0.1:…` for an agent on another machine is worse than an empty one, and it looks correct on screen.
+The hook is where `self.code = Some(...)` is set in `pump_notices`, and again wherever `self.address` is replaced while
+a code is pending.
+
+**The question before code:** which of the three?
