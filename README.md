@@ -80,7 +80,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.0.3. All six phases are built, 314 tests pass with no warnings and one more is opt-in, and the app runs.
+1.1.0. All six phases are built, 336 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
@@ -91,8 +91,9 @@ file per folder, editable from the screen or from `proxtrace policy`, exportable
 a separate program under a deadline, a job object and an approval list: nothing starts until you approve that
 exact file by its hash. Installs and updates are on their own chain.
 
-**Does not exist yet, on purpose.** A release key, so `update` refuses to replace the program without a signed
-manifest (`notes/DECISION-RECORD.md`, D-89 and D-93). An update address. A sandbox: a tool you approve runs with
+**Does not exist yet, on purpose.** A release key, so an update that arrives with a signed manifest is refused
+(`notes/DECISION-RECORD.md`, D-89, D-93 and D-99); the plain road below checks a published hash instead and says
+that this is not a signature. A sandbox: a tool you approve runs with
 your full rights, which is why approving one asks you to read it first. And Windows execution: the `.exe` is
 compiled by CI and has never been started, because the machine this was built on cannot run one.
 
@@ -128,8 +129,23 @@ did not change in transit and it is not a signature, because there is no release
 > prints the hash of what arrived, and installs it. It says what that proves: where the file came from, not who built
 > it. `--expect HASH` makes the hash a condition, `--pin FILE` makes it a signature.
 >
-> **An update still needs a keyed manifest**, and release builds carry no key, so `update` refuses. That asymmetry is
-> on purpose: a helper is a file the app runs, a bad update replaces the program that does all the guarding.
+> **An update comes from this project's newest release.** `proxtrace update` asks GitHub what that is, downloads the
+> `proxtrace.exe` attached to it, checks the file against the `proxtrace.exe.sha256` published beside it in the same
+> release, and replaces itself after one question. `--check` looks without replacing, `--yes` skips the question,
+> `--expect HASH` names the hash yourself. What that proves is where the file came from and that it is the file the
+> release says it is; **it is not a signature**, and the command says so. A signed manifest still works with
+> `--from`, and is still refused, because there is no release key for it to be checked against.
+>
+> **A problem report is yours to send.** `proxtrace report`, or `e` on the settings tab, writes a file holding the
+> version, the platform, the settings, what the app keeps, which tools are approved and the *kinds* of the last few
+> records — no user name, machine name, folder name, file name, file contents, key, pairing code or session id. It
+> prints the address to send it to and sends nothing itself. There is no telemetry in this program and there is not
+> going to be any.
+>
+> **Uninstalling takes its own things and nothing else.** `proxtrace uninstall` lists what it will delete, asks once,
+> then deletes its settings, its record, its journal, its helper, its pins, its approvals, its per-folder policies and
+> the program. The folders you opened to agents are not in that list: this program held a path to them and never owned
+> them. `proxtrace register` puts Proxtrace in Settings → Apps with an uninstall button, and does it only when asked.
 
 ## Name
 

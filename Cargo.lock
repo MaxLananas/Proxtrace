@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-app"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "ed25519-dalek",
  "proxtrace-core",
@@ -248,11 +248,12 @@ dependencies = [
  "proxtrace-server",
  "proxtrace-tunnel",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "proxtrace-core"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -264,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-journal"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "serde",
@@ -273,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-platform"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "libc",
  "proxtrace-core",
@@ -283,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-screen"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "proxtrace-core",
  "proxtrace-platform",
@@ -291,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-server"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "ed25519-dalek",
  "proxtrace-core",
@@ -302,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-tools"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "proxtrace-core",
  "serde",
@@ -311,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "proxtrace-tunnel"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",

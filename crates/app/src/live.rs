@@ -40,6 +40,8 @@ pub struct Live {
     pub hint: String,
     pub tab: Tab,
     pub selected: usize,
+    /// Where the last problem report went, if one has been written this session.
+    pub reported: Option<PathBuf>,
     /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
     pub output: Vec<String>,
     pub done: bool,
@@ -82,6 +84,7 @@ impl Live {
             hint: String::new(),
             tab: Tab::Session,
             selected: 0,
+            reported: None,
             output: Vec::new(),
             done: false,
             local,
@@ -258,6 +261,28 @@ impl Live {
         }
     }
 
+    /// Write a problem report beside the app's own record and say where it went. Nothing is sent: the screen has no
+    /// network of its own, and a report a person chooses to send is the only kind worth having.
+    pub fn write_report(&mut self) {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_millis() as u64)
+            .unwrap_or(0);
+        let folder = self.app_dir.join("reports");
+        if let Err(reason) = std::fs::create_dir_all(&folder) {
+            self.hint = format!("the report was not written: {}", reason);
+            return;
+        }
+        let path = folder.join(format!("report-{}.txt", at));
+        let text = crate::report::build(&self.app_dir, "");
+        if let Err(reason) = std::fs::write(&path, text) {
+            self.hint = format!("the report was not written: {}", reason);
+            return;
+        }
+        self.reported = Some(path.clone());
+        self.hint = format!("{} was written. send it to {} — nothing has been sent.", path.display(), crate::report::ISSUES);
+    }
+
     pub fn forget_agent(&mut self) {
         self.lock().forget_agent();
         self.code = None;
@@ -360,6 +385,11 @@ impl Screen for Live {
                 note: String::new(),
             },
             SettingRow {
+                name: "problem".to_string(),
+                value: if self.reported.is_some() { "written, not sent".to_string() } else { "e writes a report".to_string() },
+                note: "it holds nothing about you, and you send it".to_string(),
+            },
+            SettingRow {
                 name: "tools".to_string(),
                 value: if self.tools.is_empty() {
                     "none".to_string()
@@ -441,6 +471,7 @@ impl Screen for Live {
             Key::Character('f') => self.forget_agent(),
             Key::Character('m') if self.tab == Tab::Settings => self.toggle_setting("motion"),
             Key::Character('p') if self.tab == Tab::Settings => self.toggle_setting("privacy"),
+            Key::Character('e') if self.tab == Tab::Settings => self.write_report(),
             _ => {}
         }
     }

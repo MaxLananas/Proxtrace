@@ -858,11 +858,17 @@ one field measurably reduces wasted ops.
 
 ### 9.1 Acquisition
 
-1. Look for `cloudflared` at `%LOCALAPPDATA%\proxtrace\bin\cloudflared.exe`, then `PATH`.
-2. If absent, offer to download the pinned version from `github.com/cloudflare/cloudflared/releases`, verify
-   **SHA-256 against a checksum baked into the binary at build time**, refuse on mismatch, and never follow
-   a redirect to a different host. Pin the version; check weekly in the background only to *inform*.
-3. `proxtrace doctor` reports version, path, signature presence, and the pinned-vs-installed delta.
+1. Look for a helper in four places, in the order a person would: the path given with `--helper`, the path
+   remembered in `settings.json`, the file this app installed under its own folder, and a `cloudflared` already
+   on the user's `PATH`. The line that names it says which of the four it was. A file with the right name that
+   cannot be executed is skipped, not used.
+2. If none is found **and a terminal is attached**, ask once before fetching anything: Cloudflare's own release
+   for this platform, over https, with the size stated in the question. With no terminal, print the instruction
+   and fetch nothing. The window never asks.
+3. When a fetch happens it is `curl`, the hash of what arrived is printed, and `--expect HASH` makes that hash a
+   condition. `--pin FILE` makes it a signature. What the plain download proves is where the file came from, not
+   who built it, and the app says so in the same breath.
+4. `proxtrace helper` reports what is installed, where it was found, and the hash of the file.
 
 ### 9.2 Supervision
 
@@ -1180,6 +1186,37 @@ pair→approve→exec→revoke cycle timed end-to-end.
 - **Responsible-use stance, stated in the README and on first run**: Proxtrace is for machines you own, with
   an agent you invited, while you watch. It has no daemon mode, no persistence, and no way to hide. Forking
   those properties out is the user's choice and the project's threat model no longer applies.
+
+---
+
+### 15.1 Updating, reporting and removing (added in 1.1.0)
+
+Three commands, each with one rule that is not negotiable.
+
+**`proxtrace update`** asks GitHub for this project's newest release, downloads the `proxtrace.exe` attached to it,
+compares that file against the `proxtrace.exe.sha256` published beside it in the same release, and replaces the
+running program through the same `swap` the signed path uses — the old one is left beside it, renamed, and removed
+by the new one on its next start. `--check` stops before replacing, `--yes` skips the single question, `--expect
+HASH` names the hash yourself for a release that publishes none. The check is on the transfer and on GitHub's
+record; **it is not a signature**, and the command says that at the moment it updates rather than in a footnote.
+`--from` still takes a signed manifest and refuses without a key.
+
+**`proxtrace report`** writes a file, and nothing else. What it holds: the version, the platform, the settings, the
+sizes and names of what this app keeps, which tools are approved, how many records the session and install chains
+hold, and the kinds — never the details — of the last few. What it never holds: user name, machine name, folder
+name, file name, file contents, key, pairing code, session id, command line. Four tests enforce that, one of them
+by putting a realistic record with a path and a secret in it and checking that neither reaches the file. The
+report is shown to the person and sent by the person; the app has no channel of its own and does not want one.
+
+**`proxtrace uninstall`** lists what it is about to delete — settings, the record, the journal, the helper, the
+pins, the approvals, the per-folder policies, and the program — asks once, and deletes all of it. **The folders
+that were opened to agents are not touched**, because they were never the app's: it held a path to them and
+nothing more. Deleting the folder that holds a policy file is not deleting the folder the policy was for, and a
+test copies a workspace, uninstalls with `--yes`, and checks the workspace byte for byte.
+
+**`proxtrace register`** adds the current user's `Uninstall` entry so Proxtrace appears in Settings → Apps with an
+uninstall button that runs `proxtrace uninstall`. It is only ever done when asked. A program that writes itself
+into the system on first run is the thing §3.3 says this one is not.
 
 ---
 

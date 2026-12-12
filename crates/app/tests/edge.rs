@@ -44,7 +44,13 @@ impl Outcome {
 }
 
 fn run(app_dir: &Path, args: &[&str]) -> Outcome {
-    let output = Command::new(env!("CARGO_BIN_EXE_proxtrace"))
+    run_program(Path::new(env!("CARGO_BIN_EXE_proxtrace")), app_dir, args)
+}
+
+/// The same, with the program given rather than assumed. Uninstalling deletes the program it is running from, so the
+/// test that deletes one has to run a copy: running the built binary would delete the build.
+fn run_program(program: &Path, app_dir: &Path, args: &[&str]) -> Outcome {
+    let output = Command::new(program)
         .env("PROXTRACE_APP_DIR", app_dir)
         .args(args)
         .output()
@@ -614,4 +620,126 @@ fn with_nobody_to_answer_the_app_says_what_to_run_and_fetches_nothing() {
     assert!(text.contains("proxtrace helper add"), "{}", text);
     assert!(!text.contains("y or n"), "a question was asked with nobody to answer:\n{}", text);
     assert!(!app.join("helper").exists(), "something was downloaded without a yes");
+}
+
+/// A report is a file a person sends, and it has to be worth sending: useful facts in, identifying facts out.
+#[test]
+fn a_report_is_written_where_it_was_asked_for_and_leaves_nothing_personal_in_it() {
+    let app = scratch("report");
+    let workspace = app.join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(app.join("audit")).unwrap();
+    // Something a real session leaves behind: the record holds the paths and the text of an operation.
+    let record = serde_json::json!({
+        "seq": 0, "at_ms": 1770000000000u64, "kind": "fs.write",
+        "detail": "C:\\Users\\someone\\private-taxes\\amounts.csv 221 bytes token=NOTAREALTOKEN", "prev": "", "rec": "x"
+    });
+    std::fs::write(app.join("audit/session.jsonl"), format!("{}\n", record)).unwrap();
+
+    let out = app.join("report.txt");
+    let outcome = run(
+        &app,
+        &["report", "--output", out.to_str().unwrap(), "--note", "the window came up garbled"],
+    );
+    assert_eq!(outcome.code, 0, "{}", outcome.everything());
+    assert!(outcome.said("nothing has been sent"), "{}", outcome.everything());
+    assert!(outcome.said("https://github.com/goldggs/Proxtrace/issues/new"), "{}", outcome.everything());
+
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("the window came up garbled"), "the person's own words belong in it:\n{}", text);
+    assert!(text.contains("fs.write"), "what kind of thing happened belongs in it:\n{}", text);
+    assert!(text.contains(env!("CARGO_PKG_VERSION")), "{}", text);
+    assert!(text.contains("os: "), "{}", text);
+    for secret in ["someone", "private-taxes", "amounts.csv", "NOTAREALTOKEN", "C:\\Users"] {
+        assert!(!text.contains(secret), "{} reached the report:\n{}", secret, text);
+    }
+}
+
+#[test]
+fn the_report_command_takes_no_words_it_does_not_understand() {
+    let app = scratch("reportflags");
+    let outcome = run(&app, &["report", "--shout"]);
+    assert_ne!(outcome.code, 0, "{}", outcome.everything());
+    assert!(outcome.said("--shout is not a flag"), "{}", outcome.everything());
+}
+
+/// Uninstall asks first, and an answer that is not yes deletes nothing at all.
+#[test]
+fn uninstalling_without_an_answer_leaves_everything_alone() {
+    let app = scratch("uninstallno");
+    std::fs::create_dir_all(app.join("audit")).unwrap();
+    std::fs::write(app.join("settings.json"), b"{}").unwrap();
+    std::fs::write(app.join("audit/session.jsonl"), b"a\n").unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_proxtrace"))
+        .env("PROXTRACE_APP_DIR", &app)
+        .arg("uninstall")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the app did not start");
+    child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("y or n"), "the question was not asked:\n{}", said);
+    assert!(said.contains("nothing was deleted"), "{}", said);
+    assert!(said.contains("not in that list"), "it should say which folders it will not touch:\n{}", said);
+    assert!(app.join("settings.json").exists(), "settings were deleted after a no");
+    assert!(app.join("audit/session.jsonl").exists(), "the record was deleted after a no");
+}
+
+/// With `--yes` the app's own folder goes and the folders that were opened to agents stay, byte for byte.
+#[test]
+fn uninstalling_deletes_the_apps_own_folder_and_never_a_workspace() {
+    let app = scratch("uninstallyes");
+    let exe = app.join(if cfg!(windows) { "proxtrace.exe" } else { "proxtrace" });
+    std::fs::copy(env!("CARGO_BIN_EXE_proxtrace"), &exe).unwrap();
+    std::fs::create_dir_all(app.join("audit")).unwrap();
+    std::fs::create_dir_all(app.join("journal")).unwrap();
+    std::fs::write(app.join("settings.json"), br#"{"privacy":"open"}"#).unwrap();
+    std::fs::write(app.join("audit/session.jsonl"), b"one\n").unwrap();
+    std::fs::write(app.join("journal/backup-1"), b"a file a write replaced").unwrap();
+
+    // Two folders that belong to the person, one of which the app has a policy for.
+    let workspace = std::env::temp_dir().join(format!("proxtrace-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join("src/main.rs"), b"fn main() {}\n").unwrap();
+    let policy = app.join("workspaces");
+    std::fs::create_dir_all(&policy).unwrap();
+    std::fs::write(policy.join("one.json"), format!("{{\"name\":\"{}\"}}", workspace.display())).unwrap();
+
+    let outcome = run_program(&exe, &app, &["uninstall", "--yes"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.everything());
+    assert!(outcome.said("deleted: everything in"), "{}", outcome.everything());
+
+    // Everything the program kept is gone, including the policy file inside the folder it deleted.
+    assert!(!app.join("settings.json").exists(), "settings survived");
+    assert!(!app.join("audit").exists(), "the record survived");
+    assert!(!app.join("journal").exists(), "the journal survived");
+    assert!(!app.join("workspaces").exists(), "the per-folder policies survived");
+    assert!(!exe.exists(), "the program survived");
+
+    // And the workspace is exactly as it was.
+    assert_eq!(std::fs::read(workspace.join("src/main.rs")).unwrap(), b"fn main() {}\n");
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The install entry is a Windows list, and on anything else the app says so instead of pretending.
+#[test]
+fn registering_for_the_installed_apps_list_says_when_there_is_no_such_list() {
+    let app = scratch("register");
+    let outcome = run(&app, &["register"]);
+    if cfg!(windows) {
+        assert_eq!(outcome.code, 0, "{}", outcome.everything());
+        assert!(outcome.said("installed apps"), "{}", outcome.everything());
+    } else {
+        assert_ne!(outcome.code, 0, "{}", outcome.everything());
+        assert!(outcome.said("windows list"), "{}", outcome.everything());
+    }
 }

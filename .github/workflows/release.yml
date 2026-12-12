@@ -62,7 +62,12 @@ jobs:
           # signature, and the release notes say so.
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
-          Get-ChildItem "$name.zip*" | Select-Object Name, Length
+          # The program on its own, and the same kind of hash beside it. `proxtrace update` fetches this one file
+          # rather than the archive, because unpacking a zip to replace a binary is a step with nothing to gain.
+          Copy-Item target/release/proxtrace.exe proxtrace.exe
+          $exe_hash = (Get-FileHash "proxtrace.exe" -Algorithm SHA256).Hash.ToLower()
+          "$exe_hash  proxtrace.exe" | Out-File -Encoding ascii "proxtrace.exe.sha256"
+          Get-ChildItem "$name.zip*", "proxtrace.exe*" | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v7
         with:
@@ -70,6 +75,8 @@ jobs:
           path: |
             proxtrace-x86_64-pc-windows-msvc.zip
             proxtrace-x86_64-pc-windows-msvc.zip.sha256
+            proxtrace.exe
+            proxtrace.exe.sha256
           if-no-files-found: error
 
       - name: publish
@@ -80,20 +87,29 @@ jobs:
         run: |
           $zip = "proxtrace-x86_64-pc-windows-msvc.zip"
           $hash = Get-Content "$zip.sha256"
+          $exe_hash = Get-Content "proxtrace.exe.sha256"
           $notes = @"
           Built from ${{ github.sha }} on ${{ github.ref_name }}.
 
+          The archive:
+
           ``$hash``
 
-          The hash is what it is: proof the file did not change in transit. It is not a signature, and there is no
-          release key yet, so proxtrace cannot yet check a download against one.
+          The program on its own, which is what ``proxtrace update`` fetches:
+
+          ``$exe_hash``
+
+          The hashes are what they are: proof the file did not change in transit. They are not a signature, and there
+          is no release key yet, so proxtrace cannot yet check a download against one. ``proxtrace update`` downloads
+          ``proxtrace.exe``, compares it against the hash published here beside it, and says in the same breath that
+          this is not a signature.
           "@
           # A version below 1.0 is a pre-release, because it is one: the README says which phases are built and
           # which are not, and a release page that did not say so would be the one place the project overstated
           # itself.
           $flags = @()
           if ($env:PROXTRACE_VERSION.StartsWith("0.")) { $flags += "--prerelease" }
-          gh release create "${{ github.ref_name }}" $zip "$zip.sha256" `
+          gh release create "${{ github.ref_name }}" $zip "$zip.sha256" proxtrace.exe proxtrace.exe.sha256 `
             --title "Proxtrace ${{ github.ref_name }}" `
             --notes $notes `
             --verify-tag @flags

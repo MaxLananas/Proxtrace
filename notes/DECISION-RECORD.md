@@ -1871,3 +1871,86 @@ honest as one.
 315 tests, one of them opt-in. No warnings. The three new tests are a search that finds a program on the path, a
 search that refuses a file of the right name that cannot be executed, and a start with nobody to answer that downloads
 nothing.
+
+## Part 28. 1.1.0: it updates from its own release, reports nothing you did not write, and removes itself
+
+12 December 2026. Three things the owner asked for before testing: an update that takes the new executable from the
+new release, a way to report a problem that is anonymous, and an uninstall that cleans up after itself without
+touching the folders that were opened to agents.
+
+### D-99. The update reads a release, not a manifest, and the difference is said out loud
+There was already an `update` command and it worked, and nobody could use it. It wanted a signed manifest and release
+builds carry no key, so it refused every input on every machine that had been downloaded from the releases page. That
+is an honest refusal pointing at a feature nobody has, which is worse than no feature: it looks like a broken update.
+
+The new road, and now the default one:
+
+1. ask `https://api.github.com/repos/goldggs/Proxtrace/releases/latest` what the newest release is
+2. compare its tag against the version in the binary; newer, or nothing to do, and say which
+3. download the `proxtrace.exe` attached to that release
+4. download the `proxtrace.exe.sha256` beside it and compare, refusing on a mismatch before anything is replaced
+5. one question, then `update::swap` — the same function the signed path uses, so the old program is renamed aside and
+   removed by the new one on its next start
+6. two records on the install chain: what was about to happen, and what happened
+
+The workflow now publishes the bare executable and its hash as assets, so step 3 and step 4 have something to read.
+Until 1.1.0 the release held only the zip, and the command says exactly that when it finds a release without them.
+
+`--from` still exists and still refuses without a key. Two roads, two checks, and the output names which one it took:
+`checked: the file hashes to what release v1.1.0 publishes beside it` for one, `matching the signed update` for the
+other. A hash published in the same release as the file it describes proves the transfer and GitHub's record. It does
+not prove who published the release, and the command prints that sentence when it replaces the program, not in a
+footnote.
+
+### D-100. A report is a file the person sends, and the app has no channel
+"Anonymous" cannot mean "the app quietly tells us a little" — a little is a user name and a folder name, given enough
+of it. So the shape is: the app writes a file, shows it, and the person sends it or does not.
+
+Kept: version, development-or-release, platform, whether a key is carried, the three settings, whether a helper path is
+saved (not which), whether a helper is installed and its size, which tools are approved by name, how many records each
+chain holds, and the *kinds* of the last few session records.
+
+Left out, and enforced by tests rather than by intention: user name, machine name, folder name, file name, file
+contents, keys, pairing codes, session ids, and command lines, because a command line carries a path more often than
+not. The record's `detail` field is where the person's own text and paths live, so a report reads `fs.write` from it
+and nothing else. One test writes a record containing `C:\Users\someone\private-taxes\amounts.csv` and a token, and
+fails if any of it appears in the report. Another fails if any line of a report holds a path separator at all, apart
+from the one constant address the report is sent to.
+
+Where it goes: one URL, `https://github.com/goldggs/Proxtrace/issues/new`, chosen because it needs no server, no
+account on our side, and no code that runs anywhere. `--open` hands it to the browser; by default the address is
+printed and nothing else happens. The screen has the same thing behind `e` on the settings tab, writing into
+`reports/` under the app folder, because a person looking at a broken window should not have to find a terminal first.
+The `report` command also refuses to include the text of a failed settings read: that message contains the path.
+
+### D-101. Uninstall deletes its own things and lists them first
+`proxtrace uninstall` prints every item with its measured size, says which folders it will not touch, and asks once.
+`--yes` skips the question, which is what the installed-apps button needs. It deletes the app folder — settings,
+record, journal, helper, pins, approvals, per-folder policies — and then the program.
+
+The workspace rule is structural, not a promise: the app stores a *path* to each opened folder in `workspaces/`, and a
+test copies a workspace, uninstalls, and compares the file byte for byte afterwards. Deleting a policy is not deleting
+the folder the policy was about.
+
+Two details that only a real run finds. The program may live inside the folder it is deleting — that is what a zip
+unpacked into one place looks like — and the first version failed with "could not be deleted" after the folder removal
+had already taken the program with it; the test caught it, and it is now a success rather than an error. On Windows a
+running program cannot delete its own file and a folder holding a locked file cannot be deleted either, so the
+executable is moved out first — to the temp folder if it lives inside the app folder, beside itself if it does not —
+and a detached `cmd /c timeout & del` finishes the job after the process exits. This has been read, not run: this
+machine cannot run a Windows binary, and D-88 still stands.
+
+`register` is separate and never automatic. It writes `HKCU\...\Uninstall\Proxtrace` through nine `reg.exe`
+invocations, each an argument list rather than a shell string, including `UninstallString` and
+`QuietUninstallString`. Nothing is written into the system until a person types the command, because a program that
+adds itself to the installed-apps list on first run is exactly the behaviour this project exists to be the opposite
+of.
+
+### Counting
+336 tests, one of them opt-in. No warnings. The new ones: six for reading a release document, a rate-limit answer, a
+hash as `sha256sum` writes it, and two known sha256 values; four that serve a release from loopback and watch a file
+arrive and match, arrive and not match, be named by a person and match or not, and be absent altogether; five for the
+report (the promise, a record that must not leak, a report with no path in it, the person's own words surviving, and no
+machine or account name); five run as the program, for writing a report, a flag it does not take, an uninstall answered
+no, an uninstall answered yes with a workspace to compare, and `register` on a platform with no such list; two for the
+installed-apps entry — every argument list complete, and what uninstall would delete measured rather than guessed.

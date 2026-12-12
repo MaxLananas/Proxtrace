@@ -21,6 +21,7 @@ serde_json = "1"
 # Only the development build signs anything, but a release dependency list cannot be conditional on a profile, so
 # this travels with every build. It is already in the tree for the tunnel crate.
 ed25519-dalek = "2"
+sha2 = "0.10"
 
 [dev-dependencies]
 proxtrace-journal = { path = "../journal" }

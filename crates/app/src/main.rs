@@ -23,6 +23,9 @@ mod handoff;
 mod install;
 mod live;
 mod paths;
+mod release;
+mod removal;
+mod report;
 mod runner;
 mod settings;
 mod sink;
@@ -73,6 +76,20 @@ proxtrace settings [--privacy full|redacted] [--motion on|off] [--port N] [--hel
 proxtrace --version
     Say which version this file is. Worth having in a build that will not update itself.
 
+proxtrace report [--note TEXT] [--output FILE] [--open]
+    Write down what a maintainer would need, with no user name, machine name, folder name, file name,
+    file contents, key or session id in it, and say where to send it. Nothing leaves this machine
+    unless you send it. --open opens the issue page in your browser.
+
+proxtrace register
+    Put Proxtrace in settings, apps, installed apps, with an uninstall button. Windows only, and only
+    when you ask for it: nothing is written into the system on first run.
+
+proxtrace uninstall [--yes]
+    Delete everything this program keeps — settings, the record, the journal, the helper, the pins,
+    the approvals, the per-folder policies — and then the program itself. The folders you opened to
+    agents are not touched and are not this program's to delete.
+
 proxtrace forget
     Drop the agent that was admitted, so the next one has to pair again.
 
@@ -101,8 +118,11 @@ proxtrace helper pin --from PATH [--version V]
     Development builds only: make a pin for a file with the development key, so the install path
     can be walked before there is a release.
 
-proxtrace update --from PATH_OR_HTTP [--check] [--yes]
-    Read an update, check it, and replace this program with the new one after one question.
+proxtrace update [--from PATH_OR_HTTP | --expect SHA256] [--check] [--yes]
+    With no --from it asks github for this project's newest release, downloads the program from it,
+    compares the file against the hash published beside it, and replaces this program after one
+    question. --check stops before replacing. --expect names the hash yourself, for a release that
+    publishes none.
 
 proxtrace handoff --address URL [--local] [--tool NAME=SUMMARY ...]
     Print the note to paste to the agent.
@@ -139,6 +159,9 @@ fn main() {
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(),
+        Some("report") => finish(report_command(&args[1..])),
+        Some("register") => finish(register_command()),
+        Some("uninstall") => finish(uninstall_command(&args[1..])),
         Some("undo") => finish(undo_command(&args[1..])),
         Some("tool") => finish(tool_command(&args[1..])),
         Some("helper") => finish(helper_command(&args[1..])),
@@ -604,6 +627,122 @@ fn download_and_install(
     install::place(&bytes, &name, dir, now_ms())
 }
 
+/// Write down what a maintainer would need, and say where to send it.
+fn report_command(args: &[String]) -> Result<(), String> {
+    let mut note = String::new();
+    let mut output = None;
+    let mut open = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--note" => {
+                note = args.get(index + 1).cloned().ok_or("--note needs the words you want in the report")?;
+                index += 2;
+            }
+            "--output" => {
+                output = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--open" => {
+                open = true;
+                index += 1;
+            }
+            other => return Err(format!("{} is not a flag this command takes", other)),
+        }
+    }
+    let dir = std::env::current_dir().map_err(|e| format!("there is no folder to write into: {}", e))?;
+    let path = match output {
+        Some(given) => PathBuf::from(given),
+        None => report::default_path(&dir, now_ms()),
+    };
+    let text = report::build(&paths::app_dir()?, &note);
+    std::fs::write(&path, text).map_err(|e| format!("{} could not be written: {}", path.display(), e))?;
+    println!("report: {}", path.display());
+    println!("{}", report::PROMISE);
+    println!("send it here: {}", report::ISSUES);
+    if open {
+        open_in_browser(report::ISSUES);
+    } else {
+        println!("--open opens that page in your browser. nothing has been sent.");
+    }
+    Ok(())
+}
+
+/// Hand a URL to whatever this platform uses for one. Failure is not an error: the address is printed either way, and
+/// a person can click it.
+fn open_in_browser(url: &str) {
+    #[cfg(windows)]
+    let opened = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opened = std::process::Command::new("xdg-open").arg(url).spawn();
+    if opened.is_err() {
+        println!("the browser could not be opened from here, so the address is above.");
+    }
+}
+
+/// Put this program in the list windows uninstalls from, when asked to.
+fn register_command() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
+    removal::register(&exe, VERSION)
+}
+
+/// Take everything back off: the app's own folder, the list entry, and the program.
+fn uninstall_command(args: &[String]) -> Result<(), String> {
+    let mut say_yes = false;
+    for argument in args {
+        match argument.as_str() {
+            "--yes" => say_yes = true,
+            other => return Err(format!("{} is not a flag this command takes", other)),
+        }
+    }
+    let dir = paths::app_dir()?;
+    let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
+
+    println!("this will delete:");
+    let mut total = 0;
+    for (name, size) in removal::will_delete(&dir, &exe) {
+        total += size;
+        println!("  {}  ({} bytes)", name, size);
+    }
+    println!("  {} in all", total);
+    println!();
+    println!("the folders you opened to agents are not in that list. they are yours, and this program only ever held a path to them.");
+    println!("the journal holds copies of files a write replaced. deleting it means those copies are gone too.");
+
+    if !say_yes {
+        print!("delete all of it? y or n: ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        let yes = match std::io::stdin().read_line(&mut answer) {
+            Ok(0) => false,
+            Ok(_) => matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"),
+            Err(_) => false,
+        };
+        if !yes {
+            println!("left alone. nothing was deleted.");
+            return Ok(());
+        }
+    }
+
+    if removal::unregister() {
+        println!("removed: the entry in installed apps");
+    }
+    match removal::remove(&dir, &exe) {
+        Ok(aside) => {
+            if cfg!(windows) {
+                println!("deleted: everything in {}. the program itself goes in a moment.", dir.display());
+                println!("left on disk until then: {}", aside.display());
+            } else {
+                println!("deleted: everything in {}, and the program itself", dir.display());
+            }
+            Ok(())
+        }
+        Err(reason) => Err(reason),
+    }
+}
+
 /// What a folder allows.
 fn policy_command(args: &[String]) -> Result<(), String> {
     let mut workspace = None;
@@ -1003,15 +1142,25 @@ fn helper_pin(args: &[String]) -> Result<(), String> {
 }
 
 /// One question, and a program that cannot walk itself backwards.
+///
+/// Two roads lead here and they check different things, so the difference is said out loud. With `--from` a person
+/// hands over a signed manifest, and a key decides. Without it the program asks GitHub for this project's newest
+/// release, downloads the program, and compares it against the hash published beside it in that release: a check on
+/// the transfer and on GitHub's record, not a signature, because there is still no release key.
 fn update_command(args: &[String]) -> Result<(), String> {
     let mut from = None;
     let mut check_only = false;
     let mut say_yes = false;
+    let mut expect = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--from" => {
                 from = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--expect" => {
+                expect = args.get(index + 1).map(|v| v.trim().to_lowercase());
                 index += 2;
             }
             "--check" => {
@@ -1025,14 +1174,23 @@ fn update_command(args: &[String]) -> Result<(), String> {
             other => return Err(format!("{} is not a flag this command takes", other)),
         }
     }
-    let from = from.ok_or("--from is required, because an update has to come from somewhere")?;
+
     let dir = paths::app_dir()?;
     paths::ensure(&dir)?;
-    let key = trust::release_key().ok_or(
-        "this build carries no key for downloads, so it cannot vouch for an update. a release build carries one.",
-    )?;
+    let current = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
 
-    let text = String::from_utf8(source::read(&from)?)
+    match from {
+        Some(from) => update_from_manifest(&from, &dir, &current, check_only, say_yes),
+        None => update_from_release(&dir, &current, check_only, say_yes, expect.as_deref()),
+    }
+}
+
+/// The road with a signed manifest: the same check the helper install makes, on the program itself.
+fn update_from_manifest(from: &str, dir: &Path, current: &Path, check_only: bool, say_yes: bool) -> Result<(), String> {
+    let key = trust::release_key().ok_or(
+        "a signed manifest has to be checked against a key, and this build carries none, so it cannot read one. run proxtrace update with no --from to fetch the newest release instead.",
+    )?;
+    let text = String::from_utf8(source::read(from)?)
         .map_err(|_| format!("{} is not a text file, so it is not an update", from))?;
     let manifest = update::parse(&text)?;
     match update::check(&manifest, key, VERSION)? {
@@ -1048,7 +1206,7 @@ fn update_command(args: &[String]) -> Result<(), String> {
         println!("notes: {}", manifest.notes);
     }
 
-    let payload_from = source::beside(&from, &manifest.payload);
+    let payload_from = source::beside(from, &manifest.payload);
     let bytes = source::read(&payload_from)?;
     let digest = proxtrace_tunnel::verify::hash(&bytes);
     if !digest.eq_ignore_ascii_case(&manifest.claim.blake3_hex) {
@@ -1066,22 +1224,79 @@ fn update_command(args: &[String]) -> Result<(), String> {
         println!("left alone. nothing was replaced.");
         return Ok(());
     }
-
-    let current = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
-    ledger(&dir, "update.asked", &format!("{} replacing {} from {}", manifest.claim.version, VERSION, from))?;
-    let previous = update::swap(&current, &bytes)?;
+    let previous = update::swap(current, &bytes)?;
+    ledger(dir, "update.asked", &format!("{} replacing {} from {}", manifest.claim.version, VERSION, from))?;
     println!("replaced: {} now holds {}", current.display(), manifest.claim.version);
     if let Err(reason) = ledger(
-        &dir,
+        dir,
         "update.done",
         &format!("{} replaced {}, old one at {}", manifest.claim.version, VERSION, previous.display()),
     ) {
         println!("record: the update is done and the record of it failed: {}", reason);
     }
-    println!(
-        "the version you were running is at {}. it goes away the next time the new one starts.",
-        previous.display()
-    );
+    println!("the version you were running is at {}. it goes away the next time the new one starts.", previous.display());
+    Ok(())
+}
+
+/// The road with no manifest: this project's newest release, and the hash published beside the program in it.
+fn update_from_release(
+    dir: &Path,
+    current: &Path,
+    check_only: bool,
+    say_yes: bool,
+    expect: Option<&str>,
+) -> Result<(), String> {
+    println!("looking: {} for the newest release", release::latest_url());
+    let latest = release::latest()?;
+    println!("newest: {} at {}", latest.tag, latest.page);
+    if !update::newer(latest.version(), VERSION) {
+        if update::newer(VERSION, latest.version()) {
+            println!("version: {} is newer than the newest release, so there is nothing to do.", VERSION);
+        } else {
+            println!("version: {} is the newest release, so there is nothing to do.", VERSION);
+        }
+        return Ok(());
+    }
+    println!("update: {} is newer than {}.", latest.version(), VERSION);
+
+    // Every release this project makes is a Windows program, because that is the machine the owner uses and the only
+    // one the workflow builds. Taking a windows executable over a linux or macos one would not be an update, it would
+    // be a replaced binary that cannot run, so it is refused before anything is downloaded.
+    if !cfg!(windows) {
+        println!(
+            "not taken: the program in release {} is a windows executable and this build is for {}. on this platform \
+             an update is a new build from source, or a signed manifest with --from.",
+            latest.tag,
+            std::env::consts::OS
+        );
+        return Ok(());
+    }
+
+    let fetched = release::fetch_latest(expect)?;
+    println!("file: {} bytes, version {}", fetched.bytes.len(), fetched.version);
+    if check_only {
+        println!("checked only. nothing was replaced.");
+        return Ok(());
+    }
+    if !say_yes && !answered_yes(&fetched.version)? {
+        println!("left alone. nothing was replaced.");
+        return Ok(());
+    }
+    ledger(dir, "update.asked", &format!("{} replacing {} from {}", fetched.version, VERSION, release::latest_url()))?;
+    let previous = update::swap(current, &fetched.bytes)?;
+    println!("replaced: {} now holds {}", current.display(), fetched.version);
+    println!("sha256: {}", fetched.hash);
+    if let Err(reason) = ledger(
+        dir,
+        "update.done",
+        &format!("{} replaced {}, old one at {}", fetched.version, VERSION, previous.display()),
+    ) {
+        println!("record: the update is done and the record of it failed: {}", reason);
+    }
+    println!("the version you were running is at {}. it goes away the next time the new one starts.", previous.display());
+    if !fetched.hash_was_published {
+        println!("note: nothing signed this. the address and the transfer were checked and the file was not.");
+    }
     Ok(())
 }
 
