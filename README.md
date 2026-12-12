@@ -79,6 +79,20 @@ release key: development builds carry a development key and say so. Updates are 
 no address to check against. A tool runs with your full rights, and the install prompt that is supposed to be
 the whole boundary is not built.
 
+## Building
+
+Rust 1.85.1 or newer, pinned by `rust-toolchain.toml`.
+
+```
+cargo test --workspace
+cargo build --workspace --all-targets    # a warning is a failure
+cargo run -p proxtrace-app -- --help
+```
+
+The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built on Windows by
+`.github/workflows/release.yml` and attached to the release with a hash beside them. That hash is proof the file
+did not change in transit and it is not a signature, because there is no release key yet.
+
 ## Name
 
 Proxtrace. Prox, for the local proxy that stands in for you on your own machine. Trace, for the record written
