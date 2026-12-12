@@ -218,6 +218,18 @@ impl Live {
         self.poll_helper();
         self.pump_notices();
         self.pump_tunnel();
+        // With no helper there is no address to wait for, and waiting for one would mean a person who is already
+        // reachable hears nothing. The local address is the note, and it is made once, the same way a tunnel address is.
+        // A helper can take seconds to announce an address and can fail to announce one at all, so the note is made
+        // for the local address first: it is true, it is usable from this machine, and when a tunnel address does
+        // arrive the note is made again for that. Waiting for one would mean a person with no tunnel hears nothing.
+        if !self.handoff_printed && self.address.is_none() && self.code.is_none() {
+            self.handoff_printed = true;
+            // The address is set as well as the note, so the screen says the same thing the clipboard does: this is
+            // where the agent has to be sent, and it is this machine's own address rather than nothing.
+            self.address = Some(self.local.clone());
+            self.hand_over();
+        }
         self.pump_record();
     }
 
@@ -231,7 +243,9 @@ impl Live {
             Some(address) => address.clone(),
             None => self.local.clone(),
         };
-        let local_only = self.supervisor.is_none();
+        // Loopback is the one thing a note must not get wrong: an agent told it can reach this from anywhere will
+        // wait forever. So the note says which it is by looking at the address it is naming, not at configuration.
+        let local_only = self.address.as_deref().map(|address| address == self.local).unwrap_or(true);
         let returning = crate::paths::load_paired(&self.app_dir).map(|(name, _)| name);
         self.handoff_note = match &returning {
             Some(name) => handoff::again(&address, &self.tools, local_only, name),
@@ -360,7 +374,9 @@ impl Live {
     /// The note for the agent, for the printed mode. The screen shows the address instead and the note is written
     /// by hand from it.
     pub fn print_handoff_if_idle(&mut self) {
-        if self.handoff_printed || self.supervisor.is_some() {
+        // If the note has already been made — which happens as soon as a local address exists — there is nothing to
+        // add, and printing a second header over the top of it would read as two different notes.
+        if self.handoff_printed || self.supervisor.is_some() || !self.handoff_note.is_empty() {
             return;
         }
         self.handoff_printed = true;

@@ -100,7 +100,7 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.7.0. All six phases are built, 463 tests pass with no warnings and one more is opt-in, and the app runs.
+1.7.1. All six phases are built, 464 tests pass with no warnings and one more is opt-in, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,

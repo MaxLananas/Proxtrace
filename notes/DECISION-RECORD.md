@@ -2605,3 +2605,18 @@ on the pure decision, three at the kernel through a real jail and a fake machine
 (a trip through the file and into the kernel, a grant with no path refused, an import that widens reported, a
 tightening kept quiet), one on the policy tab's rows and cursor, one on the reconnect note, one on the session id being
 on the screen at all, and one on the clipboard answering without panicking on a machine that has none.
+
+### D-133. The note arrives before the tunnel, or not at all (correction, 1.7.1)
+
+Found the same day as the release, by watching `serve --helper none` rather than by reading the diff. The note was
+made on exactly one event — a tunnel announcing an address — so a machine where the helper is missing or failed had an
+address in the header and no note to paste, which is most machines the first time somebody tries this out.
+
+The note is now made the moment an address exists, and the local address exists as soon as the port is bound. The
+tunnel's address replaces it and the note is remade, which was already the behaviour for a second address.
+
+The same mistake had a second half. *Whether this address is reachable from elsewhere* was decided by asking whether a
+helper had been configured, which is a question about intent being used as an answer about fact. It is now decided by
+looking at the address: if what the note names is the loopback one, the note says so. That sentence is the difference
+between an agent that connects and one that waits forever, so it is taken from the address rather than from the
+configuration that was supposed to have produced it.

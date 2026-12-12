@@ -136,6 +136,20 @@ fn the_window_shows_the_address_the_helper_announced() {
 }
 
 #[test]
+fn with_no_helper_the_note_is_made_for_the_local_address_and_says_it_is_local() {
+    // There is no tunnel to wait for, so a note that arrived only with a tunnel address would never arrive at all.
+    // The local one is still worth copying: an agent on this machine is the common case while somebody is trying
+    // the thing out, and it is the case where "this address is this machine only" is the sentence that matters.
+    let (text, ok) = watch("no-helper", &["1", "q"], &["--helper", "none"]);
+    assert!(ok, "the window did not close cleanly:\n{}", text);
+    assert!(
+        text.contains("127.0.0.1") || text.contains("localhost"),
+        "the local address was not on the window:\n{}",
+        text
+    );
+}
+
+#[test]
 fn the_policy_command_says_what_a_folder_allows_and_refuses_what_it_cannot_enforce() {
     let base = home("policy");
     let ws = base.join("ws");

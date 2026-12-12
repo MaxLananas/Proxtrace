@@ -940,6 +940,21 @@ running for an hour.
 line says the sound is off rather than pretending to have made one. The finer notification tiers of D-52 remain
 unbuilt; this is one switch, and it is named as one switch.
 
+### 8.2i A note before the tunnel, and one that says where it goes (added in 1.7.1)
+
+The note used to be made when a tunnel announced an address, which meant that a machine with no helper — or one whose
+helper failed to start, which is the same machine — had an address on screen and no note to hand over. Found by
+running `serve --helper none` and reading its output rather than by reasoning about it.
+
+The note is now made as soon as an address exists at all, and the local address exists from the moment the port is
+bound. When a tunnel address arrives it is made again for that one, unchanged. And the field that says *this address is
+this machine only* is now decided by reading the address the note is naming rather than by asking whether a helper was
+configured: loopback is loopback whether it is temporary or the only thing there is, and a note that told an agent on
+another machine it could reach `127.0.0.1` would have it waiting forever.
+
+Two headers over one note are gone with it: the printed mode no longer prints its own preamble when a note has already
+been made.
+
 ### 8.2h The window catches up with the command line (added in 1.7.0)
 
 Everything the command line could do to a machine, the window can now do without leaving it, because a program that
