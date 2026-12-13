@@ -74,36 +74,56 @@ pub fn session_dirs(app_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The one record that survives a restart. It holds a name and a public key, never a secret, so it is safe to read
-/// and boring to steal. It is kept per workspace, because being admitted to one folder says nothing about another.
+/// Where an earlier build kept what it read back as an admission: a name and a public key, per folder.
+///
+/// Read in 2.2.0 for one reason only — so somebody who upgrades keeps the "you were here before" note once — and
+/// deleted the first time this build writes down who was here. See `last_agent_path`.
 pub fn paired_path(app_dir: &Path, workspace: &str) -> PathBuf {
     workspace_dir(app_dir, workspace).join("paired.yaml")
 }
 
-/// The JSON an earlier build wrote for the same folder. Read when the YAML is absent, then converted in place (O-12).
-pub fn paired_path_before(app_dir: &Path, workspace: &str) -> PathBuf {
-    workspace_dir(app_dir, workspace).join("paired.json")
+/// Who was admitted the last time this folder had a session.
+///
+/// **This is not an admission.** Every run starts unpaired, on purpose, and this file is only the name — kept so the
+/// note handed to the next agent can say "you have been here before, the session id has changed", which is the one
+/// sentence that helps somebody whose last signature has just stopped verifying. Nothing reads this file to decide
+/// whether anybody is in: the room is built empty in `main.rs` and the file is not consulted.
+pub fn last_agent_path(app_dir: &Path, workspace: &str) -> PathBuf {
+    workspace_dir(app_dir, workspace).join("last-agent.yaml")
 }
 
-pub fn load_paired(app_dir: &Path, workspace: &str) -> Option<(String, [u8; 32])> {
-    let value = crate::config::read(&paired_path(app_dir, workspace), &paired_path_before(app_dir, workspace)).ok()??;
-    let name = value.get("name")?.as_str()?.to_string();
-    let bytes = proxtrace_core::auth::b64_decode(value.get("public")?.as_str()?)?;
-    if bytes.len() != 32 {
-        return None;
+/// The name from the last session in this folder, if there was one and this build wrote it down.
+///
+/// Before 2.2.0 the same information lived in `paired.yaml` alongside the public key, and a person who upgraded should
+/// not lose the "you were here before" note once. So the old file is read as a fallback and then replaced: after the
+/// first run that pairs, no file shaped like an admission is left on disk.
+pub fn load_last_agent(app_dir: &Path, workspace: &str) -> Option<String> {
+    let value = crate::config::read(&last_agent_path(app_dir, workspace), &paired_path(app_dir, workspace)).ok()??;
+    let name = value.get("name")?.as_str()?.trim().to_string();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
     }
-    let mut public = [0u8; 32];
-    public.copy_from_slice(&bytes);
-    Some((name, public))
 }
 
-pub fn save_paired(app_dir: &Path, workspace: &str, name: &str, public: &[u8; 32]) -> Result<(), String> {
-    let path = paired_path(app_dir, workspace);
+/// Remember the name, and take away every file an earlier build could have read as "this agent is in".
+pub fn save_last_agent(app_dir: &Path, workspace: &str, name: &str) -> Result<(), String> {
+    let path = last_agent_path(app_dir, workspace);
     if let Some(parent) = path.parent() {
         ensure(parent)?;
     }
-    let value = serde_json::json!({ "name": name, "public": proxtrace_core::auth::b64_encode(public) });
-    crate::config::write(&path, &value).map_err(|e| format!("could not remember the pairing: {}", e))
+    // Written first: the name is the part worth keeping, and the removals below are the part that must not be skipped
+    // silently if a file is locked.
+    let value = serde_json::json!({ "name": name });
+    crate::config::write(&path, &value).map_err(|e| format!("could not write down who was here: {}", e))?;
+    // The key that used to live here was never an admission in 2.2.0 either, but a file that looks like one is a file
+    // somebody will eventually wire back into the decision. So it goes — the three old names, and not the one just
+    // written, which is why this is not `forget_paired`.
+    for old in ["paired.yaml", "paired.json", "paired.json.migrated"] {
+        let _ = std::fs::remove_file(workspace_dir(app_dir, workspace).join(old));
+    }
+    Ok(())
 }
 
 /// Forget one workspace's admitted agent, or every workspace's when no folder is named.
@@ -111,7 +131,7 @@ pub fn forget_paired(app_dir: &Path, workspace: Option<&str>) -> Result<usize, S
     // Every name a pairing could be under: the YAML, the JSON an earlier build wrote, and the JSON a migration kept.
     let names = |dir: &Path| -> Vec<PathBuf> {
         let mut found = Vec::new();
-        for name in ["paired.yaml", "paired.json", "paired.json.migrated"] {
+        for name in ["paired.yaml", "paired.json", "paired.json.migrated", "last-agent.yaml"] {
             let path = dir.join(name);
             if path.exists() {
                 found.push(path);
@@ -164,7 +184,7 @@ pub fn shown_text(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shown;
+    use super::{load_last_agent, save_last_agent, shown, workspace_dir};
     use std::path::Path;
 
     #[test]
@@ -175,5 +195,24 @@ mod tests {
         assert_eq!(shown(Path::new(r"\\?\UNC\server\share")), r"\\server\share");
         // A path that never had the prefix is left alone, on both platforms.
         assert_eq!(shown(Path::new("/home/owner/work")), "/home/owner/work");
+    }
+
+    /// 2.2.0. The name of the last agent in a folder is kept; the file an earlier build read as an admission is not.
+    #[test]
+    fn the_remembered_name_is_a_name_and_the_admission_shaped_file_is_gone() {
+        let base = std::env::temp_dir().join(format!("proxtrace-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = workspace_dir(&base, "/home/owner/work");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("paired.yaml"), r#"{"name": "yesterday", "public": "AAAA"}"#).unwrap();
+
+        // Before this build has paired in the folder, the old file is read for the name only.
+        assert_eq!(load_last_agent(&base, "/home/owner/work").as_deref(), Some("yesterday"));
+        // Writing the name down removes it, so nothing shaped like an admission is left behind.
+        save_last_agent(&base, "/home/owner/work", "today").unwrap();
+        assert!(!folder.join("paired.yaml").exists(), "the old admission file survived");
+        assert!(folder.join("last-agent.yaml").exists(), "the name was not written down");
+        assert_eq!(load_last_agent(&base, "/home/owner/work").as_deref(), Some("today"));
+        std::fs::remove_dir_all(&base).ok();
     }
 }

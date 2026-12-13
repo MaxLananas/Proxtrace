@@ -306,7 +306,7 @@ impl Live {
         // Loopback is the one thing a note must not get wrong: an agent told it can reach this from anywhere will
         // wait forever. So the note says which it is by looking at the address it is naming, not at configuration.
         let local_only = self.address.as_deref().map(|address| address == self.local).unwrap_or(true);
-        let returning = crate::paths::load_paired(&self.app_dir, &self.workspace).map(|(name, _)| name);
+        let returning = crate::paths::load_last_agent(&self.app_dir, &self.workspace);
         self.handoff_note = match &returning {
             Some(name) => handoff::again(&address, &self.tools, local_only, name),
             None => handoff::text(&address, &self.tools, local_only),
@@ -387,10 +387,14 @@ impl Live {
                     self.code = None;
                     self.output.push(format!("paired: {}", name));
                     self.output.push("session: admitted".to_string());
-                    match crate::paths::save_paired(&self.app_dir, &self.workspace, &name, &public) {
-                        Ok(()) => self
-                            .output
-                            .push(format!("pairing: remembered, so {} comes back next time", name)),
+                    let _ = public;
+                    match crate::paths::save_last_agent(&self.app_dir, &self.workspace, &name) {
+                        // Said plainly, because the previous sentence here said the opposite and a person who has
+                        // read it once will otherwise expect the agent to be in tomorrow without being asked.
+                        Ok(()) => self.output.push(format!(
+                            "pairing: {} is in until this app closes; the next run starts unpaired",
+                            name
+                        )),
                         Err(reason) => self.output.push(format!("pairing: {}", reason)),
                     }
                 }

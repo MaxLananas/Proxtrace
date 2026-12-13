@@ -387,3 +387,47 @@ fn the_app_reports_the_address_the_helper_prints() {
     assert_eq!(url, "https://fake-helper-address.trycloudflare.com", "{}", url);
 }
 
+
+/// 2.2.0. A folder does not remember that an agent was in it. Reopening yesterday's workspace starts unpaired, so the
+/// person is asked again rather than having to know that F is the key that takes an admission back.
+#[test]
+fn reopening_a_folder_starts_unpaired_even_though_it_was_paired_before() {
+    let (app, workspace) = setup("reopen");
+    admit_on_the_code_alone(&app);
+    let agent = AgentKey::from_seed(&[21u8; 32]);
+    {
+        let mut running = Running::start(&app, &workspace, None);
+        let address = running.expect("listening:");
+        running.expect("session:");
+        running.expect("pairing:");
+        let begin = b"{\"name\":\"laptop\"}".to_vec();
+        let (status, reply) = ask(
+            &address,
+            &request(&agent, "POST", "/px1/pair/begin", &begin, proxtrace_server::PAIR_SESSION, "n1"),
+        );
+        assert_eq!(status, 200, "{}", reply);
+        let code = running.code_on_screen();
+        let prove = format!("{{\"code\":\"{}\"}}", code).into_bytes();
+        let (status, reply) = ask(
+            &address,
+            &request(&agent, "POST", "/px1/pair/prove", &prove, proxtrace_server::PAIR_SESSION, "n2"),
+        );
+        assert_eq!(status, 200, "{}", reply);
+        let session = running.expect("session:");
+        let _ = session;
+    }
+
+    // The same folder, a new run. Nothing carries over: the old key is a stranger, and the window is waiting.
+    let mut running = Running::start(&app, &workspace, None);
+    let address = running.expect("listening:");
+    let session = running.expect("session:");
+    let waiting = running.expect("pairing:");
+    assert!(
+        waiting.contains("waiting for an agent") || waiting.contains("has to ask again"),
+        "the second run said something else about pairing: {}",
+        waiting
+    );
+    let (status, _) = ask(&address, &request(&agent, "GET", "/px1/hello", &[], &session, "n1"));
+    assert_eq!(status, 401, "the agent from the previous run was still admitted");
+    std::fs::remove_dir_all(app.parent().unwrap()).ok();
+}

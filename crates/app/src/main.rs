@@ -513,11 +513,13 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         .unwrap_or_else(|_| "unknown".to_string());
     let session_id = proxtrace_core::ids::session_id(&boot_nonce, &hostname, now_ms() / 1000);
 
-    let room = match paths::load_paired(&dir, &root_text) {
-        Some((name, public)) => PairingRoom::already_paired(name, public),
-        None => PairingRoom::new(),
-    };
-    let remembered = room.paired().map(|a| a.name.clone());
+    // Every run starts unpaired, and that is the whole of it. A folder used to keep its admission in a file, so
+    // reopening yesterday's workspace meant nobody was asked again — and the only way back was the F key, which is a
+    // key a person has to already know about to look for. Starting empty puts every session in front of the person who
+    // owns the machine: the code on the screen, once, and then the work. The cost is one paste per run.
+    let room = PairingRoom::new();
+    // What the note to the next agent can say about last time. The name is a memory, not a permission.
+    let last_agent = paths::load_last_agent(&dir, &root_text);
 
     // One session record per folder. Two folders writing into one file interleaved two chains, and a chain that
     // verifies is the whole value of the record.
@@ -645,8 +647,13 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
             tool_summaries.iter().map(|(name, summary)| format!("{} ({})", name, summary)).collect();
         lines.push(format!("tools: {}", named.join(", ")));
     }
-    match &remembered {
-        Some(name) => lines.push(format!("paired: {} (from a previous run)", name)),
+    match &last_agent {
+        // `pairing:` and not `paired:`, because nothing is paired: the line a person greps for should not be a word
+        // that says somebody is already in.
+        Some(name) => lines.push(format!(
+            "pairing: unpaired, as every run starts; {} was here last time and has to ask again",
+            name
+        )),
         None => lines.push("pairing: waiting for an agent to ask".to_string()),
     }
 
