@@ -60,6 +60,12 @@ pub struct Conversation<'a> {
 fn safe(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
+fn authority_banner(host: &serde_json::Value) -> String {
+    let privilege = match host["privilege"].as_str() {
+        Some("standard-user") => "standard", Some("elevated-execution-disabled") => "ELEVATED/DISABLED", _ => "UNKNOWN/DISABLED",
+    };
+    format!("PC {} exec={} {}s token={}", host["profile"].as_str().unwrap_or("folder"), host["rules"]["exec"].as_str().unwrap_or("deny"), host["remaining_seconds"], privilege)
+}
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
@@ -180,7 +186,7 @@ impl Panel for Conversation<'_> {
                 if w < 48 || h < 12 { f.set(0, "Approbation suspendue : agrandir. Ctrl-X arrêt."); return f; }
                 f.set(0, " APPROBATION PRIORITAIRE — Ctrl-X : arrêt d’urgence");
                 let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-                f.set(1, &format!(" {} · {} · {}s · {}", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown")));
+                f.set(1, &authority_banner(&host));
                 let text = format!("{}\nDéclaration de l’agent : {}", ask.line(), ask.detail.as_deref().unwrap_or("aucune"));
                 let rows: Vec<_> = text.lines().flat_map(|s| wrap(&safe(s), w - 2)).collect();
                 let visible = h - 5;
@@ -196,7 +202,7 @@ impl Panel for Conversation<'_> {
             let view = self.live.view();
             let mut f = proxtrace_screen::render::render(&view, size, tick);
             let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-            f.set(1, &format!(" PC {} · {} · {}s · {} · {}", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown"), safe(&view.state)));
+            f.set(1, &authority_banner(&host));
             if f.height() > 0 { let last = f.height() - 1; let old = f.line(last).to_string(); f.set(last, &format!("Ctrl-X ARRÊT | {}", old)); }
             return f;
         }
@@ -207,7 +213,7 @@ impl Panel for Conversation<'_> {
         f.set(0, &format!("\x1b[38;5;173m Proxtrace\x1b[0m  {}  · {}", safe(&v.state), safe(v.agent.as_deref().unwrap_or("en attente d’agent"))));
         f.set(1, &format!(" {} · tunnel {}", safe(&v.workspace), safe(&v.tunnel)));
         let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-        f.set(2, &format!(" PC {} · {} · {}s · {} · Ctrl-R rév. Ctrl-X arrêt", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown")));
+        f.set(2, &authority_banner(&host));
         let rows: Vec<_> = self.lines.iter().flat_map(|line| wrap(line, w.saturating_sub(2))).collect();
         let count = h - 9;
         let end = rows.len().saturating_sub(self.scroll.min(rows.len().saturating_sub(count)));
