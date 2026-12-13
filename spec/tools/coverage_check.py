@@ -7,6 +7,13 @@ spec/RED-TEAM.md.
 
 A field with no adversary fails this check. That is the whole point.
 
+Status (2.2.1): **this script does not currently run.** It parses the specification
+with markers the specification no longer has and stops before it builds an
+inventory, and it is not in CI, so nothing has been checking the ledger. That is
+recorded as O-31 in notes/OPEN-ISSUES.md, together with what reviving it needs.
+Do not read a passing run as a passing ledger: a run over an empty inventory is
+the failure mode that matters, which is why `main` now refuses one.
+
 Usage:
     python3 spec/tools/coverage_check.py              # check, exit 1 on gaps
     python3 spec/tools/coverage_check.py --scaffold   # print ledger skeleton
@@ -163,6 +170,16 @@ def main() -> int:
     args = ap.parse_args()
 
     inv = inventory()
+
+    # An inventory that came back empty is not a pass. This checker derives its
+    # artifacts from the specification, so a spec that no longer matches the
+    # markers below yields nothing to check -- and a green "0 / 0 artifacts"
+    # would be the most misleading output this file could produce.
+    empty = sorted(kind for kind, items in inv.items() if not items)
+    if empty:
+        print("inventory is empty for: " + ", ".join(empty))
+        print("this checker does not match the current specification; see O-31 in notes/OPEN-ISSUES.md")
+        return 2
 
     if args.scaffold:
         for kind, items in inv.items():

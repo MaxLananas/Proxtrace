@@ -1478,7 +1478,9 @@ nobody reads until they need it, which is why this took a documentation pass to 
 
 1. `spec/tools/coverage_check.py` cannot run. It parses `PROXTRACE-SPEC.md` looking for markers the spec no longer has
    and stops at `section end not found: '**Universal limits'`. It has no inventory, so it checks nothing.
-2. It is not in `.github/workflows/ci.yml`, which is why (1) was never noticed. The ledger's promise — "adding a
+2. It is not in `.github/workflows/ci.yml`, which is why (1) was never noticed. It now refuses to report a pass over
+   an empty inventory (`return 2`, with a line naming O-31), because a green run over nothing is the output this file
+   could most easily produce and the least useful thing it could say. The ledger's promise — "adding a
    config key, tool, cap, error code, endpoint or state without adding a ledger row is a CI failure by construction" —
    is therefore not true, and has not been true for as long as the two have disagreed.
 3. The addresses and names in `spec/ledger/coverage.yaml` are from the pre-1.0 protocol (`/v1/session`, `hx0`), so even
