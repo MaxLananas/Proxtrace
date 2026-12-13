@@ -63,13 +63,6 @@ jobs:
           "$exe_hash  proxtrace.exe" | Out-File -Encoding ascii "proxtrace.exe.sha256"
           Get-ChildItem "proxtrace-x86_64-pc-windows-msvc.zip*", "proxtrace.exe*" | Select-Object Name, Length
 
-      # A build script that "worked" is not a binary with an icon group in its resource section: the resource compiler
-      # can be missing, the .ico unreadable, and the build still succeeds with nothing attached. This reads the PE and
-      # says what is in it, which is the only way to check from a machine that cannot run the program.
-      - name: the exe carries its icon
-        shell: pwsh
-        run: python spec/tools/check_icon.py proxtrace.exe
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: proxtrace-windows
@@ -79,6 +72,16 @@ jobs:
             proxtrace.exe
             proxtrace.exe.sha256
           if-no-files-found: error
+
+      # Uploaded before the check, so a run that fails it still has the binary to look at. A build script that
+      # "worked" is not a binary with an icon group in its resource section: the resource compiler can be missing,
+      # the .ico unreadable, and the build still succeeds with nothing attached. This reads the PE and says what is
+      # in it, which is the only way to check from a machine that cannot run the program.
+      # can be missing, the .ico unreadable, and the build still succeeds with nothing attached. This reads the PE and
+      # says what is in it, which is the only way to check from a machine that cannot run the program.
+      - name: the exe carries its icon
+        shell: pwsh
+        run: python spec/tools/check_icon.py proxtrace.exe
 
       - name: publish
         if: startsWith(github.ref, 'refs/tags/')
