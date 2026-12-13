@@ -1753,6 +1753,18 @@ that test red — and it skips out loud where python or `blake3` is missing rath
 documents' `px1.` codes are checked against `wire::codes::ALL`, which exists so that a document naming a code nothing
 sends fails a test (O-21's rule, extended to the second document).
 
+### 8.2zzd Documentation is an artifact, so a test checks it (2.2.1)
+
+The spec is the reasoning; `docs/` is the set written for a reader who was not in the room — architecture, the wire, the
+tools, the folder line, privacy, the adversary model, what adversarial testing actually exists, and a trust page written
+as claims a person can falsify rather than as an assurance. None of that is normative, and the spec stays the authority.
+
+What makes the set different from prose is that five of its claims are checked by `crates/app/tests/docs.rs`: every link
+resolves, every path a document names as code exists, every built tool is described, every `px1.` code any document
+names is a string literal in the source (scanned at test time, not copied into a table), and the release-key fingerprint
+the documents quote is the one `proxtrace key` prints. The rule is O-21's, extended from one generated note to every
+document: **a document that tells a reader to act on something the program never sends is a bug, not a wording choice.**
+
 ### 8.3 Custom tools: declarative, hot-reloadable, no compile step
 
 `tools/` is watched with `ReadDirectoryChangesW`; a save is live in < 250 ms. A manifest is:

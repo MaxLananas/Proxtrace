@@ -61,6 +61,11 @@ jobs:
           # The agent's side, in the same archive: a working client, so connecting is a command rather than an essay.
           # `proxtrace guide` explains the same protocol in prose, and the two name each other.
           Copy-Item clients/proxtrace_agent.py dist/
+          # The documents, in the download as well as in the repository. Somebody whose antivirus lit up should not
+          # have to find the source to read what this program does with their machine.
+          Copy-Item -Recurse docs dist/docs
+          Copy-Item SECURITY.md dist/
+          Copy-Item TRADEMARK.md dist/
           Copy-Item README.md dist/
           Copy-Item LICENSE-MIT dist/
           Copy-Item LICENSE-APACHE dist/
