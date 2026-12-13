@@ -333,8 +333,11 @@ cargo run -p proxtrace-app -- --help
 ```
 
 The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built on Windows by
-`.github/workflows/release.yml` and attached to the release with a hash beside them. That hash is proof the file
-did not change in transit and it is not a signature, because there is no release key:
+`.github/workflows/release.yml` and attached to the release with a hash beside them. **From 2.0.0 the release also
+carries `latest.json`**, a manifest naming the version and the blake3 of the program, signed by the release key whose
+public half is compiled into the app — fingerprint `04A9 0356`, shown on the Settings tab. The workflow cannot sign:
+the private half lives with whoever publishes, nothing in this repository can reproduce it, and signing is a step after
+CI has produced bytes. A release published without a signed manifest is not one 2.0.0 will install:
 
 > **The app carries no cloudflared.** The release is `proxtrace.exe`, `px-find.exe`, two licences and this README. The
 > helper is found in the order a person would look: `--helper`, then the one remembered in settings, then the one this
@@ -345,13 +348,21 @@ did not change in transit and it is not a signature, because there is no release
 > prints the hash of what arrived, and installs it. It says what that proves: where the file came from, not who built
 > it. `--expect HASH` makes the hash a condition, `--pin FILE` makes it a signature.
 >
-> **An update comes from this project's newest release.** `proxtrace update` asks GitHub what that is, downloads the
-> `proxtrace.exe` attached to it, checks the file against the `proxtrace.exe.sha256` published beside it in the same
-> release, and replaces itself after one question. `--check` looks without replacing, `--yes` skips the question,
-> `--expect HASH` names the hash yourself. What that proves is where the file came from and that it is the file the
-> release says it is; **it is not a signature**, and the command says so. A build that is not for Windows refuses
-> before downloading anything, because a Windows executable is not an update for it. A signed manifest still works with
-> `--from`, and is still refused, because there is no release key for it to be checked against.
+> **An update is a signed sentence, then a file.** `proxtrace update` asks GitHub what the newest release is, reads the
+> `latest.json` published in it, and checks its signature against the key this build carries before it reads a byte of
+> the program. The manifest names the version and the blake3 of `proxtrace.exe`; the download is hashed and must be
+> those bytes. Then it replaces itself after one question. `--check` looks without replacing, `--yes` skips the
+> question, `--expect HASH` names the hash yourself.
+>
+> **The key is pinned on first use.** The fingerprint that signed the last update a machine accepted is written down,
+> and a later release signed by a different key is refused with both fingerprints in one sentence. Accepting the new
+> one is `proxtrace key trust 9C11 0022 --yes`, which is meant to be typed after checking it on this project's own
+> channel.
+>
+> **What it still does not prove** is that the person who holds the key is the person you think. That is what the
+> fingerprint is for. Without a manifest — every release before 2.0.0 — the command falls back to the transport and
+> the published hash, and says so rather than leaving the stronger claim implied. A build that is not for Windows
+> refuses before downloading anything, because a Windows executable is not an update for it.
 >
 > **A problem report is yours to send.** `proxtrace report`, or `e` on the settings tab, writes a file holding the
 > version, the platform, the settings, what the app keeps, which tools are approved and the *kinds* of the last few

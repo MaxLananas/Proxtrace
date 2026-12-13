@@ -16,7 +16,8 @@
 //! the workspace: a pin an agent can write is not a pin.
 //!
 //! The honest limit, written down because it is the sort of thing that gets quietly assumed: this build carries no
-//! root key yet, so a key change can only be accepted by a person typing the new fingerprint. When a root key exists,
+//! root key yet (2.0.0 shipped the release key and left the root key for the rotation work), so a key change can only
+//! be accepted by a person typing the new fingerprint. When a root key exists,
 //! the same file grows one field — a rotation signed by the root key — and the person's confirmation becomes the
 //! second of two required signatures rather than the only one.
 

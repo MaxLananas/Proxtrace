@@ -1700,7 +1700,8 @@ fn helper_pin(args: &[String]) -> Result<(), String> {
 /// Two roads lead here and they check different things, so the difference is said out loud. With `--from` a person
 /// hands over a signed manifest, and a key decides. Without it the program asks GitHub for this project's newest
 /// release, downloads the program, and compares it against the hash published beside it in that release: a check on
-/// the transfer and on GitHub's record, not a signature, because there is still no release key.
+/// the transfer and on GitHub's record. From 2.0.0 the release also publishes a signed manifest, and then the file is
+/// checked against what the release key signed rather than against what GitHub holds.
 fn update_command(args: &[String]) -> Result<(), String> {
     let mut from = None;
     let mut check_only = false;

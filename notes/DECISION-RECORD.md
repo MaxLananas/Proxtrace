@@ -3637,3 +3637,43 @@ last one lit — the answer was already on the screen, at the place the person i
 
 The rule survives, sharpened: **a no-op speaks when the frame is identical afterwards.** Here it is not identical; the
 rail is the evidence. That distinction is what was missing from the version of the rule that produced the sentence.
+
+## Part 54 — the release key (2.0.0)
+
+### D-193. The machine that builds cannot sign
+
+A release key on the build machine is a release key that signs whatever the build machine can be made to build. So the
+private half is not in this repository, not in a workflow secret, and not reachable from the workflow at all: GitHub
+produces `proxtrace.exe`, `proxtrace.zip` and two hashes; a person holding the key then signs a manifest and uploads it.
+
+The cost is real and is paid every release: there is a window in which the release exists and 2.0.0+ machines will not
+install it, because the manifest is not there yet. It is the right way round — a release that is briefly unavailable is
+a nuisance, a release signed by something that got into CI is the end of the update path.
+
+The second cost: **there is one key file and losing it means a rotation** (O-26). The keypair's fingerprint is written
+into the source, the notes and the release body precisely so that losing custody is noticed rather than papered over.
+
+### D-194. Two statements, not one
+
+A helper pin and a program manifest are the same shape — a version and a hash — and were signed by the same code with
+the same first line (`proxtrace-tunnel-v1`). Same key, same statement shape, two meanings: an invitation for one to be
+read as the other.
+
+So there are two domains now. `proxtrace-tunnel-v1` is a claim about a cloudflared release; `proxtrace-update-v1` is a
+claim about Proxtrace itself. The test that matters signs one and demands the other be refused, because a domain nobody
+tests is a domain that quietly regresses to "almost the same string".
+
+### D-195. A signature names a version, and the version has to be the release's
+
+The manifest is checked against the version of the release it was published in, not only against the key. Without that
+check, a genuinely signed manifest about 1.0.0 could be served in the 2.0.0 release slot and the app would install
+1.0.0 — with a valid signature, because it *is* a valid signature, of the wrong sentence for that address.
+
+### D-196. The pin is checked before the swap and written after it
+
+Two failures look alike and are not. Checking the pin *before* replacing anything is what makes a stranger's release a
+refusal; writing the pin *after* a successful swap is what stops a half-finished update from convincing this machine
+that it has seen a key it never ran. So the order is: signature, version, hash, pin comparison, swap, then remember.
+
+The pin lives in the app's own folder and not in the workspace, for the reason `keys` has always given: an agent can
+write to the workspace.

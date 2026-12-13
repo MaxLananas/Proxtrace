@@ -1019,6 +1019,41 @@ a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
 key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
 used for grants and patterns, and a path is the one thing nobody types reliably.
 
+### 8.2zu An update is a signed sentence, and then a file (2.0.0)
+
+**There is a release key.** Its public half is compiled in (`trust::RELEASE_KEY`, fingerprint `04A9 0356`, shown on
+Settings › Trust and tools and by `proxtrace key`). Its private half is not in this source, is not in CI, and is not
+reachable from the workflow: CI builds bytes, and a person holding the key signs afterwards.
+
+**Two domains.** A helper pin signs `proxtrace-tunnel-v1\n<version>\n<blake3>`; a program manifest signs
+`proxtrace-update-v1\n<version>\n<blake3>`. Same key, same shape, different first line — so a signature over
+Cloudflare's release can never be read as an update to Proxtrace. A test signs one and requires the other be refused.
+
+**Five checks in this order, and any of them ends it:**
+
+| # | check | what it stops |
+|---|---|---|
+| 1 | the manifest's signature, against every key this build carries | a manifest nobody we trust signed |
+| 2 | the manifest's version equals the version of the release it was published in | a signed sentence about an old program, served in a new slot |
+| 3 | the downloaded file's blake3 equals the hash the manifest names | a substituted file |
+| 4 | the published sha256, when the release has one | a broken mirror or a rewritten answer |
+| 5 | key continuity: the signing key against the fingerprint this machine pinned | a different publisher |
+
+Only then is the running program moved aside. The fingerprint is written down *after* the swap, so a half-finished
+update never convinces the machine it has seen a key it never ran. A machine with no pin takes the first key it sees
+(`Continuity::First`); a different one is refused with both fingerprints and `proxtrace key trust <new> --yes`.
+
+**A release with no manifest still installs**, and the program says exactly what was checked — the transport and the
+hash GitHub holds — rather than leaving the stronger claim implied. That is every release before 2.0.0.
+
+**Signing is a tool, not a command:** `cargo run --release --example sign_manifest -- --exe … --version … --key …`.
+It verifies its own output the way the app will and refuses to print a manifest whose key is not the one a release
+build carries. A program that can sign its own updates no longer has to check anybody else's, which is why this is not
+a subcommand.
+
+**The root key is still `None`** (O-26): turning this off would mean a key change accepted by a person typing a
+fingerprint, and the rotation it would take is written up rather than implied.
+
 ### 8.2zv A wait is a place, and the update asks a smaller question (1.12.0)
 
 **Two waits get a bar.** 55 MB of tunnel helper, and the program itself. Both were a sentence on the line above the keys,

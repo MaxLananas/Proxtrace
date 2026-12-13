@@ -1379,3 +1379,50 @@ What it would take, as three pieces of work:
 
 Until then the Settings row should keep saying *none in this build*: it is true, and a row that said "coming soon"
 would be the first lie on that screen.
+
+### O-24 addendum — **built in 2.0.0**
+
+All three pieces exist now, and one of them was decided differently from the sketch above.
+
+1. **The keypair, and where the private half lives.** The release key's public half is compiled in
+   (`trust::RELEASE_KEY`, fingerprint `04A9 0356`). The private half is a 32-byte seed in a file outside this
+   repository, mode 600, and it is not in CI, not in a workflow secret, and not derivable from anything here. That is
+   the decision: **the build machine cannot sign.** CI produces bytes; a person holding the key signs them afterwards.
+   The cost is that the moment between "release is published" and "manifest is uploaded" is a window in which the
+   release exists and is not installable, which is the right way round for it to be broken.
+2. **A signed manifest per release.** `latest.json` names the version and the blake3 of `proxtrace.exe` and carries a
+   signature over that sentence. The updater reads it first, before the program, so an unsigned or misdirected release
+   costs no bandwidth.
+3. **Continuity pinning.** `keys::compare` now runs on the update road as well as on `--from`, and `keys::remember`
+   runs after a successful swap. A release signed by a key this machine has never seen is refused with both
+   fingerprints and the command to accept the change on purpose.
+
+What this does *not* have, and why it is its own entry rather than a footnote: **the root key.** See O-26.
+
+---
+
+## O-26. The root key, and what a rotation would cost — **not built**
+
+The release key exists. The key that would sign a *successor* release key does not, and 2.0.0 says so on the Settings
+tab and in `proxtrace key`: *root key: none in this build, so a key change is accepted by hand only*.
+
+Without a root key, rotating the release key is:
+
+1. build a new app with a new `RELEASE_KEY`;
+2. publish it, signed by the **old** key, which this machine has pinned and will accept;
+3. that version carries the new key, so every subsequent release is signed by the new one — and the first such update
+   looks like a key change and is refused until a person types `proxtrace key trust <new> --yes`.
+
+That works, and it is slow in exactly the way that matters: every machine has to reach step 2 before the old key is
+gone, so the old key cannot be retired until it has been used to hand over. Which means a leaked release key stays
+useful until every machine has taken the handover, and a machine that was offline for a year has to be talked through
+the change by a person.
+
+A root key shortens that: the new release key arrives with a signature from a key that never signs releases, so the
+handover is a fact a build can check rather than a sentence a person has to believe. It is the same shape of work as
+this entry — a keypair, a statement domain, a file in the release, one more check — and it is deferred because the
+custody question it raises (a key used twice a decade, in a drawer, with no way to know it still exists) is a question
+for a year with more than one release in it.
+
+**When this becomes urgent:** the first time we want to retire a key that might have been exposed. Until then the
+honest state is on the screen.
