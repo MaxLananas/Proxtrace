@@ -56,6 +56,7 @@ foreach ($page in @('README.md', 'SECURITY.md', 'TRADEMARK.md', 'CONTRIBUTING.md
 # The spec and the working record travel too, because the README points at both and because the reasoning is the
 # argument: somebody checking a claim about the folder line should be able to read the section that decided it without
 # cloning anything. They are text, and they cost about 150 KB zipped.
+Copy-Item -Recurse 'assets' (Join-Path $Dist 'assets')
 Copy-Item -Recurse 'spec' (Join-Path $Dist 'spec')
 Copy-Item -Recurse 'notes' (Join-Path $Dist 'notes')
 

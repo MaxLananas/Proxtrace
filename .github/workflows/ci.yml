@@ -93,6 +93,7 @@ jobs:
             'proxtrace.exe', 'px-pwsh.exe', 'proxtrace_agent.py',
             'README.md', 'SECURITY.md', 'TRADEMARK.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md',
             'docs/README.md', 'docs/TOOLS.md', 'docs/TRUST.md',
+            'assets/logo.svg', 'assets/proxtrace.ico',
             'spec/PROXTRACE-SPEC.md', 'notes/DECISION-RECORD.md')) {
             if (-not ($entries -contains $needed)) { throw "the archive is missing $needed" }
           }
