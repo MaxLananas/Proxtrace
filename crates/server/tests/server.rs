@@ -1696,3 +1696,33 @@ fn host_desktop_requires_distinct_grants_and_invalidates_stale_tickets() {
     assert_eq!(server.answer(checked, NOW).status, 403);
     std::fs::remove_dir_all(base).ok();
 }
+
+#[test]
+fn host_lease_caps_a_running_command_even_without_the_ui_pump() {
+    if proxtrace_platform::controlled::elevated().unwrap() { return; }
+    let (mut server, key, base, _) = server_for("host-lease-timeout", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(1, false).unwrap()).unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(&host_body(5000)).unwrap();
+    #[cfg(windows)]
+    { body["args"] = serde_json::json!(["/D", "/C", "ping -n 6 127.0.0.1 >nul"]); }
+    #[cfg(not(windows))]
+    { body["args"] = serde_json::json!(["-c", "sleep 5"]); }
+    let body = serde_json::to_vec(&body).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &body, NOW, "lease-running");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_none());
+    assert_eq!(server.answer(checked, NOW).status, 200);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        let status = host.lock().unwrap().status();
+        if status["job"]["state"] == "finished" {
+            assert_eq!(status["job"]["timed_out"], true);
+            assert!(host.lock().unwrap().ticket().is_none());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "lease failed to bound the process");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::remove_dir_all(base).ok();
+}
