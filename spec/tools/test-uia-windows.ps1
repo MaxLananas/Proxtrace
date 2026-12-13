@@ -19,7 +19,7 @@ function Worker([string]$Mode, [string]$Target, [switch]$AllowFailure) {
     $script = $script.Replace('__PX_HANDLE__', $rootHandle).Replace('__PX_MODE__', $Mode).Replace('__PX_TARGET__', $Target)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
     $out = Join-Path $temp ($Mode + '.json'); $err = Join-Path $temp ($Mode + '.err')
-    $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-STA','-EncodedCommand',$encoded) -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-MTA','-EncodedCommand',$encoded) -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
         [Windows.Forms.Application]::DoEvents()
