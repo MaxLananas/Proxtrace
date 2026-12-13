@@ -767,3 +767,81 @@ themselves allow.
 says what it decided). A configuration-format migration touches every file the app writes, needs a new dependency
 chosen for supply-chain reasons, and has to convert existing files without losing them. Shipping that in the same commit
 as three one-line fixes would give it the least attention in the release that needs it most. It is 1.8.9, on its own.
+
+---
+
+## O-13. The Policy tab's four sections should be four pages, like Settings
+
+**Asked for** by the owner, 2026-12-13, from the Policy tab of 1.9.0: *"why didnt you put stuff into their own section like
+in settings? in What may be done you put the sections together seperated with the grey lines but i want them to go into
+their own sections js like in settings. note this."*
+
+**Recorded, not built** — "note this" is the instruction, so nothing is coded yet.
+
+### What is there now, and why
+
+The Policy tab draws all four sections — `WHAT MAY BE DONE`, `PATHS`, `KEPT OUT`, `UNASKED` — one under the other on a
+single page, each opened by a grey rule with its name in it, with the rail on the left acting purely as an index and
+`[` / `]` jumping between them. That was a deliberate change in 1.8.6 (§8.2s): the tab used to draw one section at a
+time, so it opened to answer *"what may this agent do"* with five rows in a body with room for twenty-eight, and put the
+other three quarters of the answer behind a key nobody had been told about.
+
+Two things have changed since that decision was made, and both weaken it:
+
+1. **The verdict the one page was partly for is gone.** 1.8.6 added a two-line English summary above the first heading to
+   make the single page answer the question at a glance; 1.8.9 deleted it (O-10 item 1) because the rows are the same
+   answer. What is left is four rules and four headings between a person and the row they came to change.
+2. **The rail is not an index any more, it is a table of contents with no pages.** It already lists the four sections and
+   already says `(empty)` beside two of them, so it is telling a person *where* something is while the body insists on
+   showing everything. Settings has the same rail and gives each section its own page; the two tabs look like they were
+   written by different people.
+
+### What to build
+
+The Policy tab becomes four pages through the same `sectioned` / `settings_body` shape the Settings tab uses:
+
+1. **One section per page.** The body draws only `view.active_section()`: its rows, then its own bottom notes, then the
+   keys that act on it. The grey rules and the repeated `WHAT MAY BE DONE`-style headings go — the section's name
+   belongs on the page's first line, drawn by `heading()`, which the Policy tab currently skips for the same reason the
+   headings exist.
+2. **The heading line comes back, and stops being a third copy.** `heading()` writes the section's name plus the
+   sentence about what it is for, which is what Settings shows. The comment in `sectioned` that suppresses it for Policy
+   (`"the policy tab draws its own headings and opens with a verdict"`) is now wrong twice over and goes.
+3. **`[` / `]` and the rail select a page**, and `Up`/`Down` move inside it. The cursor must **remember the row it was on
+   in each section**, so `]` and `[` are a round trip and not a reset — a person checking `Paths` and coming back to
+   `What may be done` should be on the row they left, not at the top.
+4. **An empty section is still reachable and still obviously a place.** §8.2x/O-10 item 2 shipped this and it gets
+   simpler, not harder: the page shows its own empty sentence at full width (*"no path has its own permission, so the rows
+   above cover the whole folder"*) with the parked cursor marker, and `policy_row()` stays `None` there so no key acts on a
+   row that is not there.
+5. **The notes that belong to a section stay with it.** The `env.get is not here…` line and the policy-migration `notice`
+   belong under `Unasked`, at the bottom of that page, above the keys line — the same place Settings puts its keys.
+6. **A per-section key guide, as Settings has.** Policy's footer currently names every key on the page
+   (`R W read and write  G I X add, keep out, remove`), which was already the complaint O-10 item 6 answered for
+   Settings. Per page: capabilities → `R W` folder-wide, `A S D` tool modes; paths → `G` add, `R W` read and write, `X`
+   remove; kept out → `I` add, `X` remove; unasked → `A S D`.
+
+### The one thing that has to be decided before coding
+
+**Where does "what may this agent do, at a glance" live now?** That question is what the 1.8.6 single page was for, and
+four pages re-open it. Three answers:
+
+- the rail shows a **count** beside each section (`What may be done 5`, `Paths (empty)`), so the glance happens in the
+  rail rather than in the body — smallest change, and the rail already carries `(empty)`;
+- the capabilities page keeps a one-line summary under its rows (*"read, write and delete here; env is off"*) — the
+  verdict by another name, which 1.8.9 deleted on purpose, so this needs the owner's word;
+- nothing: the tab is opened to change something, not to audit, and `proxtrace policy` prints the whole picture in one
+  screen for the times it is not.
+
+**Recommendation: the first** — the count in the rail — because it answers the question without putting back a line the
+owner has already said he does not want.
+
+### Counting
+
+One render function (`policy_body`) and one comment in `sectioned`; `live.rs` cursor arithmetic
+(`view.policy.len() + view.grants.len() + …`) becomes a per-section position; the rail gains counts; the Policy footer
+splits by section. Tests that change: the three render tests that assert `PATHS`, `KEPT OUT` and `UNASKED` are all on one
+page, and the `live.rs` tests that compute a cursor from three list lengths and assert `Enter` flips a row across
+sections. No capability, no protocol, no policy-file change — this is the window only, which is why it is a small
+release on its own.
+
