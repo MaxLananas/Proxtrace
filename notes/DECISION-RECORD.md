@@ -3940,3 +3940,36 @@ code rather than a description, because a `px1.…` code is a reproduction and "
 A test enforces the routing: every file in `.github/ISSUE_TEMPLATE/` has to mention `SECURITY.md`, and the chooser has
 to link the advisory. That is the smallest possible guard against the most expensive possible mistake — a public issue
 with a working exploit in it.
+
+## Part 60 — the vet (2.2.6)
+
+### D-216. Pins, attributes, and the difference between a cleanup and a rewrite
+
+The vet that produced [`AUDIT.md`](AUDIT.md) found no secret in 1 329 objects of history, no `panic!` outside a test
+module, no `TODO`, and no `unwrap` in the file that turns untrusted bytes into decisions. It also found a dead wrapper
+kept alive by an `#[allow]`, a README sentence that had been false for one release, a header missing from a table, three
+workflows trusting a moving tag, and a `.git` that had never been collected.
+
+Every one of those is fixed in a way that leaves the argument intact: the dead function is gone rather than silenced, the
+false sentence is replaced rather than softened, the missing header is added with the sentence that says what it is *not*
+(a signature covers six headers, not seven), and the actions are pinned to commits with the release named beside them so
+the diff of a bump says what it is. What the vet deliberately did not do is rewrite history, squash commits, tidy the raw
+notes, or restructure a nine-argument constructor to quiet a lint. A cleanup that changes what the record says is not a
+cleanup, it is a forgery with good intentions.
+
+### D-217. Pinning is a promise to move the pin
+
+An action pinned to a commit is safer than one pinned to a branch only for as long as somebody moves it. Left alone, a
+pin is a slower way of going stale — the same dependency, one year older, and now nobody remembers why it was frozen.
+`.github/dependabot.yml` therefore proposes the moves weekly for both `cargo` and `github-actions`, grouped so a week of
+patch bumps is one review. The alternative — trusting `@v7` and taking whatever it points at tomorrow — is what this
+project does not do anywhere else, and the workflows were the one place it still did.
+
+### D-218. The gap the vet could not close is written down rather than papered over
+
+There is no `clippy` gate and no `rustfmt` gate, and the environment the vet ran in has neither component installed, so
+adding one would have meant shipping a check nobody had seen pass. It is O-37, with the order of work spelled out and
+with the reason it matters stated in this project's terms: `rustc` catches unused code, and does not catch a `&PathBuf`
+where `&Path` will do, a `clone` of a `Copy` type, or an `unwrap` after a check that already happened. None of those is a
+security bug. Together they are what makes a codebase tiring to read, and this program's whole claim rests on being
+readable.

@@ -24,7 +24,9 @@ each other here, which in this project includes not overstating what the program
 
 The design itself is not here. `spec/PROXTRACE-SPEC.md` is the specification, section by section, including the
 decisions that were reversed and why; `notes/DECISION-RECORD.md` is the reasoning behind each one;
-`notes/OPEN-ISSUES.md` is what is not done. Those are the project's own working record and are kept as written, in
+`notes/OPEN-ISSUES.md` is what is not done, and `notes/AUDIT.md` is the one pass that went over the whole repository
+looking for what should not be there — secrets, dead code, stale claims, unpinned actions — with what it found and,
+more usefully, what it deliberately left alone. Those are the project's own working record and are kept as written, in
 order, rather than tidied afterwards — a record that is edited into looking right is not a record.
 
 ---

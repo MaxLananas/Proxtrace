@@ -1729,3 +1729,31 @@ to find out.
 the archive's *contents* are checked on Linux with placeholders, so a Windows path-handling bug in the staging script
 would still reach a release. It is a much smaller surface than before, and the release job is the only place that can
 test it.
+
+## O-37. There is no lint gate, and the vet could not add one honestly — **not fixed**
+
+**Found** 2026-12-13, in the vet recorded in [`AUDIT.md`](AUDIT.md). This is the largest gap that pass found.
+
+CI runs `cargo build --workspace --all-targets` under `RUSTFLAGS=-D warnings` and `cargo test --workspace`, on Linux and
+Windows. It does not run `cargo clippy` and it does not run `cargo fmt --check`, and the toolchain in the environment the
+work was done in has neither component installed, so a gate cannot be added and shown to pass in the same pass. Adding a
+gate that fails on its first run, or adding one that is commented out, are both worse than saying so here.
+
+**What it costs.** `rustc`'s warnings catch unused code and imports — that is how the dead wrapper removed in 2.2.6 was
+found — but they do not catch the class of thing clippy catches: a `&PathBuf` parameter that should be `&Path`, a
+`clone()` on a `Copy` type, an `if` chain that reads better as a `match`, an `unwrap` after a check that already exists.
+None of those are security bugs; together they are what makes a 33 000-line codebase tiring to read, and readability is
+a security property in a program whose argument is that it can be read.
+
+**What the next person needs, in order**
+
+1. Pin clippy and rustfmt in the same way the toolchain is pinned, so the gate cannot drift under the code.
+2. Turn them on at `-D warnings` and fix what they say — a patch per crate, in the order `core`, `platform`, `server`,
+   `tunnel`, `screen`, `tools`, `app`, with the tests run after each.
+3. Add both to `ci.yml`'s Linux job, in a step of their own so a lint failure is named rather than buried in a build log.
+4. Record the first-run count in this entry, because "clippy is clean" with no number behind it is the kind of claim this
+   project exists to avoid.
+
+**Two `#[allow]`s exist today** and both should survive the pass: `#[allow(clippy::too_many_arguments)]` on `Live::new`
+(nine arguments, and the shape is deliberate), and `#[allow(dead_code)]` on `_platform_is_named` in the server tests,
+which exists so that an unused import in that file is a compile error rather than a warning somebody silences.
