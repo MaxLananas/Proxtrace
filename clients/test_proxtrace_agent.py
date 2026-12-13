@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import unittest
+import tempfile
+import os
 from unittest.mock import patch
 import proxtrace_agent as agent
 
@@ -44,6 +46,28 @@ class HostClientTests(unittest.TestCase):
         _, _, body = self.invoke(["desktop", "region", "--x", "-100", "--y", "0", "--width", "200", "--height", "100"])
         self.assertEqual(json.loads(body)["width"], 200)
         self.assertEqual(self.invoke(["host", "mission"]), ("GET", "/px1/host/mission", b""))
+
+    def test_browser_plan_is_submitted_via_existing_signed_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "mission.json")
+            with open(path, "w", encoding="utf-8") as target:
+                json.dump({"steps": [{"action": "goto", "url": "https://example.invalid"}]}, target)
+            method, route, body = self.invoke(["browser", "--node", "C:\\node.exe", "--script", "C:\\mission.mjs", "--cwd", "C:\\work", "--plan", path])
+            self.assertEqual((method, route), ("POST", "/px1/host/exec"))
+            value = json.loads(body)
+            self.assertEqual(value["program"], "C:\\node.exe")
+            self.assertEqual(json.loads(value["args"][1])["steps"][0]["action"], "goto")
+
+    def test_wait_checks_job_identity_and_exit_code(self):
+        replies = [(200, '{"result":{"job":7}}'), (200, '{"result":{"job":{"id":7,"state":"finished","code":1}}}')]
+        words = ["host", "exec", "--wait", "--address", "https://example.invalid", "--key", "unused", "--program", "/bin/false", "--cwd", "/tmp", "--explain", "test"]
+        with patch.object(agent, "ask", side_effect=replies) as calls, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(agent.main(words), 1)
+            self.assertEqual(calls.call_count, 2)
+        replies[1] = (200, '{"result":{"job":{"id":8,"state":"finished","code":0}}}')
+        with patch.object(agent, "ask", side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                agent.main(words)
 
     def test_missing_parameters_fail_before_transport(self):
         with patch.object(agent, "ask") as transport, contextlib.redirect_stderr(io.StringIO()):

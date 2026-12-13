@@ -54,6 +54,11 @@ try {
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-platform', '--locked', '--lib', 'controlled::tests::')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', 'host_')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'desktop::tests::')
+    Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'mission::tests::')
+    $syntaxTokens = $null
+    $syntaxErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'spec/tools/try-windows.ps1'), [ref]$syntaxTokens, [ref]$syntaxErrors) | Out-Null
+    if ($syntaxErrors.Count -gt 0) { throw 'Windows product launcher has PowerShell syntax errors.' }
 
     $testDir = Join-Path $root 'target/validation'
     New-Item -ItemType Directory -Force $testDir | Out-Null

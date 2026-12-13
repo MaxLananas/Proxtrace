@@ -46,7 +46,6 @@ export async function run(plan, launchOptions = {}) {
   page.on('requestfailed', () => requestFailures++);
   const steps = [];
   let httpStatus = null, snapshot = null;
-  try {
     for (let index = 0; index < plan.steps.length; index++) {
       const step = plan.steps[index];
       const locator = () => typeof step.selector === 'string' ? page.locator(step.selector) : page.getByRole(step.role, { name: step.name, exact: true });
@@ -68,7 +67,6 @@ export async function run(plan, launchOptions = {}) {
     }
     snapshot = await observe(page);
     return { ok: true, taskVerified: false, steps, httpStatus, pageErrors, requestFailures, observation: snapshot };
-  } finally { /* Step scope; browser lifetime is managed outside it. */ }
   } finally { try { await context?.close(); } finally { await browser.close(); } }
 }
 

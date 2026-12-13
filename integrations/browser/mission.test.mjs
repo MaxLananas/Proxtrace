@@ -39,5 +39,9 @@ test('real browser navigates, fills, clicks and verifies; failure is not success
     const missing = await run({ steps: [{ action: 'goto', url: url + '/missing' }] }, options);
     assert.equal(missing.ok, false);
     assert.equal(missing.httpStatus, 404);
+    const notVerified = await run({ steps: [{ action: 'goto', url }, { action: 'expect_text', selector: '#result', text: 'Not present' }] }, options);
+    assert.equal(notVerified.ok, false);
+    assert.equal(notVerified.steps[1].state, 'failed');
+    assert.equal(notVerified.steps[1].verified, false);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
