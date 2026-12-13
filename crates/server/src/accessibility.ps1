@@ -12,7 +12,7 @@ try {
     if ($null -eq $root) { throw 'window unavailable' }
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     $queue = [System.Collections.Generic.Queue[object]]::new()
-    $queue.Enqueue(@($root, 0))
+    $queue.Enqueue(@($root, 0, $false))
     $elements = [System.Collections.Generic.List[object]]::new()
     $scheduled = 1
     $limited = $false
@@ -25,7 +25,7 @@ try {
         $role = $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
         # Legacy providers may expose an edit's contents as its Name while IsPassword is false.
         # Never trust that flag alone: withhold names for every edit/document control.
-        $redacted = $password -or ($role -eq [System.Windows.Automation.ControlType]::Edit) -or ($role -eq [System.Windows.Automation.ControlType]::Document)
+        $redacted = [bool]$item[2] -or $password -or ($role -eq [System.Windows.Automation.ControlType]::Edit) -or ($role -eq [System.Windows.Automation.ControlType]::Document)
         $name = '(editable/protected element; name withheld)'
         if (-not $redacted) {
             $name = [string]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::NameProperty)
@@ -48,7 +48,7 @@ try {
         $child = $walker.GetFirstChild($element)
         while ($null -ne $child) {
             if ($scheduled -ge 24) { $limited = $true; break }
-            $queue.Enqueue(@($child, ($depth+1)))
+            $queue.Enqueue(@($child, ($depth+1), $redacted))
             $scheduled++
             $child = $walker.GetNextSibling($child)
         }

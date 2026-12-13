@@ -23,12 +23,16 @@ export function validate(plan) {
 
 async function observe(page) {
   const elements = await page.locator('button,a[href],input,select,textarea,[role]').evaluateAll(nodes => nodes.filter(n => n.getClientRects().length).slice(0, 30).map(n => ({
-    role: n.getAttribute('role') || ({ BUTTON: 'button', A: 'link', SELECT: 'combobox', TEXTAREA: 'textbox' }[n.tagName]) || (n.type === 'checkbox' ? 'checkbox' : 'textbox'),
+    role: (n.getAttribute('role') || ({ BUTTON: 'button', A: 'link', SELECT: 'combobox', TEXTAREA: 'textbox' }[n.tagName]) || (n.type === 'checkbox' ? 'checkbox' : 'textbox')).slice(0, 32),
     name: n.type === 'password' ? '(password field)' : (n.getAttribute('aria-label') || (n.getAttribute('aria-labelledby') || '').split(' ').map(id => document.getElementById(id)?.textContent || '').join(' ').trim() || [...(n.labels || [])].map(l => l.textContent).join(' ') || n.innerText || '').trim().slice(0, 80),
     disabled: !!n.disabled, password: n.type === 'password',
   })));
   return { origin: new URL(page.url()).origin, title: (await page.title()).slice(0, 160), ready: await page.evaluate(() => document.readyState), elements,
     limits: '30 visible DOM candidates; approximate accessible names, not a full accessibility tree. Values/cookies/storage omitted.' };
+}
+
+function bounded(value) {
+  return Buffer.byteLength(JSON.stringify(value)) <= 12000 ? value : { id: value.id, ok: false, taskVerified: false, code: 'browser.output-limit', hint: 'Observation exceeded the bounded response. Effects may have occurred; inspect rather than replaying actions.' };
 }
 
 // One owned context across turns; never exposes the Browser/Context object over IPC.
@@ -85,12 +89,12 @@ async function executePage(page, plan, state) {
 export async function run(plan, launchOptions = {}) {
   validate(plan);
   const session = await createSession(plan, launchOptions);
-  try { return await session.execute(plan); } finally { await session.close(); }
+  try { return bounded(await session.execute(plan)); } finally { await session.close(); }
 }
 
 export async function serve(input = process.stdin, output = process.stdout, launchOptions = {}) {
   const session = await createSession({ visible: process.argv.includes('--visible') }, launchOptions);
-  const send = value => output.write(JSON.stringify(value) + '\n');
+  const send = value => output.write(JSON.stringify(bounded(value)) + '\n');
   let last = 0, turns = 0, buffer = '';
   const decoder = new StringDecoder('utf8');
   try {
