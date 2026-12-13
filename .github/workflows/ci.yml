@@ -37,13 +37,17 @@ jobs:
 
       # A warning is a test failure here, because the project has none and a count that drifts is a count nobody
       # reads. This is the same gate the work was done against.
+      #
+      # `--locked` is here because the release builds with it. A version bump edits `Cargo.toml` and `Cargo.lock`
+      # together, and committing only the first one passes every check on this branch and then fails the release at
+      # its first step, which is how 2.2.8 was lost.
       - name: build without warnings
         env:
           RUSTFLAGS: -D warnings
-        run: cargo build --workspace --all-targets
+        run: cargo build --workspace --all-targets --locked
 
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   windows:
     name: build on windows
@@ -70,7 +74,7 @@ jobs:
       - name: build without warnings
         env:
           RUSTFLAGS: -D warnings
-        run: cargo build --workspace --all-targets
+        run: cargo build --workspace --all-targets --locked
 
   archive:
     name: the archive stands alone
