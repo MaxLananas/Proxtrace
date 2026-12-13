@@ -25,3 +25,8 @@ sha2 = "0.10"
 serde_norway = "0.9.42"
 
 [dev-dependencies]
+
+# The icon and the version strings are a Windows resource, compiled by the Windows SDK's resource compiler. The crate
+# does nothing on any other target, which is why it is a build dependency for windows only.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
