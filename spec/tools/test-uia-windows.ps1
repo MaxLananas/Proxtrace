@@ -21,7 +21,11 @@ function Worker([string]$Mode, [string]$Target, [switch]$AllowFailure) {
     $out = Join-Path $temp ($Mode + '.json'); $err = Join-Path $temp ($Mode + '.err')
     $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-STA','-EncodedCommand',$encoded) -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10; $process.Refresh() }
+    while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+        [Windows.Forms.Application]::DoEvents()
+        if ($null -ne $wpf) { $wpf.Dispatcher.Invoke([Action]{}, [System.Windows.Threading.DispatcherPriority]::Background) }
+        Start-Sleep -Milliseconds 10; $process.Refresh()
+    }
     if (-not $process.HasExited) { $process.Kill(); throw 'UIA fixture worker exceeded deadline' }
     $text = Get-Content $out -Raw -Encoding UTF8
     $value = $text | ConvertFrom-Json
@@ -54,6 +58,7 @@ try {
     Add-Type -AssemblyName PresentationFramework
     $wpf = New-Object System.Windows.Window
     $wpf.Title = 'Proxtrace WPF Invoke fixture'
+    $wpf.Width = 400; $wpf.Height = 240
     $wpfPanel = New-Object System.Windows.Controls.StackPanel
     $wpfButton = New-Object System.Windows.Controls.Button
     $wpfButton.Content = 'Invoke supported action'
@@ -63,7 +68,7 @@ try {
     $wpfPanel.Children.Add($wpfButton) | Out-Null
     $wpfPanel.Children.Add($wpfStatus) | Out-Null
     $wpf.Content = $wpfPanel
-    $wpf.Show(); [Windows.Forms.Application]::DoEvents()
+    $wpf.Show(); $wpf.UpdateLayout(); [Windows.Forms.Application]::DoEvents()
     $rootHandle = ([System.Windows.Interop.WindowInteropHelper]::new($wpf)).Handle.ToInt64().ToString()
     $wpfObservation = Worker 'observe' ''
     $wpfTarget = @($wpfObservation.elements | Where-Object { $_.name -eq 'Invoke supported action' })
