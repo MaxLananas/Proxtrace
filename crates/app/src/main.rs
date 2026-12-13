@@ -21,6 +21,7 @@ mod approval;
 mod config;
 mod feed;
 mod fetch;
+mod guide;
 mod handoff;
 mod install;
 mod keys;
@@ -133,6 +134,12 @@ proxtrace key trust FINGERPRINT --yes
     Accept a new release key on purpose, after checking it on the project's own channel. This is the only way a
     change of key is ever accepted, and it says so in the record.
 
+proxtrace guide [--address URL] [--write] [--into DIR]
+    The brief for the agent: what is signed, exactly — the seven-line canonical string, the headers, blake3 of the
+    body, ed25519 — then every endpoint, what each refusal means, and why a change can sit there for two minutes.
+    With --address it names the address it was printed for; with --write it leaves the same text in the folder as
+    AGENTS.md. The working client is clients/proxtrace_agent.py in the release, which is this document as a program.
+
 proxtrace forget [--workspace DIR]
     Drop the agent that was admitted, so the next one has to pair again. Admission is per folder, so without a
     folder every folder's remembered agent is dropped, and with one only that folder's.
@@ -227,6 +234,7 @@ fn main() {
         Some("helper") => finish(helper_command(&args[1..])),
         Some("update") => finish(update_command(&args[1..])),
         Some("handoff") => finish(handoff_command(&args[1..])),
+        Some("guide") => finish(guide_command(&args[1..])),
         Some("--help") | Some("-h") => {
             println!("{}", USAGE);
             0
@@ -1560,6 +1568,50 @@ fn export_path(given: &str, workspace: &str) -> Result<PathBuf, String> {
 
 fn split_list(text: &str) -> Vec<String> {
     text.split(',').map(|item| item.trim().to_lowercase()).filter(|item| !item.is_empty()).collect()
+}
+
+/// `proxtrace guide`: the brief for the agent, printed or written into a folder.
+///
+/// The handoff note says how to get in, once, with one address. This says the rest: what is signed and how, what every
+/// endpoint takes, why a change can sit there for two minutes, and what each refusal means. A person can print it,
+/// paste it, or drop `AGENTS.md` into the folder so the agent can read it as soon as it is in.
+fn guide_command(args: &[String]) -> Result<(), String> {
+    let mut address: Option<String> = None;
+    let mut write = false;
+    let mut into: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match (args[index].as_str(), args.get(index + 1).cloned()) {
+            ("--address", Some(value)) => {
+                address = Some(value);
+                index += 2;
+            }
+            ("--write", _) => {
+                write = true;
+                index += 1;
+            }
+            ("--into", Some(value)) => {
+                into = Some(PathBuf::from(value));
+                write = true;
+                index += 2;
+            }
+            (other, _) => {
+                return Err(format!("{} is not a flag this command takes. it takes --address URL, --write, --into DIR", other))
+            }
+        }
+    }
+    if write {
+        let folder = match into {
+            Some(folder) => folder,
+            None => std::env::current_dir().map_err(|e| format!("no folder to write into: {}", e))?,
+        };
+        let path = guide::write_into(&folder, address.as_deref())?;
+        println!("wrote: {}", path.display());
+        println!("the agent can read it once it is in. the same text without an address: proxtrace guide");
+    } else {
+        print!("{}", guide::text(address.as_deref()));
+    }
+    Ok(())
 }
 
 /// The app's own record of what was installed on this machine and what replaced the program.

@@ -107,6 +107,13 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
          px1.request.bad_request. A refused path names its reason, and the list is short. That code is the whole \
          answer: asking again in a different spelling is asking again.\n",
     );
+    // The two things a note can point at instead of explaining. Signing is where an agent stalls: this note says every
+    // request is signed and never says what over, and no amount of asking the person will answer that.
+    out.push_str(
+        "\nSigning is spelled out, header by header, in the brief this app prints with `proxtrace guide`, and as a \
+         working client in `clients/proxtrace_agent.py` (Python, one pip package). Ask the person to paste the brief, \
+         or to run `proxtrace guide --write` in the folder, which leaves it there as AGENTS.md.\n",
+    );
     out
 }
 

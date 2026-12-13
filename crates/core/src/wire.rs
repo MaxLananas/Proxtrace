@@ -31,6 +31,27 @@ pub mod codes {
     pub const WRONG_METHOD: &str = "px1.request.wrong_method";
     pub const UNKNOWN_TOOL: &str = "px1.tool.unknown_tool";
     pub const UNKNOWN_COMMAND: &str = "px1.tool.unknown_command";
+
+    /// Every code above, in one list, because two documents tell an agent to act on these codes and a document that
+    /// names a code nothing sends is a document that sends an agent looking for a refusal that never comes (O-21).
+    /// A code added to this module and not to this list fails the tests that check the documents.
+    pub const ALL: [&str; 15] = [
+        AUTH_BAD_SIGNATURE,
+        AUTH_EXPIRED,
+        AUTH_REVOKED,
+        POLICY_DENIED,
+        POLICY_NEEDS_APPROVAL,
+        SESSION_PAUSED,
+        SESSION_ALREADY_ACTIVE,
+        PROTO_VERSION_UNSUPPORTED,
+        BUDGET_EXHAUSTED,
+        BAD_REQUEST,
+        TOO_LARGE,
+        NOT_FOUND,
+        WRONG_METHOD,
+        UNKNOWN_TOOL,
+        UNKNOWN_COMMAND,
+    ];
 }
 
 pub fn ok(id: &str, at_ms: u64, result: Value) -> Value {

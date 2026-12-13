@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""A client for the agent's side of Proxtrace, so connecting is a command rather than an essay.
+
+The app never tells you how to sign; it only tells you when you signed wrong. This is the other half: it makes a key,
+asks a person for the code, keeps the session it is given, and then makes signed requests. It is a reference as much
+as a tool — every byte of the protocol is in `canonical()` and `send()` below, in about forty lines.
+
+What it needs: Python 3.8 or newer, and `blake3` (`pip install blake3`). Nothing else. Ed25519 is implemented here
+from RFC 8032 in sixty lines rather than taking a dependency, because an agent that has to install two packages to
+connect will read the document instead of connecting.
+
+    python3 proxtrace_agent.py keygen --key agent.key
+    python3 proxtrace_agent.py pair   --address http://127.0.0.1:41000 --key agent.key --name laptop
+    python3 proxtrace_agent.py hello  --address http://127.0.0.1:41000 --key agent.key
+    python3 proxtrace_agent.py read   --address http://127.0.0.1:41000 --key agent.key --path notes.txt
+    python3 proxtrace_agent.py call   --address http://127.0.0.1:41000 --key agent.key \
+        --path /px1/fs/write --json '{"path": "notes.txt", "text": "hello"}'
+
+The session id is kept beside the key (`agent.key.session`), so it is typed once per session rather than once per
+command. Every run starts unpaired, so `pair` is what a fresh session needs first.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+PAIR_SESSION = "pair"
+SIGNING_SCHEME = "px1sig-v1"
+PROTO = "px1"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Ed25519, from RFC 8032 section 6. Public domain reference, kept unrolled so it is readable rather than clever.
+# ---------------------------------------------------------------------------------------------------------------
+
+_p = 2 ** 255 - 19
+_q = 2 ** 252 + 27742317777372353535851937790883648493
+_d = -121665 * pow(121666, _p - 2, _p) % _p
+_I = pow(2, (_p - 1) // 4, _p)
+
+
+def _sha512(data):
+    return hashlib.sha512(data).digest()
+
+
+def _inv(x):
+    return pow(x, _p - 2, _p)
+
+
+def _xrecover(y):
+    xx = (y * y - 1) * _inv(_d * y * y + 1)
+    x = pow(xx, (_p + 3) // 8, _p)
+    if (x * x - xx) % _p != 0:
+        x = (x * _I) % _p
+    if x % 2 != 0:
+        x = _p - x
+    return x
+
+
+_By = 4 * _inv(5) % _p
+_Bx = _xrecover(_By)
+_B = (_Bx % _p, _By % _p, 1, (_Bx * _By) % _p)
+
+
+def _edwards(P, Q):
+    x1, y1, z1, t1 = P
+    x2, y2, z2, t2 = Q
+    A = (y1 - x1) * (y2 - x2) % _p
+    B = (y1 + x1) * (y2 + x2) % _p
+    C = t1 * 2 * _d * t2 % _p
+    D = z1 * 2 * z2 % _p
+    E, F, G, H = B - A, D - C, D + C, B + A
+    return (E * F % _p, G * H % _p, F * G % _p, E * H % _p)
+
+
+def _scalarmult(P, e):
+    if e == 0:
+        return (0, 1, 1, 0)
+    Q = _scalarmult(P, e // 2)
+    Q = _edwards(Q, Q)
+    if e & 1:
+        Q = _edwards(Q, P)
+    return Q
+
+
+def _encodepoint(P):
+    x, y, z, _t = P
+    zi = _inv(z)
+    x, y = x * zi % _p, y * zi % _p
+    bits = [(y >> i) & 1 for i in range(255)] + [x & 1]
+    return bytes(sum(bits[i * 8 + j] << j for j in range(8)) for i in range(32))
+
+
+def _clamp(h):
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return a
+
+
+def public_key(seed):
+    """The 32 bytes that go in the `x-px-agent` header."""
+    h = _sha512(seed)
+    return _encodepoint(_scalarmult(_B, _clamp(h)))
+
+
+def sign(seed, message):
+    """The 64 bytes that go in `x-px-sig`."""
+    h = _sha512(seed)
+    a = _clamp(h)
+    A = _encodepoint(_scalarmult(_B, a))
+    r = int.from_bytes(_sha512(h[32:] + message), "little") % _q
+    R = _encodepoint(_scalarmult(_B, r))
+    hram = int.from_bytes(_sha512(R + A + message), "little") % _q
+    S = (r + hram * a) % _q
+    return R + S.to_bytes(32, "little")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The protocol.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def canonical(method, path, body, ts_ms, nonce, session):
+    """What is signed. Every field an attacker could change is in here, and the tunnel address is not."""
+    body_hash = blake3_hex(body)
+    return "\n".join([SIGNING_SCHEME, method, path, body_hash, str(ts_ms), nonce, session]).encode()
+
+
+def blake3_hex(body):
+    try:
+        import blake3
+    except ImportError:
+        sys.exit(
+            "this client needs the blake3 package: pip install blake3\n"
+            "(the body hash is blake3, and there is no blake3 in the standard library)"
+        )
+    return blake3.blake3(body).hexdigest()
+
+
+def session_path(key_path):
+    return key_path + ".session"
+
+
+def load_seed(key_path):
+    with open(key_path, "r", encoding="utf-8") as handle:
+        text = handle.read().strip()
+    if text.startswith("{"):
+        text = json.loads(text).get("seed", "")
+    for decode in (lambda s: base64.b64decode(s + "=" * (-len(s) % 4)), bytes.fromhex):
+        try:
+            seed = decode(text.replace("-", "+").replace("_", "/"))
+        except Exception:
+            continue
+        if len(seed) == 32:
+            return seed
+    sys.exit("%s is not a 32 byte key; run keygen to make one" % key_path)
+
+
+def load_session(key_path):
+    try:
+        with open(session_path(key_path), "r", encoding="utf-8") as handle:
+            return handle.read().strip() or None
+    except FileNotFoundError:
+        return None
+
+
+def save_session(key_path, session):
+    with open(session_path(key_path), "w", encoding="utf-8") as handle:
+        handle.write(session + "\n")
+
+
+def send(address, seed, method, path, body, session):
+    """One signed request. This function is the whole of what an agent has to implement."""
+    ts_ms = int(time.time() * 1000)
+    nonce = uuid.uuid4().hex
+    message = canonical(method, path, body, ts_ms, nonce, session)
+    signature = sign(seed, message)
+    request = urllib.request.Request(address.rstrip("/") + path, data=body, method=method)
+    request.add_header("x-px-proto", PROTO)
+    request.add_header("x-px-agent", base64.b64encode(public_key(seed)).decode())
+    request.add_header("x-px-ts", str(ts_ms))
+    request.add_header("x-px-nonce", nonce)
+    request.add_header("x-px-sig", base64.b64encode(signature).decode())
+    request.add_header("x-px-session", session)
+    request.add_header("content-type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=150) as reply:
+            return reply.status, reply.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as refused:
+        return refused.code, refused.read().decode("utf-8", "replace")
+    except urllib.error.URLError as unreachable:
+        sys.exit("could not reach %s: %s" % (address, unreachable.reason))
+
+
+def ask(args):
+    """A request with the stored session, or a clear sentence about why there is not one yet."""
+    seed = load_seed(args.key)
+    session = args.session or load_session(args.key)
+    if session is None:
+        sys.exit("this key has no session yet: run pair first, or pass --session")
+    return send(args.address, seed, args.method, args.path, args.body, session)
+
+
+def show(status, text):
+    print("status: %d" % status)
+    try:
+        print(json.dumps(json.loads(text), indent=2))
+    except ValueError:
+        print(text)
+    return 0 if 200 <= status < 300 else 1
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="the agent's side of Proxtrace")
+    verbs = parser.add_subparsers(dest="verb", required=True)
+
+    keygen = verbs.add_parser("keygen", help="make a key, and say what its public half is")
+    keygen.add_argument("--key", required=True)
+
+    pair = verbs.add_parser("pair", help="ask to be let in, then prove you hold the key")
+    pair.add_argument("--address", required=True)
+    pair.add_argument("--key", required=True)
+    pair.add_argument("--name", required=True)
+    pair.add_argument("--code", help="the code, if a person has already read it out")
+    pair.add_argument("--session", help="the session id to sign for, if it is known")
+
+    hello = verbs.add_parser("hello", help="where this stands, and what this session is allowed")
+    hello.add_argument("--address", required=True)
+    hello.add_argument("--key", required=True)
+    hello.add_argument("--session")
+    hello.add_argument("--path", default="/px1/hello")
+
+    read = verbs.add_parser("read", help="read one file")
+    read.add_argument("--address", required=True)
+    read.add_argument("--key", required=True)
+    read.add_argument("--path", required=True, dest="file")
+    read.add_argument("--session")
+
+    listing = verbs.add_parser("list", help="list one folder")
+    listing.add_argument("--address", required=True)
+    listing.add_argument("--key", required=True)
+    listing.add_argument("--path", default=".")
+    listing.add_argument("--session")
+
+    tool = verbs.add_parser("tool", help="call one tool: tool pwsh run --json {...}")
+    tool.add_argument("--address", required=True)
+    tool.add_argument("--key", required=True)
+    tool.add_argument("name")
+    tool.add_argument("command")
+    tool.add_argument("--json", default="{}", dest="args_json")
+    tool.add_argument("--session")
+
+    raw = verbs.add_parser("call", help="any request, signed: call --path /px1/fs/stat --json {...}")
+    raw.add_argument("--address", required=True)
+    raw.add_argument("--key", required=True)
+    raw.add_argument("--path", required=True)
+    raw.add_argument("--method", default="POST")
+    raw.add_argument("--json", default="", dest="body_json")
+    raw.add_argument("--session")
+
+    args = parser.parse_args(argv)
+
+    if args.verb == "keygen":
+        seed = os.urandom(32)
+        with open(args.key, "w", encoding="utf-8") as handle:
+            handle.write(base64.b64encode(seed).decode() + "\n")
+        try:
+            os.chmod(args.key, 0o600)
+        except OSError:
+            pass
+        print("key: %s" % args.key)
+        print("public: %s" % base64.b64encode(public_key(seed)).decode())
+        print("the private half stays in that file; nothing here ever sends it")
+        return 0
+
+    if args.verb == "pair":
+        seed = load_seed(args.key)
+        begun = json.dumps({"name": args.name}).encode()
+        status, text = send(args.address, seed, "POST", "/px1/pair/begin", begun, args.session or PAIR_SESSION)
+        if status != 200:
+            return show(status, text)
+        print("asked to be let in as %s" % args.name)
+        code = args.code
+        if not code:
+            # Read from the terminal, never from the network: a code that travels is a code that can be forwarded.
+            code = input("the person at that machine has a twelve character code on screen; type it here: ").strip()
+        status, text = send(
+            args.address, seed, "POST", "/px1/pair/prove", json.dumps({"code": code}).encode(), PAIR_SESSION
+        )
+        if status != 200:
+            return show(status, text)
+        # The admission carries the session id, because every request from here on is signed with it and there is no
+        # other moment an agent can be told. It comes back inside `result`, which is the shape every answer has.
+        try:
+            answer = json.loads(text)
+            session = answer.get("result", {}).get("session") or answer.get("session")
+        except ValueError:
+            session = None
+        if not session:
+            sys.exit("the admission answered without a session id: %s" % text)
+        save_session(args.key, session)
+        print("paired; session %s kept in %s" % (session, session_path(args.key)))
+        return show(status, text)
+
+    if args.verb == "hello":
+        args.body = b""
+        args.method = "GET"
+        return show(*ask(args))
+    if args.verb == "read":
+        args.body = json.dumps({"path": args.file}).encode()
+        args.method, args.path = "POST", "/px1/fs/read"
+        return show(*ask(args))
+    if args.verb == "list":
+        args.body = json.dumps({"path": args.path}).encode()
+        args.method, args.path = "POST", "/px1/fs/list"
+        return show(*ask(args))
+    else:
+        try:
+            inner = json.loads(args.args_json) if getattr(args, "args_json", None) else {}
+        except ValueError:
+            sys.exit("--json is not JSON: %s" % args.args_json)
+        if args.verb == "tool":
+            args.body = json.dumps({"tool": args.name, "command": args.command, "args": inner}).encode()
+            args.method, args.path = "POST", "/px1/tools/call"
+        else:
+            try:
+                args.body = (json.loads(args.body_json) if args.body_json else None)
+            except ValueError:
+                sys.exit("--json is not JSON: %s" % args.body_json)
+            args.body = json.dumps(args.body).encode() if args.body is not None else b""
+        return show(*ask(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
