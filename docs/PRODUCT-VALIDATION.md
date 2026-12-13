@@ -3,7 +3,7 @@
 ## Références réellement exécutées
 
 * Avant modification : référence `a96119d`, [CI 49177098341](https://github.com/MaxLananas/Proxtrace/actions/runs/49177098341) réussie, et **50 tests autonomes locaux réussis**.
-* Fonctions produit : commit `4c8b093363fd916f7cdef08994eafa7f81ea641e`, [CI 49177908905](https://github.com/MaxLananas/Proxtrace/actions/runs/49177908905), quatre jobs réussis avec Rust 1.85.1.
+* Fonctions produit : commit `07c9edb672d329fdd2ad9fc976b980305c10eddc`, [CI 49178587099](https://github.com/MaxLananas/Proxtrace/actions/runs/49178587099), quatre jobs réussis avec Rust 1.85.1.
 
 | Contrôle | Résultat constaté |
 |---|---|
@@ -13,7 +13,7 @@
 | Vrai Chromium Playwright sur runner Windows | **2 tests réussis** : validation des plans + parcours navigateur réel comprenant navigation/remplissage/clic/assertions, HTTP404 et assertion incorrecte |
 | Syntaxe PowerShell du lanceur local | Réussite, vérifiée dans le job Windows |
 | Archive autonome/liens | Réussite |
-| Client Python local, construction des requêtes et cycle de polling | **7 tests réussis** |
+| Client Python local **et CI Linux**, construction des requêtes et cycle de polling | **7 tests réussis** |
 | Sous-ensemble Rust autonome local | **50 réussis** |
 
 Les tests sélectionnés Windows peuvent se recouper ; le total décrit des exécutions, pas des cas uniques. Le navigateur est un vrai processus Chromium utilisant un serveur HTTP de fixture local, pas des réponses Playwright simulées. Le test de navigateur headless n’est pas un test de clic Win32 sur le bureau interactif. Le sandbox Chromium est demandé dans la version produit sur tous les OS.
@@ -47,4 +47,4 @@ Windows UI Automation sémantique n’est pas implémenté. Aucun courtier admin
 
 ## État de distribution
 
-Code sur la branche de travail, pas de nouvelle release ni de merge dans main. Le paquet optionnel navigateur doit être installé explicitement. Aucun navigateur, cache, profil ou `node_modules` ne doit être incorporé à l’archive. Les derniers changements de conditionnement/documentation sont validés séparément avant le rapport final.
+Code sur la branche de travail, pas de nouvelle release ni de merge dans main. Le paquet optionnel navigateur doit être installé explicitement. Aucun navigateur, cache, profil ou `node_modules` ne doit être incorporé à l’archive. La CI finale valide aussi le conditionnement des seules sources navigateur optionnelles, l’absence de caches/dépendances dans l’archive et les tests du client Python. Les dernières corrections retirent les prises de verrous Host → Kernel du précontrôle/tableau de bord et empêchent de déclarer vérifiée une énumération native de fenêtres en échec. Le rapport final est une mise à jour documentaire après cette référence vérifiée.
