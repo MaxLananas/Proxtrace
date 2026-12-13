@@ -50,70 +50,15 @@ jobs:
       - name: package
         shell: pwsh
         run: |
-          $name = "proxtrace-x86_64-pc-windows-msvc"
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/proxtrace.exe dist/
-          # The tool pack, beside the program. Each is a separate program on purpose: approving a tool approves one
-          # program, and a single binary that could act as all six would mean approving `pwsh` by approving `edit`.
-          foreach ($tool in "px-find", "px-edit", "px-run", "px-pwsh", "px-shot", "px-pull", "px-push") {
-            Copy-Item "target/release/$tool.exe" dist/
-          }
-          # The agent's side, in the same archive: a working client, so connecting is a command rather than an essay.
-          # `proxtrace guide` explains the same protocol in prose, and the two name each other.
-          Copy-Item clients/proxtrace_agent.py dist/
-          # The documents, in the download as well as in the repository. Somebody whose antivirus lit up should not
-          # have to find the source to read what this program does with their machine.
-          Copy-Item -Recurse docs dist/docs
-          Copy-Item SECURITY.md dist/
-          Copy-Item TRADEMARK.md dist/
-          # The community files travel too, because `docs/README.md` points at them and a link that resolves in the
-          # repository has to resolve in the archive, or the archive is a worse document than the repository.
-          Copy-Item CONTRIBUTING.md dist/
-          Copy-Item CODE_OF_CONDUCT.md dist/
-          Copy-Item README.md dist/
-          Copy-Item LICENSE-MIT dist/
-          Copy-Item LICENSE-APACHE dist/
-          # The spec and the working record travel too, because the README points at both and because the reasoning is
-          # the argument: a person checking a claim about the folder line should be able to read the section that
-          # decided it without cloning anything. They are text, and they cost about 150 KB zipped.
-          Copy-Item -Recurse spec dist/spec
-          Copy-Item -Recurse notes dist/notes
-          # The archive is a document, so it has to stand alone: every relative link inside it resolves, or the build
-          # fails. `docs/README.md` points at `../CONTRIBUTING.md`, `README.md` points at `spec/…` and `notes/…`, and a
-          # download whose links go nowhere is a worse answer than no download.
-          $broken = @()
-          Get-ChildItem dist -Recurse -Filter *.md | ForEach-Object {
-            $here = $_.DirectoryName
-            $name = $_.FullName.Substring((Resolve-Path dist).Path.Length)
-            # A document may quote markdown — `](…)` in a sentence about links is not a link — so code is stripped
-            # first, exactly as the repository-side test does it, or the guard reports the documentation for describing
-            # itself.
-            $text = Get-Content $_.FullName -Raw
-            $text = [regex]::Replace($text, '(?s)```.*?```', '')
-            $text = [regex]::Replace($text, '`[^`]*`', '')
-            foreach ($m in [regex]::Matches($text, '\]\(([^)]+)\)')) {
-              $target = $m.Groups[1].Value
-              if ($target -match '^(https?:|mailto:|#)' -or -not $target) { continue }
-              $file = $target.Split('#')[0]
-              if ($file -and -not (Test-Path (Join-Path $here $file))) { $broken += "$name -> $target" }
-            }
-          }
-          if ($broken.Count -gt 0) {
-            $broken | ForEach-Object { Write-Host "broken link: $_" }
-            throw "$($broken.Count) link(s) in the archive go nowhere"
-          }
-          Write-Host "every relative link in the archive resolves"
-          Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
-          # A hash beside the archive, so anybody can pin what they downloaded without a second tool. It is not a
-          # signature, and the release notes say so.
-          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          # Staging lives in one script, because CI runs it on every push and the release runs it once. The 2.2.3 and
+          # 2.2.4 releases both died inside a packaging step that only ran on a tag.
+          ./spec/tools/stage-archive.ps1
           # The program on its own, and the same kind of hash beside it. `proxtrace update` fetches this one file
           # rather than the archive, because unpacking a zip to replace a binary is a step with nothing to gain.
           Copy-Item target/release/proxtrace.exe proxtrace.exe
           $exe_hash = (Get-FileHash "proxtrace.exe" -Algorithm SHA256).Hash.ToLower()
           "$exe_hash  proxtrace.exe" | Out-File -Encoding ascii "proxtrace.exe.sha256"
-          Get-ChildItem "$name.zip*", "proxtrace.exe*" | Select-Object Name, Length
+          Get-ChildItem "proxtrace-x86_64-pc-windows-msvc.zip*", "proxtrace.exe*" | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v7
         with:

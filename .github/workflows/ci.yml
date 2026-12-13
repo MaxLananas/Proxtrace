@@ -68,3 +68,29 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo build --workspace --all-targets
+
+  archive:
+    name: the archive stands alone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The same script the release uses, with empty files where the Windows programs would be. It stages the archive,
+      # resolves every relative link inside it, and writes the zip — in seconds, on every push, instead of once on a tag
+      # when it is too late to matter. Two releases were lost to packaging steps that nothing exercised.
+      - name: stage, check every link, and zip
+        shell: pwsh
+        run: |
+          ./spec/tools/stage-archive.ps1 -FakeExes
+          $zip = (Resolve-Path 'proxtrace-x86_64-pc-windows-msvc.zip').Path
+          $entries = [System.IO.Compression.ZipFile]::OpenRead($zip).Entries.FullName |
+            ForEach-Object { $_.Replace([string][char]92, '/') }
+          Write-Host "entries: $($entries.Count), $((Get-Item $zip).Length) bytes"
+          foreach ($needed in @(
+            'proxtrace.exe', 'px-pwsh.exe', 'proxtrace_agent.py',
+            'README.md', 'SECURITY.md', 'TRADEMARK.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md',
+            'docs/README.md', 'docs/TOOLS.md', 'docs/TRUST.md',
+            'spec/PROXTRACE-SPEC.md', 'notes/DECISION-RECORD.md')) {
+            if (-not ($entries -contains $needed)) { throw "the archive is missing $needed" }
+          }
+          Write-Host "the archive carries the program, the tools, the documents, the spec and the record"
