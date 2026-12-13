@@ -5,6 +5,9 @@ try {
     $phase = 'assembly'
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
+    $phase = 'providers'
+    Add-Type -AssemblyName UIAutomationClientsideProviders
+    [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly([System.Reflection.AssemblyName]::new('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'))
     $mode = '__PX_MODE__'
     $target = '__PX_TARGET__'
     $phase = 'root'

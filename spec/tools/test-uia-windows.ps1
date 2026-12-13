@@ -67,7 +67,7 @@ try {
     $rootHandle = ([System.Windows.Interop.WindowInteropHelper]::new($wpf)).Handle.ToInt64().ToString()
     $wpfObservation = Worker 'observe' ''
     $wpfTarget = @($wpfObservation.elements | Where-Object { $_.name -eq 'Invoke supported action' })
-    if ($wpfTarget.Count -ne 1) { throw 'WPF UIA button not observed' }
+    if ($wpfTarget.Count -ne 1) { $shape = @($wpfObservation.elements | ForEach-Object { $_.role + ':' + $_.class }) -join ','; throw "WPF UIA button not observed; provider structure=$shape" }
     $result = Worker 'invoke' ($wpfTarget[0].runtime_id -join ',')
     [Windows.Forms.Application]::DoEvents()
     if ($wpfStatus.Text -ne 'Invoked') { throw 'Actual WPF UIA invoke did not change fixture state' }
