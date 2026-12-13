@@ -29,7 +29,7 @@ function Worker([string]$Mode, [string]$Target) {
         $roles = @($value.elements | Where-Object { $_.name -like '*px-test-only-password*' } | ForEach-Object { $_.role }) -join ','
         throw "Password value leaked from provider roles=$roles; contents withheld from diagnostics"
     }
-    if ($value.ok -ne $true) { throw "UIA fixture worker returned failure phase=$($value.phase) hresult=$($value.hresult); no success assumed" }
+    if ($value.ok -ne $true) { throw "UIA fixture worker returned failure phase=$($value.phase) type=$($value.inner_type) hresult=$($value.hresult); no success assumed" }
     return $value
 }
 try {
@@ -38,6 +38,7 @@ try {
     $target = @($observation.elements | Where-Object { $_.name -eq 'Run action' })
     if ($target.Count -ne 1) { throw 'UIA did not observe the fixture button' }
     if (-not @($observation.elements | Where-Object { $_.redacted -eq $true }).Count) { throw 'UIA password redaction not exercised' }
+    Write-Host ('Fixture button class=' + $target[0].class + ' role=' + $target[0].role + ' patterns=' + ($target[0].patterns -join ','))
     $result = Worker 'invoke' ($target[0].runtime_id -join ',')
     [Windows.Forms.Application]::DoEvents()
     if ($status.Text -ne 'Invoked') { throw 'Actual UIA invoke did not change fixture state' }
