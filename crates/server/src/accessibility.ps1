@@ -6,8 +6,12 @@ try {
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
     $phase = 'providers'
-    Add-Type -AssemblyName UIAutomationClientsideProviders
-    [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly([System.Reflection.AssemblyName]::new('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'))
+    $registered = $false
+    try {
+        Add-Type -AssemblyName UIAutomationClientsideProviders
+        [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly([System.Reflection.AssemblyName]::new('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'))
+        $registered = $true
+    } catch { } # Optional legacy proxies are unavailable on some modern Windows builds; native providers still apply.
     $mode = '__PX_MODE__'
     $target = '__PX_TARGET__'
     $phase = 'root'
@@ -59,7 +63,7 @@ try {
         }
     }
     if ($mode -eq 'invoke') { throw 'element stale or outside bounded tree' }
-    $json = [ordered]@{ok=$true; kind='windows-uia-observation-v1'; task_verified=$false; values_omitted=$true; limited=$limited; elements=@($elements.ToArray())} | ConvertTo-Json -Depth 8 -Compress
+    $json = [ordered]@{ok=$true; kind='windows-uia-observation-v1'; task_verified=$false; values_omitted=$true; legacy_proxies_registered=$registered; limited=$limited; elements=@($elements.ToArray())} | ConvertTo-Json -Depth 8 -Compress
     if ([System.Text.Encoding]::UTF8.GetByteCount($json) -gt 12000) { throw 'observation output budget exceeded' }
     $json
 } catch {
