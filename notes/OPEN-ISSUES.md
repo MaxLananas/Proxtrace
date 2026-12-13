@@ -442,3 +442,67 @@ What shipped, and the part of each that is still true:
 **O-5 is still open**, and is now more visible than it was: an agent that does not know a request may wait two minutes
 for a person will give up and retry, and the retry queues behind the first one. The sentence for the handoff note is
 still the recommendation.
+
+---
+
+## O-8. There is no way to delete a directory
+
+**Asked for** by the owner, 2026-12-13, running 1.8.7 over a live session: *"add a delete directory"*. Not built, at
+their instruction.
+
+### What happens today, exactly
+
+`fs.delete` cannot remove a folder — not an empty one, not a nested one. The refusal is not a special case, which is
+what makes it worth writing down: `Kernel::delete` reads the file's bytes first, *"so the answer can say how many were
+lost"*, and a folder has nothing to read. So the agent gets
+
+```
+403  "there is nothing readable there, so nothing was deleted"
+```
+
+which is true about the read and misleading about the cause. An agent that reads that sentence learns "this path is not
+a file", not "folders are not deletable", and the two lead to different next moves.
+
+### Why this is not a one-line change
+
+Three promises this program already makes collide at this feature, and the collision is the whole design:
+
+1. **"Every change is recorded before it happens."** A tree delete must write one `delete.intent` line per file. One
+   `delete.done demo` line for a folder is a record that says an act happened and cannot say what was in it — which is
+   the one thing the record exists to answer. Every file also has to be admitted through the jail individually.
+2. **"Nothing is taken back afterwards."** There is no journal (removed in 1.8.4, by decision). Recursion multiplies an
+   irreversible act by the number of files, so a mistake at the root of the tree is a large, silent, permanent one.
+3. **"A path that leaves the folder is refused."** A walk has to decide what it does with a **junction or a symlink** that
+   points outside the workspace. Following one would delete outside the folder — the same class of bug as O-1, arrived
+   at from a different direction — so the walk must refuse to follow links rather than reasoning about where they point.
+
+### The shape it should take (three pieces, only two of which are the feature)
+
+1. **`fs.rmdir` — an empty folder only.** One path, no walk, one record line, and a refusal that names the reason
+   (*"that folder has things in it: 3 entries"*). This is the one scripts need most and the one that cannot go wrong.
+   Cheap enough to do on its own.
+2. **`fs.delete_tree` — a walk, with a count the caller has to state.** `{"path": "demo", "expect": 7}`: the caller says
+   how many entries it believes are below the folder, the walk counts them first, and a mismatch refuses rather than
+   proceeding. A stale count (the folder grew since it was listed) is then a refusal, not a surprise. The answer says
+   what actually went: *"12 files, 3 folders, 4,096 bytes"*.
+3. **Its own policy row, `delete_tree`, default deny**, rather than riding on `delete`. A person who allowed deleting one
+   file has not agreed to lose a folder, and the tab exists to make that distinction visible.
+
+### Questions to answer before a line of it is written
+
+1. **Does `expect` count files, or files and folders?** Whatever it counts, the refusal has to say which number was
+   wanted and which was found, or the first thing every agent does is guess.
+2. **Is `delete_tree` ever allowed to run unasked?** The mode list would offer `run` for it like any other tool. The
+   recommendation is that this one tool's mode is `ask` and stays `ask` — a person can allow the capability without
+   being able to make it silent. That is a new idea (a mode that cannot be turned off for one tool) and needs deciding,
+   not sneaking in.
+3. **What happens to a folder that is deleted while an agent is walking it?** The walk will meet a path that has gone.
+   Refusing the whole act half-way is the honest answer, and it means the act is not atomic: some files are gone and the
+   record says which. That has to be true of the answer too.
+4. **Symlinks and junctions**: refused and recorded as refused, or skipped with a line in the answer saying so? The
+   recommendation is refused — a skipped entry is a folder that is still there after a "delete folder" succeeded.
+
+### Not in scope
+
+Undo. It was removed on purpose and this feature is exactly the act that would make somebody want it back; the answer is
+the count in `expect` and the record, not a second copy of the folder.
