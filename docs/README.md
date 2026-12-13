@@ -1,11 +1,13 @@
 # The documentation
 
 Proxtrace publishes one folder from one machine to one agent at a time, records every act before it happens, and
-stops at a person for anything that changes something. Everything below is written against the code in this
+stops at a person according to the explicitly selected access profile. The off-default `full` profile is automatic, not per-action approval. Everything below is written against the code in this
 repository — where a document and the code disagree, the code is right and the document is a bug.
 
 | document | who it is for | what it answers |
 | --- | --- | --- |
+| [`PRODUCT-LAB.md`](PRODUCT-LAB.md) | Windows user and integrator | setup, dashboard, evidence ledger, desktop and isolated browser missions |
+| [`PRODUCT-VALIDATION.md`](PRODUCT-VALIDATION.md) | reviewer | actual tests and missing interactive validation |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | somebody deciding whether to trust the shape of it | what the program is made of, what happens to a request, where every file on disk comes from |
 | [`PROTOCOL.md`](PROTOCOL.md) | somebody writing a client, or checking ours | the wire: signing, pairing, every endpoint, every refusal, and the numbers the server enforces |
 | [`TOOLS.md`](TOOLS.md) | anybody using or writing a tool | the seven programs and the built-in operations, how approval works, and how to write your own |

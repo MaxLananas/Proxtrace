@@ -1,3 +1,5 @@
+> Évolution produit ultérieure : [PRODUCT-LAB.md](PRODUCT-LAB.md) décrit maintenant assistant, tableau de bord, carnet de preuves, bureau enrichi et navigateur Playwright optionnel. [PRODUCT-VALIDATION.md](PRODUCT-VALIDATION.md) contient la validation actuelle. Les limites « pas de DOM navigateur » ci-dessous concernent le binaire Rust seul et la tranche historique.
+
 # Accès PC temporaire : exécution automatique, supervision et bureau Windows
 
 Évolution de branche, pas une nouvelle release. **Le profil `full` est désormais un choix explicite : les commandes et actions bureau autorisées s’exécutent sans confirmation par action.** Il donne l’autorité accessible au compte courant, pas un droit administrateur, ni une garantie de contrôle universel. Les routes fichiers historiques restent dans le dossier partagé ; hors dossier, les opérations fichiers passent actuellement par des commandes.

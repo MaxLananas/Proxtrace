@@ -1,3 +1,5 @@
+> Évolution produit ultérieure : [PRODUCT-LAB.md](PRODUCT-LAB.md) décrit maintenant assistant, tableau de bord, carnet de preuves, bureau enrichi et navigateur Playwright optionnel. [PRODUCT-VALIDATION.md](PRODUCT-VALIDATION.md) contient la validation actuelle. Les limites « pas de DOM navigateur » ci-dessous concernent le binaire Rust seul et la tranche historique.
+
 > Mise à jour accès PC : profils temporisés `full` automatique / `supervised` réglable et appels bureau Windows désormais implémentés. Les descriptions antérieures « toujours demander » concernent le mode historique, pas `full`. Contrat actuel : [HOST-EXECUTION.md](HOST-EXECUTION.md). UAC non implémenté.
 
 # Architecture

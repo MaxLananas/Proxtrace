@@ -45,6 +45,12 @@ if ($FakeExes) {
 # The agent's side, in the same archive: a working client, so connecting is a command rather than an essay. `proxtrace
 # guide` explains the same protocol in prose, and the two name each other.
 Copy-Item 'clients/proxtrace_agent.py' $Dist
+# Optional browser source only: never bundle node_modules, caches, browser profiles or binaries.
+$browserDist = Join-Path $Dist 'integrations/browser'
+New-Item -ItemType Directory -Force $browserDist | Out-Null
+foreach ($file in @('mission.mjs', 'mission.test.mjs', 'package.json', 'package-lock.json')) {
+    Copy-Item (Join-Path 'integrations/browser' $file) $browserDist
+}
 
 # The documents, in the download as well as in the repository. Somebody whose antivirus lit up should not have to find
 # the source to read what this program does with their machine.
