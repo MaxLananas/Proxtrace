@@ -1025,7 +1025,7 @@ impl Kernel {
     pub fn begin_host_execution(&mut self, at_ms: u64) -> Result<(), KernelError> {
         self.gate()?;
         self.spend()?;
-        self.note(at_ms, "host.command.intent", "current-user; always-ask; command/output omitted")
+        self.note(at_ms, "host.command.intent", "current-user; session profile; command/output omitted")
     }
 
     pub fn begin_tool_call(&mut self, at_ms: u64, tool: &str, command: &str, cap: Cap) -> Result<(), KernelError> {

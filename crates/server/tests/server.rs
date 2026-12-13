@@ -1658,3 +1658,26 @@ fn host_full_mode_bypasses_asks_but_not_revocation_or_privilege() {
     host.lock().unwrap().revoke();
     std::fs::remove_dir_all(base).ok();
 }
+
+#[test]
+fn host_desktop_requires_distinct_grants_and_invalidates_stale_tickets() {
+    let (mut server, key, base, _) = server_for("host-desktop", read_write_policy());
+    let host = server.host();
+    let body = br#"{"action":"capture"}"#;
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-off");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    host.lock().unwrap().grant().unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-exec-only");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::supervised(60, "observe", false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-ask");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_some());
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(60, false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-auto");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_none());
+    host.lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}

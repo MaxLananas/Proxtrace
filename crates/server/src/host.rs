@@ -83,8 +83,12 @@ impl Host {
         self.lease = Some(lease);
         Ok(())
     }
-    pub fn rule(&self) -> Rule {
-        self.lease.as_ref().filter(|l| l.active(Instant::now())).map(|l| l.grant.rule(Capability::Execute)).unwrap_or(Rule::Deny)
+    pub fn rule_for(&self, capability: Capability) -> Rule {
+        self.lease.as_ref().filter(|l| l.active(Instant::now())).map(|l| l.grant.rule(capability)).unwrap_or(Rule::Deny)
+    }
+    pub fn rule(&self) -> Rule { self.rule_for(Capability::Execute) }
+    pub fn ticket_for(&self, capability: Capability) -> Option<u64> {
+        if self.rule_for(capability) != Rule::Deny && !self.stopped { Some(self.generation) } else { None }
     }
     pub fn ticket(&self) -> Option<u64> { if self.rule() != Rule::Deny && !self.stopped { Some(self.generation) } else { None } }
     pub fn expire(&mut self) -> bool {
@@ -127,7 +131,7 @@ impl Host {
                 Some((r, audit_ok)) => json!({"audit_completion":audit_ok,"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
             }
         });
-        json!({"execution_enabled":self.ticket().is_some(),"emergency_stopped":self.stopped,"scope":"current-user-outside-workspace","approval":if self.rule() == Rule::Auto { "automatic" } else { "every-command" },"profile":self.lease.as_ref().filter(|l| l.active(Instant::now())).map(|l| l.grant.profile.name()).unwrap_or("folder"),"remaining_seconds":self.lease.as_ref().map(|l| l.remaining(Instant::now()).as_secs()).unwrap_or(0),"privilege":match controlled::elevated() { Ok(true) => "elevated-execution-disabled", Ok(false) => "standard-user", Err(_) => "unknown-execution-disabled" },"persistent":false,"admin":false,"desktop":false,"browser":false,"job":job})
+        json!({"execution_enabled":self.ticket().is_some(),"emergency_stopped":self.stopped,"scope":"current-user-outside-workspace","approval":if self.rule() == Rule::Auto { "automatic" } else { "every-command" },"profile":self.lease.as_ref().filter(|l| l.active(Instant::now())).map(|l| l.grant.profile.name()).unwrap_or("folder"),"remaining_seconds":self.lease.as_ref().map(|l| l.remaining(Instant::now()).as_secs()).unwrap_or(0),"privilege":match controlled::elevated() { Ok(true) => "elevated-execution-disabled", Ok(false) => "standard-user", Err(_) => "unknown-execution-disabled" },"persistent":false,"admin":false,"desktop":cfg!(windows),"desktop_enabled":self.ticket_for(Capability::Observe).is_some(),"input_enabled":self.ticket_for(Capability::Input).is_some(),"browser":false,"job":job})
     }
 }
 impl Drop for Host { fn drop(&mut self) { self.cancel(); } }

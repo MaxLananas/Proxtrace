@@ -1333,7 +1333,7 @@ impl Live {
     pub fn revoke_host(&mut self) {
         self.host.lock().unwrap_or_else(|p| p.into_inner()).revoke();
         for ask in self.desk.open() {
-            if ask.tool == "host.exec" { self.desk.answer(ask.id, Answer::Deny); }
+            if ask.tool.starts_with("host.") { self.desk.answer(ask.id, Answer::Deny); }
         }
         let _ = self.kernel.lock().unwrap_or_else(|p| p.into_inner()).note(crate::now_ms(), "host.access.revoked", "permission removed; cancellation requested");
     }

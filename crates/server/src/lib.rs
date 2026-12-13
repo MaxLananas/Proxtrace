@@ -14,6 +14,7 @@
 
 pub mod ask;
 pub mod chat;
+pub mod desktop;
 pub mod host;
 pub mod http1;
 pub mod pairing;
@@ -57,6 +58,7 @@ pub struct Prechecked {
     parsed: Parsed,
     id: String,
     host_ticket: Option<(u64, host::Spec, bool)>,
+    desktop_ticket: Option<(u64, desktop::Request, bool)>,
 }
 
 pub struct Server {
@@ -243,7 +245,15 @@ impl Server {
                 _ => return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)),
             }
         } else { None };
-        Ok(Prechecked { parsed, id, host_ticket })
+        let desktop_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/desktop" {
+            let request = desktop::Request::parse(&parsed.body).map_err(|_| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
+            let ticket = authority.ticket_for(request.capability).ok_or_else(|| plain(403, "Forbidden", codes::POLICY_DENIED, now_ms))?;
+            let automatic = authority.rule_for(request.capability) == proxtrace_core::access::Rule::Auto;
+            Some((ticket, request, automatic))
+        } else { None };
+        Ok(Prechecked { parsed, id, host_ticket, desktop_ticket })
     }
 
     /// The second half: do the thing. It trusts the request, because it was checked in [`Server::precheck`] and the
@@ -256,6 +266,24 @@ impl Server {
             return match result {
                 Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running"}))),
                 Err(reason) => permission_refusal("host.exec", &reason, "check /access and the current process privilege", now_ms, &checked.id),
+            };
+        }
+        if let Some((ticket, request, _)) = checked.desktop_ticket {
+            let mut kernel = self.kernel();
+            if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            if authority.ticket_for(request.capability) != Some(ticket) || proxtrace_platform::controlled::elevated() != Ok(false) {
+                return permission_refusal("host.desktop", "revoked, expired or elevated process", "check /access", now_ms, &checked.id);
+            }
+            if kernel.note(now_ms, "host.desktop.intent", request.summary()).is_err() { return plain(503, "Unavailable", codes::POLICY_DENIED, now_ms); }
+            let result = proxtrace_platform::desktop::perform(&request.action);
+            let audit_ok = kernel.note(now_ms, "host.desktop.finished", if result.is_ok() { "OS call completed; application effect unverified" } else { "OS call failed" }).is_ok();
+            return match result {
+                Ok(capture) => {
+                    let image = capture.map(|c| json!({"format":"bmp","base64":proxtrace_core::auth::b64_encode(&c.bmp),"width":c.width,"height":c.height,"left":c.left,"top":c.top,"screen_width":c.screen_width,"screen_height":c.screen_height}));
+                    json_response(200, "OK", ok(&checked.id, now_ms, json!({"state":"completed","application_effect_verified":false,"audit_completion":audit_ok,"capture":image})))
+                }
+                Err(reason) => json_response(409, "Conflict", err(&checked.id, now_ms, json!({"code":"px1.desktop.unavailable","detail":reason,"audit_completion":audit_ok}))),
             };
         }
         self.route(&checked.parsed, &checked.id, now_ms)
@@ -748,7 +776,7 @@ impl Server {
                         json!({
                             "version": env!("CARGO_PKG_VERSION"),
                             "protocol": PROTOCOL,
-                            "extensions": ["chat-v1", "host-exec-v1"],
+                            "extensions": ["chat-v1", "host-exec-v1", "host-desktop-v1"],
                             "session": self.session_id,
                             "state": state,
                             "left": left,
@@ -1112,6 +1140,12 @@ pub fn gate(
     let path = checked.parsed.target.split('?').next().unwrap_or("");
     if checked.parsed.method != "POST" {
         return None;
+    }
+    if path == "/px1/host/desktop" {
+        let Some((_, request, automatic)) = checked.desktop_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        if *automatic { return None; }
+        let answer = desk.raise_with("host.desktop", request.summary(), None, now_ms);
+        return if answer.is_accept() { None } else { Some(permission_refusal("host.desktop", "desktop action denied", "check the selected profile", now_ms, &checked.id)) };
     }
     if path == "/px1/host/exec" {
         let Some((_, spec, automatic)) = checked.host_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };

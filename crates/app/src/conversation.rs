@@ -93,7 +93,7 @@ impl<'a> Conversation<'a> {
         match text {
             "/access" => {
                 let status = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-                self.say(format!("Permissions PC · {}\n/access full SECONDES : exécution automatique très large ; /access supervised SECONDES : chaque commande demande. Durée 1..14400 s. Confirmer ensuite avec /access confirm-profile.\n/access revoke ou Ctrl-R : révoquer/interrompre ; Ctrl-X : arrêt session. Bureau et UAC non implémentés. Fichiers/réseau/applications accessibles par les commandes, pas une sandbox. Outils historiques indépendants : /permissions.", status));
+                self.say(format!("Permissions PC · {}\n/access full SECONDES : exécution automatique très large ; /access supervised SECONDES : chaque commande demande. Durée 1..14400 s. Confirmer ensuite avec /access confirm-profile.\n/access revoke ou Ctrl-R : révoquer/interrompre ; Ctrl-X : arrêt session. Bureau Windows : capture/clic/saisie ; UAC non implémenté. Fichiers/réseau/applications accessibles par les commandes, pas une sandbox. Outils historiques indépendants : /permissions.", status));
             }
             _ if text.starts_with("/access full ") || text.starts_with("/access supervised ") => {
                 self.pending_execution = false;
@@ -102,12 +102,12 @@ impl<'a> Conversation<'a> {
                 let grant = words.get(2).and_then(|n| n.parse::<u64>().ok()).filter(|_| words.len() == 3)
                     .ok_or("Indiquez une durée en secondes.")
                     .and_then(|seconds| if words[1] == "full" { proxtrace_core::access::Grant::full(seconds, false) }
-                        else { proxtrace_core::access::Grant::supervised(seconds, "exec", false) });
+                        else { proxtrace_core::access::Grant::supervised(seconds, "exec,observe,input", false) });
                 match grant {
                     Ok(grant) => {
                         let automatic = grant.profile == proxtrace_core::access::Profile::Full;
                         self.pending_profile = Some(grant);
-                        self.say(format!("DANGER · droits du compte hors dossier : fichiers accessibles (secrets compris), création, écrasement, suppression, sessions, réseau et programmes arbitraires. Ce n’est pas une sandbox. Aucun retour arrière garanti. Mode {}. Temporaire, non enregistré ; UAC/bureau dédiés non implémentés. Tapez /access confirm-profile pour activer, /access revoke pour annuler.", if automatic { "AUTOMATIQUE : AUCUNE confirmation par commande" } else { "SUPERVISÉ : confirmation par commande" }));
+                        self.say(format!("DANGER · droits du compte hors dossier : fichiers accessibles (secrets compris), création, écrasement, suppression, sessions, réseau et programmes arbitraires. Ce n’est pas une sandbox. Aucun retour arrière garanti. Mode {}. Temporaire, non enregistré ; UAC non implémenté ; bureau Windows seulement. Tapez /access confirm-profile pour activer, /access revoke pour annuler.", if automatic { "AUTOMATIQUE : AUCUNE confirmation par commande" } else { "SUPERVISÉ : confirmation par commande" }));
                     }
                     Err(reason) => self.say(format!("Refus · {}", reason)),
                 }

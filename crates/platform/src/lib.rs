@@ -14,6 +14,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod clipboard;
+pub mod desktop;
 pub mod limits;
 pub mod notice;
 pub mod picker;

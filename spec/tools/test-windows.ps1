@@ -53,6 +53,7 @@ try {
 
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-platform', '--locked', '--lib', 'controlled::tests::')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', 'host_')
+    Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'desktop::tests::')
 
     $testDir = Join-Path $root 'target/validation'
     New-Item -ItemType Directory -Force $testDir | Out-Null
