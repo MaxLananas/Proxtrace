@@ -365,6 +365,15 @@ CI has produced bytes. A release published without a signed manifest is not one 
 > with `proxtrace tool PATH --trust` does not start and is not offered to an agent. That is also why the pack is seven
 > programs rather than one with subcommands: approving `edit` must not approve `pwsh`.
 
+> **Documentation, and the name.** `docs/` explains the program rather than the release: [`docs/TRUST.md`](docs/TRUST.md)
+> is the page for somebody whose antivirus lit up and wants claims they can falsify; [`docs/SECURITY.md`](docs/SECURITY.md)
+> is the adversary model and, at length, what is *not* defended; [`docs/JAIL.md`](docs/JAIL.md) is the folder line;
+> [`docs/PRIVACY.md`](docs/PRIVACY.md) is what is stored and what leaves; [`docs/TOOLS.md`](docs/TOOLS.md) is the seven
+> programs; [`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the wire; [`docs/ADVERSARIAL-TESTING.md`](docs/ADVERSARIAL-TESTING.md)
+> is what adversarial testing exists and what does not; [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) is the shape.
+> `SECURITY.md` is how to report a problem privately, and `TRADEMARK.md` is about the name — the code is MIT/Apache-2.0,
+> the name is not part of that grant, and a modified build distributed to other people should carry its own name.
+
 > **The app carries no cloudflared.** The release is `proxtrace.exe`, `px-find.exe`, two licences and this README. The
 > helper is found in the order a person would look: `--helper`, then the one remembered in settings, then the one this
 > app installed, then a `cloudflared` already on your `PATH`. With none of those and a terminal attached, `serve` asks
