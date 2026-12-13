@@ -3,10 +3,14 @@
 //! One address, one document, one file. The address is this project's own repository, the document is GitHub's
 //! description of the newest release, and the file is the program itself with a hash published beside it.
 //!
-//! What that chain proves, exactly: the bytes came from github.com over a connection nobody broke into, and they are
-//! the bytes GitHub's own record says are in this release, because the hash is compared before anything is replaced.
-//! What it does not prove: that whoever published the release is who you think. There is no release key, so there is
-//! no signature, and the program says so at the moment it updates rather than in a footnote.
+//! What that chain proves, exactly, when the release also publishes a signed manifest (`latest.json`): the bytes are
+//! the ones the release key signed, because the manifest names a hash, the key signed the manifest, and the file is
+//! hashed before anything is replaced. The manifest's own signature is checked first, so a substitute manifest fails
+//! before a byte of the program is read.
+//!
+//! What it proves without one: the bytes came from github.com over a connection nobody broke into, and they are the
+//! bytes GitHub's record says are in this release. That is not a signature, and the program says which of the two it
+//! got rather than leaving a person to assume the stronger one.
 //!
 //! The document is read with the same `source::read` everything else uses, so https goes through `curl` and this
 //! crate keeps its promise of opening no TLS connection of its own.
@@ -17,6 +21,10 @@ pub const REPOSITORY: &str = "goldggs/Proxtrace";
 /// The one asset an update needs. Named here so the workflow and the updater cannot drift apart silently.
 pub const EXE_ASSET: &str = "proxtrace.exe";
 pub const EXE_HASH_ASSET: &str = "proxtrace.exe.sha256";
+/// The signed manifest, published beside the program from 2.0.0 on. It names the version and the blake3 of the file
+/// in it, and it is signed by the release key, so it is the only asset here that says "this is the file the publisher
+/// meant" rather than "this is the file GitHub has".
+pub const MANIFEST_ASSET: &str = "latest.json";
 
 pub fn latest_url() -> String {
     format!("https://api.github.com/repos/{}/releases/latest", REPOSITORY)
@@ -28,6 +36,8 @@ pub struct Latest {
     pub tag: String,
     pub exe_url: Option<String>,
     pub hash_url: Option<String>,
+    /// `latest.json`, when the release publishes one (every release from 2.0.0 does).
+    pub manifest_url: Option<String>,
     /// Where a person goes to read about it, without this program having to compose a URL from parts.
     pub page: String,
 }
@@ -64,12 +74,14 @@ pub fn parse(text: &str) -> Result<Latest, String> {
         .to_string();
     let mut exe_url = None;
     let mut hash_url = None;
+    let mut manifest_url = None;
     for asset in value.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
         let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
         let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else { continue };
         match name {
             EXE_ASSET => exe_url = Some(url.to_string()),
             EXE_HASH_ASSET => hash_url = Some(url.to_string()),
+            MANIFEST_ASSET => manifest_url = Some(url.to_string()),
             _ => {}
         }
     }
@@ -78,7 +90,7 @@ pub fn parse(text: &str) -> Result<Latest, String> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("https://github.com/{}/releases", REPOSITORY));
-    Ok(Latest { tag, exe_url, hash_url, page })
+    Ok(Latest { tag, exe_url, hash_url, manifest_url, page })
 }
 
 /// A sha256 as someone publishes one: hex, either on its own or followed by a name, as `sha256sum` writes it.
@@ -115,6 +127,26 @@ pub struct Fetched {
     pub hash: String,
     /// Whether the hash came from the release itself rather than from a person typing `--expect`.
     pub hash_was_published: bool,
+    /// The key that signed this release's manifest, when it published one. `None` means the release is not signed and
+    /// what was checked is the transport and GitHub's record, which the caller must say out loud.
+    pub signed_by: Option<[u8; 32]>,
+}
+
+/// Read a release's manifest and check that the release key signed it and that it is about this release.
+///
+/// Two things are checked and neither is optional: the signature, against the keys this build carries, and the
+/// version, which must be the version of the release the manifest was published in. A manifest for a different
+/// version would otherwise be a way to install an old program with a genuinely signed sentence about it.
+fn check_manifest(latest: &Latest, text: &str) -> Result<(crate::update::Manifest, [u8; 32]), String> {
+    let manifest = crate::update::parse(text)?;
+    if manifest.claim.version != latest.version() {
+        return Err(format!(
+            "the manifest in release {} is about version {}, so it is not an update to {}. nothing was replaced.",
+            latest.tag, manifest.claim.version, latest.version()
+        ));
+    }
+    let key = crate::update::key_that_signed(&manifest)?;
+    Ok((manifest, key))
 }
 
 pub fn fetch_latest(expect: Option<&str>) -> Result<Fetched, String> {
@@ -139,10 +171,38 @@ pub fn fetch_one_reporting(
             latest.tag, EXE_ASSET
         ));
     };
+    // The manifest first, because it is small and because a manifest nobody signed makes the download pointless: an
+    // unsigned release cannot be verified whatever arrives, so it is better to say so before spending 55 MB.
+    let signed = match latest.manifest_url.clone() {
+        Some(url) => {
+            let text = String::from_utf8(crate::source::read(&url)?)
+                .map_err(|_| format!("{} is not a text file, so it is not an update manifest", url))?;
+            Some(check_manifest(latest, &text)?)
+        }
+        None => None,
+    };
+    if let Some((_, key)) = &signed {
+        println!("manifest: signed by {}", crate::keys::fingerprint(key));
+    }
+
     let bytes = crate::source::read_reporting(&exe_url, told)?;
     let hash = sha256_hex(&bytes);
     println!("read: {} bytes from {}", bytes.len(), exe_url);
     println!("sha256: {}", hash);
+
+    // The check the signature is worth: the manifest named a hash, the key signed the manifest, and these are the
+    // bytes. Everything below is about the transport and about what GitHub thinks it has.
+    if let Some((manifest, _)) = &signed {
+        let actual = proxtrace_tunnel::verify::hash(&bytes);
+        if !actual.eq_ignore_ascii_case(&manifest.claim.blake3_hex) {
+            return Err(format!(
+                "the file in release {} is not the one its signed manifest describes, so nothing was replaced. \
+                 the manifest says {}, and what arrived hashes to {}",
+                latest.tag, manifest.claim.blake3_hex, actual
+            ));
+        }
+        println!("checked: the file is the one the release key signed");
+    }
 
     match latest.hash_url.clone() {
         Some(hash_url) => {
@@ -161,6 +221,7 @@ pub fn fetch_one_reporting(
                 bytes,
                 hash,
                 hash_was_published: true,
+                signed_by: signed.map(|(_, key)| key),
             })
         }
         None => match expect {
@@ -169,6 +230,7 @@ pub fn fetch_one_reporting(
                 bytes,
                 hash,
                 hash_was_published: false,
+                signed_by: signed.map(|(_, key)| key),
             }),
             Some(expected) => Err(format!(
                 "this is not the file you asked for. the download hashes to {}, and you named {}. nothing was replaced.",
@@ -180,7 +242,13 @@ pub fn fetch_one_reporting(
                      the transfer, not the file. pass --expect to name the hash yourself.",
                     latest.tag
                 );
-                Ok(Fetched { version: latest.version().to_string(), bytes, hash, hash_was_published: false })
+                Ok(Fetched {
+                    version: latest.version().to_string(),
+                    bytes,
+                    hash,
+                    hash_was_published: false,
+                    signed_by: signed.map(|(_, key)| key),
+                })
             }
         },
     }
@@ -302,8 +370,32 @@ mod tests {
             tag: "v9.9.9".to_string(),
             exe_url: Some(format!("{}/proxtrace.exe", base)),
             hash_url: hash.map(|_| format!("{}/proxtrace.exe.sha256", base)),
+            manifest_url: None,
             page: "https://example.invalid/releases/tag/v9.9.9".to_string(),
         }
+    }
+
+    /// A manifest about a program, signed the way the publisher signs one. The seed is the development key's, which a
+    /// development build accepts after the release key — the release key's seed is not in this source and cannot be.
+    fn manifest_for(version: &str, program: &[u8], seed: [u8; 32]) -> Vec<u8> {
+        use ed25519_dalek::Signer;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let digest = proxtrace_tunnel::verify::hash(program);
+        let signature = signing.sign(proxtrace_tunnel::verify::update_statement(version, &digest).as_bytes());
+        serde_json::json!({
+            "schema": 1,
+            "version": version,
+            "blake3": digest,
+            "signature": proxtrace_core::auth::b64_encode(&signature.to_bytes()),
+            "payload": "proxtrace.exe",
+            "notes": "a fixed release",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn with_manifest(base: &str) -> Latest {
+        Latest { manifest_url: Some(format!("{}/latest.json", base)), ..a_release_at(base, None) }
     }
 
     #[test]
@@ -358,6 +450,77 @@ mod tests {
         let reason = fetch_one(&latest, None).unwrap_err();
         assert!(reason.contains("no proxtrace.exe attached"), "{}", reason);
         assert!(reason.contains("v9.9.9"), "{}", reason);
+    }
+
+    /// The whole reason there is a release key: the file is checked against a sentence the key signed, not against
+    /// whatever GitHub happens to have. The key that did it is reported, because it is what gets pinned.
+    #[test]
+    fn a_release_with_a_signed_manifest_names_the_key_that_signed_it() {
+        let program = b"MZ the program the publisher meant".to_vec();
+        let base = serve(vec![
+            ("/latest.json", manifest_for("9.9.9", &program, crate::trust::DEV_SEED)),
+            ("/proxtrace.exe", program.clone()),
+        ]);
+        let fetched = fetch_one(&with_manifest(&base), None).expect("a signed release should be taken");
+        assert_eq!(fetched.bytes, program);
+        assert_eq!(fetched.signed_by, Some(crate::trust::DEV_PUBLIC), "the signing key was not reported");
+        assert_eq!(crate::keys::fingerprint(&fetched.signed_by.unwrap()), "3EF0 8959");
+    }
+
+    /// A manifest nobody we carry signed is not a lower grade of release, it is not an update.
+    #[test]
+    fn a_manifest_from_a_key_this_build_does_not_carry_is_refused() {
+        let program = b"MZ a program from somewhere".to_vec();
+        let base = serve(vec![
+            ("/latest.json", manifest_for("9.9.9", &program, [9u8; 32])),
+            // Served, but never read: the manifest is checked first, which is the point of it being small.
+            ("/proxtrace.exe", program.clone()),
+        ]);
+        let reason = fetch_one(&with_manifest(&base), None).unwrap_err();
+        assert!(reason.contains("not signed by the key"), "{}", reason);
+    }
+
+    /// The version in the manifest has to be the version of the release it was published in, or a signed sentence
+    /// about an old program would be a way to install that old program.
+    #[test]
+    fn a_manifest_about_another_version_is_refused() {
+        let program = b"MZ an older program".to_vec();
+        let base = serve(vec![
+            ("/latest.json", manifest_for("9.9.8", &program, crate::trust::DEV_SEED)),
+            ("/proxtrace.exe", program),
+        ]);
+        let reason = fetch_one(&with_manifest(&base), None).unwrap_err();
+        assert!(reason.contains("is about version 9.9.8"), "{}", reason);
+    }
+
+    /// The hash in the manifest is about the publisher's file. Anything else that arrives is a substitution, and it
+    /// is caught before it can replace a program.
+    #[test]
+    fn a_file_that_is_not_the_one_the_manifest_describes_is_refused() {
+        let meant = b"MZ the program the publisher meant".to_vec();
+        let arrived = b"MZ something else entirely".to_vec();
+        let base = serve(vec![
+            ("/latest.json", manifest_for("9.9.9", &meant, crate::trust::DEV_SEED)),
+            ("/proxtrace.exe", arrived),
+        ]);
+        let reason = fetch_one(&with_manifest(&base), None).unwrap_err();
+        assert!(reason.contains("not the one its signed manifest describes"), "{}", reason);
+        assert!(reason.contains("nothing was replaced"), "{}", reason);
+    }
+
+    /// A release that publishes no manifest still works, and says which of the two checks it got rather than leaving
+    /// a person to assume the stronger one.
+    #[test]
+    fn a_release_with_no_manifest_is_taken_and_reports_that_nothing_signed_it() {
+        let program = b"MZ a program from before there was a key".to_vec();
+        let hex = sha256_hex(&program);
+        let base = serve(vec![
+            ("/proxtrace.exe", program),
+            ("/proxtrace.exe.sha256", format!("{}  proxtrace.exe\n", hex).into_bytes()),
+        ]);
+        let fetched = fetch_one(&a_release_at(&base, Some(&hex)), None).expect("the file should be taken");
+        assert_eq!(fetched.signed_by, None, "an unsigned release reported a signing key");
+        assert!(fetched.hash_was_published);
     }
 
     #[test]

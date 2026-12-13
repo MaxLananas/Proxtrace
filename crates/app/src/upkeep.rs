@@ -221,7 +221,7 @@ impl Upkeep {
     /// The window used to stop dead for the length of a download, which on a slow line is the difference between "it is
     /// doing something" and "it has hung". Everything slow about this is in the thread; the window only ever reads a
     /// number.
-    pub fn start_install(&mut self, _app_dir: &Path) -> String {
+    pub fn start_install(&mut self, app_dir: &Path) -> String {
         self.asking = None;
         let Some(latest) = self.available.clone() else {
             return "there was nothing to install".to_string();
@@ -232,6 +232,7 @@ impl Upkeep {
             return format!("{} is a windows program and this build is for {}", latest.version(), std::env::consts::OS);
         }
         let version = latest.version().to_string();
+        let app_dir = app_dir.to_path_buf();
         let (sender, receiver) = std::sync::mpsc::channel::<Download>();
         std::thread::spawn(move || {
             let outcome = (|| -> Result<(String, String), String> {
@@ -241,6 +242,16 @@ impl Upkeep {
                 if !crate::update::newer(&fetched.version, crate::VERSION) {
                     return Err(format!("{} is not newer than {}", fetched.version, crate::VERSION));
                 }
+                // The pin, checked before the program is replaced and written down after: a release signed by a key
+                // this machine has never seen is a different publisher, not a newer version.
+                if let Some(key) = fetched.signed_by {
+                    let fingerprint = crate::keys::fingerprint(&key);
+                    if let crate::keys::Continuity::Changed { from, to } = crate::keys::compare(&app_dir, &key) {
+                        return Err(crate::keys::changed_sentence(&from, &to));
+                    }
+                    crate::keys::remember(&app_dir, &fingerprint)
+                        .map_err(|reason| format!("the download is checked and the pin failed: {}", reason))?;
+                }
                 let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
                 let previous = crate::update::swap(&exe, &fetched.bytes)?;
                 Ok((fetched.version, previous.display().to_string()))
@@ -249,6 +260,7 @@ impl Upkeep {
         });
         self.download = Some(receiver);
         self.downloading = Some(version.clone());
+        self.news = None;
         self.got = 0;
         self.total = None;
         format!("downloading {}. the window keeps drawing.", version)

@@ -1846,6 +1846,13 @@ fn update_from_release(
 
     let fetched = release::fetch_latest(expect)?;
     println!("file: {} bytes, version {}", fetched.bytes.len(), fetched.version);
+    // Key continuity on this road too, and before anything is replaced: a release signed by a key this machine has
+    // never seen is not a newer version of anything, it is a different publisher.
+    if let Some(key) = fetched.signed_by {
+        if let keys::Continuity::Changed { from, to } = keys::compare(dir, &key) {
+            return Err(keys::changed_sentence(&from, &to));
+        }
+    }
     if check_only {
         println!("checked only. nothing was replaced.");
         return Ok(());
@@ -1858,6 +1865,15 @@ fn update_from_release(
     let previous = update::swap(current, &fetched.bytes)?;
     println!("replaced: {} now holds {}", current.display(), fetched.version);
     println!("sha256: {}", fetched.hash);
+    // What the key agrees with is worth writing down: it is what makes the next release checkable, and it is the one
+    // fact on this screen a person can compare with the project's own channel.
+    if let Some(key) = fetched.signed_by {
+        let fingerprint = keys::fingerprint(&key);
+        println!("key: signed by {}, and that is what this machine now expects next time", fingerprint);
+        if let Err(reason) = keys::remember(dir, &fingerprint) {
+            println!("pin: the update is done and the pin failed: {}", reason);
+        }
+    }
     if let Err(reason) = ledger(
         dir,
         "update.done",
@@ -1866,8 +1882,16 @@ fn update_from_release(
         println!("record: the update is done and the record of it failed: {}", reason);
     }
     println!("the version you were running is at {}. it goes away the next time the new one starts.", previous.display());
-    if !fetched.hash_was_published {
-        println!("note: nothing signed this. the address and the transfer were checked and the file was not.");
+    match fetched.signed_by {
+        Some(_) => {}
+        None if !fetched.hash_was_published => {
+            println!("note: nothing signed this. the address and the transfer were checked and the file was not.");
+        }
+        None => println!(
+            "note: release {} publishes no signed manifest, so what was checked is the transfer and the hash GitHub \
+             holds. a release from 2.0.0 on is signed, and this one was not.",
+            fetched.version
+        ),
     }
     Ok(())
 }
