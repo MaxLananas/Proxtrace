@@ -108,3 +108,20 @@ jobs:
             if (-not ($entries -contains $needed)) { throw "the archive is missing $needed" }
           }
           Write-Host "the archive carries the program, the tools, the documents, the spec and the record"
+
+  browser:
+    name: real browser missions on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: install isolated browser dependencies
+        working-directory: integrations/browser
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install chromium
+      - name: real navigation, input, assertions and failure
+        working-directory: integrations/browser
+        env:
+          PX_BROWSER_TESTS: '1'
+        run: node --test mission.test.mjs

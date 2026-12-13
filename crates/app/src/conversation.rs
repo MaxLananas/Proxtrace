@@ -4,7 +4,7 @@ use proxtrace_screen::{cells, Frame, Key, Panel, Screen, Size, Tab};
 use proxtrace_server::chat::{Chat, TEXT_LIMIT};
 use std::sync::{Arc, Mutex};
 
-const COMMANDS: &[&str] = &["/help", "/status", "/folder", "/pair", "/permissions", "/journal", "/clear", "/quit", "/panels", "/access", "/stop"];
+const COMMANDS: &[&str] = &["/help", "/setup", "/dashboard", "/recap", "/status", "/folder", "/pair", "/permissions", "/journal", "/clear", "/quit", "/panels", "/access", "/stop"];
 
 #[derive(Default)]
 struct Editor {
@@ -48,6 +48,8 @@ pub struct Conversation<'a> {
     lines: Vec<String>,
     scroll: usize,
     panels: bool,
+    dashboard: bool,
+    setup: Option<bool>,
     pending_execution: bool,
     pending_profile: Option<proxtrace_core::access::Grant>,
     approval_scroll: usize,
@@ -84,8 +86,8 @@ impl<'a> Conversation<'a> {
         Self { live, chat, editor: Editor::default(), lines: vec![
             "Proxtrace — conversation sécurisée et actions distantes".into(),
             "Système · Aucun modèle intégré. L’agent doit utiliser chat-v1 (poll/send).".into(),
-            "Système · Ne saisissez aucun secret. /help pour les commandes ; Échap pour les panneaux.".into(),
-        ], scroll: 0, panels: false, pending_execution: false, pending_profile: None, approval_scroll: 0, approval_id: None, seen_feed: Vec::new(), seen_host_job: String::new() }
+            "Bienvenue · /setup pour démarrer pas à pas ; /dashboard pour suivre la session. Ctrl-X arrêt. Ne saisissez aucun secret.".into(),
+        ], scroll: 0, panels: false, dashboard: false, setup: None, pending_execution: false, pending_profile: None, approval_scroll: 0, approval_id: None, seen_feed: Vec::new(), seen_host_job: String::new() }
     }
     fn say(&mut self, text: String) {
         for (index, line) in text.lines().enumerate() {
@@ -97,7 +99,34 @@ impl<'a> Conversation<'a> {
         let text = text.trim();
         if text.is_empty() { return; }
         self.scroll = 0;
+        if let Some(full) = self.setup {
+            if text == "/setup cancel" || text == "/access revoke" { self.setup = None; self.say("Assistant annulé ; aucun droit ajouté.".into()); if text == "/access revoke" { self.live.revoke_host(); } return; }
+            if text == "1" || text == "2" || text == "3" {
+                if text == "1" { self.setup = None; self.live.revoke_host(); self.say("Dossier seulement. /dashboard pour suivre ; /pair pour appairer. Outils historiques : /permissions.".into()); return; }
+                self.setup = Some(text == "3");
+                self.say("Choisissez une durée en secondes (60 à 14400 conseillé). Entrez par exemple 900. /setup cancel pour annuler.".into()); return;
+            }
+            if let Ok(seconds) = text.parse::<u64>() {
+                self.setup = None;
+                self.execute(format!("/access {} {}", if full { "full" } else { "supervised" }, seconds));
+                return;
+            }
+            self.say("Assistant · 1 dossier, 2 supervisé, 3 automatique ; puis durée en secondes. /setup cancel pour annuler. Aucun droit activé sans confirmation.".into()); return;
+        }
         match text {
+            "/setup" => {
+                self.setup = Some(false);
+                self.say(format!("Bienvenue · 1/3 Dossier partagé : {}\n2/3 Agent : {}. Appairage : /setup cancel puis /pair si nécessaire.\n3/3 Choisissez : 1 dossier seulement ; 2 supervisé (approbations) ; 3 automatique (droits larges du compte). Entrez 1, 2 ou 3 ; aucun droit n’est encore ajouté.", self.live.workspace, self.live.view().agent.unwrap_or_else(|| "aucun agent admis".into())));
+            }
+            "/dashboard" => { self.dashboard = true; }
+            "/recap" => {
+                let mission = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).mission();
+                self.say(format!("Récapitulatif de mission · {} événements ; {} anciens hors mémoire. Vérifié = état précis relu, PAS réussite globale. Aucun secret/capture conservé ici.", mission["total_events"], mission["dropped_events"]));
+                for event in mission["events"].as_array().into_iter().flatten() {
+                    self.say(format!("#{} {} · {} · preuve={}", event["sequence"], event["action"].as_str().unwrap_or("?"), event["state"].as_str().unwrap_or("?"), event["verified"]));
+                }
+                self.say("Révoquer n’annule pas les effets passés. Ce récapitulatif n’est pas le journal de sécurité.".into());
+            }
             "/access" => {
                 let status = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
                 self.say(format!("Permissions PC · {}\n/access full SECONDES : exécution automatique très large ; /access supervised SECONDES [exec=ask,observe=ask,input=ask] : règles par capacité (ask/auto/deny). Durée 1..14400 s. Confirmer ensuite avec /access confirm-profile.\n/access revoke ou Ctrl-R : révoquer/interrompre ; Ctrl-X : arrêt session. Bureau Windows : capture/clic/saisie ; UAC non implémenté. Fichiers/réseau/applications accessibles par les commandes, pas une sandbox. Outils historiques indépendants : /permissions.", status));
@@ -198,6 +227,30 @@ impl Panel for Conversation<'_> {
                 return f;
             }
         }
+        if self.dashboard && self.live.typing.is_none() {
+            let (w, h) = (size.columns as usize, size.rows as usize);
+            let mut f = Frame::new(w, h);
+            if w < 48 || h < 12 { f.set(0, "Agrandir le terminal · Ctrl-X arrêt · Échap retour"); return f; }
+            let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner());
+            let status = host.status(); let mission = host.mission();
+            let v = self.live.view();
+            f.set(0, " PROXTRACE · POSTE DE CONTRÔLE · Ctrl-X ARRÊT");
+            f.set(1, &authority_banner(&status));
+            f.set(2, &format!(" Agent {} · session {} · tunnel {}", safe(v.agent.as_deref().unwrap_or("absent")), safe(&v.state), safe(&v.tunnel)));
+            f.set(3, &format!(" Règles exec={} observation={} saisie={}", status["rules"]["exec"], status["rules"]["observe"], status["rules"]["input"]));
+            f.set(4, &format!(" Job {} · {} · code {}", status["job"]["id"], status["job"]["state"], status["job"]["code"]));
+            f.set(5, " PREUVES DE SESSION · ✓ état relu / ? effet applicatif non vérifié");
+            let events = mission["events"].as_array();
+            if let Some(events) = events {
+                let count = h.saturating_sub(9);
+                for (i, event) in events.iter().skip(events.len().saturating_sub(count)).enumerate() {
+                    f.set(6+i, &safe(&format!(" {} #{} {} · {}", if event["verified"] == true { "✓" } else { "?" }, event["sequence"], event["action"].as_str().unwrap_or("?"), event["state"].as_str().unwrap_or("?"))));
+                }
+            }
+            f.set(h-2, &format!(" {} événements · {} anciens hors mémoire · aucun contenu privé ici", mission["total_events"], mission["dropped_events"]));
+            f.set(h-1, " Échap retour · Ctrl-R révoquer · Ctrl-X ARRÊT · /recap après retour");
+            return f;
+        }
         if self.panels || self.live.typing.is_some() {
             let view = self.live.view();
             let mut f = proxtrace_screen::render::render(&view, size, tick);
@@ -238,7 +291,7 @@ impl Panel for Conversation<'_> {
     }
     fn key(&mut self, key: Key) {
         if key == Key::Emergency { self.live.emergency(); return; }
-        if key == Key::RevokeHost { self.pending_profile = None; self.pending_execution = false; self.live.revoke_host(); return; }
+        if key == Key::RevokeHost { self.setup = None; self.pending_profile = None; self.pending_execution = false; self.live.revoke_host(); return; }
         if key == Key::Interrupt { self.live.done = true; return; }
         // A pending approval is a modal interaction, never a character in the message draft.
         if self.live.typing.is_some() { self.live.key(key); return; }
@@ -251,6 +304,7 @@ impl Panel for Conversation<'_> {
             }
             return;
         }
+        if self.dashboard { if key == Key::Escape || key == Key::Enter { self.dashboard = false; } return; }
         if key == Key::Escape { self.panels = !self.panels; return; }
         if self.panels { self.live.key(key); return; }
         match key {
