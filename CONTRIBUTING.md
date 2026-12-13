@@ -148,6 +148,8 @@ Not because the work is bad, but because the answer is a decision this project a
   is about a case you already thought about. The answer is usually "put that in the comment".
 
 Releases are not delegated: they are signed with a key that is not in this repository, and `latest.json` is published by
-whoever holds it. [`docs/README.md`](docs/README.md) describes the release path and
+whoever holds it. The archive itself is staged by `spec/tools/stage-archive.ps1`, which `ci.yml` runs on every push with
+`-FakeExes` — a packaging step that only runs on a tag is a packaging step that does not work, and two releases were lost
+learning that (O-36). [`docs/README.md`](docs/README.md) describes the release path and
 the workflow `.github/workflows/release.yml` is the build half of it, and it is the one file the documents name that
 is not in the archive — it is machinery for this repository, not something a person running the program needs.

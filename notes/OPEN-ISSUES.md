@@ -1698,3 +1698,34 @@ check but to teach it the one thing it must know.
 **2.2.3 was never released** — the tag exists and points at a commit whose archive could not pass its own check. It was
 deleted rather than re-pointed: a tag that identifies a build nobody could download is worse than no tag, and re-pointing
 a pushed tag is the one thing this project does not do.
+
+## O-36. Two releases were lost to a packaging step that only ran on a tag — **fixed in 2.2.5**
+
+**What happened.** v2.2.3 failed in `package` because the new link guard read its own documentation (O-35). v2.2.4 fixed
+that and failed in the same step for a different reason: `Compress-Archive -Path dist/*` resolved the staged `spec/`
+directory to `D:\spec`, which exists nowhere, and threw. Neither tag produced a release; both were deleted rather than
+re-pointed.
+
+**The common cause, which is the entry worth keeping.** Neither failure was a bug in the program. Both were bugs in a
+step that had never been executed anywhere except on a tag — the one place where the cost of finding out is a deleted
+tag and a version number burned. The guard I wrote to prevent shipped mistakes was itself unshipped and unrun, twice.
+
+**Fixed** by moving the whole package step into `spec/tools/stage-archive.ps1` — staging, the link check, the zip and its
+hash — and calling it from two places:
+
+- `release.yml` runs it once, on Windows, against `target/release`;
+- `ci.yml` runs it on **every push** with `-FakeExes`, which puts empty files where the Windows programs would be, so the
+  staging and the link check and the zip are all exercised on Linux in seconds. The job then opens the zip and asserts
+  that it carries the program, a tool, the client, the documents, the spec and the record.
+
+Also fixed in the same place: the zip is written with .NET's `ZipFile::CreateFromDirectory` instead of `Compress-Archive`,
+because `Compress-Archive -Path dist/*` is provably not able to handle this tree.
+
+**The rule this leaves behind**, in the same spirit as the rest of the file: *a step that only runs at release time is a
+step that does not work.* If something can only be tested on a tag, it will be tested on a tag, which is the worst time
+to find out.
+
+**What it still does not cover.** The Windows-only part is the copy of the seven `px-*.exe` files and the real exe hash;
+the archive's *contents* are checked on Linux with placeholders, so a Windows path-handling bug in the staging script
+would still reach a release. It is a much smaller surface than before, and the release job is the only place that can
+test it.
