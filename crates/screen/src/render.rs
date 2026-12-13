@@ -177,21 +177,30 @@ fn session(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
     };
     let detail_width = columns.saturating_sub(time_width + kind_width + 2);
 
-    // A line opened takes the bottom of the tab, because the list above it is the context for the line below it and
-    // replacing the tab would mean losing the place somebody was reading. Six rows is the smallest pane that can say
-    // anything, so on a window too short for that the key does nothing and the hint says why.
-    let pane = if view.session_open && height >= 12 { Some((height * 2 / 5).max(6)) } else { None };
-    let feed_height = match pane {
-        Some(rows) => height.saturating_sub(rows),
-        None => height,
-    };
+    // O-9 item 5: the opened line is described *under the line*, not at the bottom of the tab. The detail is inserted
+    // into the list and the lines below it carry on underneath, so the act and its description are in one place and
+    // the reader's eye does not travel from the last feed line to the foot of the frame. Rows come from scrolling the
+    // list up rather than from clipping the detail.
+    let open = view.session_open && height >= 12;
+    let remembered = view.feed.get(view.selected).map(|item| item.facts.len()).unwrap_or(0);
+    // A rule and at least one row under it, and never so many that the list has nothing left to sit on.
+    let detail_rows = if open { (remembered + 2).min(height.saturating_sub(3)).max(2) } else { 0 };
+    let list_height = height - detail_rows;
 
     let lines = view.feed.len();
-    let shown = feed_height.min(lines);
-    let first = lines - shown;
-    for row in 0..shown {
-        let item = &view.feed[first + row];
-        let focused = view.selected == first + row;
+    let shown = list_height.min(lines);
+    let mut first = lines - shown;
+    // The window has to hold the opened line and the room under it. A cursor above the window scrolls the list up to
+    // itself; a cursor already inside it always fits, because `shown + detail_rows` is the height of the tab.
+    if open && view.selected < first {
+        first = view.selected;
+    }
+    let shown = list_height.min(lines.saturating_sub(first));
+
+    let mut row = top;
+    for index in first..first + shown {
+        let item = &view.feed[index];
+        let focused = view.selected == index;
         let detail = marquee::slice(&item.detail, detail_width.saturating_sub(1), tick, view.motion && focused);
         let marker = if focused { "\u{25b8} " } else { "  " };
         let mut pieces: Vec<(String, usize)> = Vec::new();
@@ -202,42 +211,41 @@ fn session(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
         pieces.push((format!("{}{}{}", if focused { ACCENT } else { "" }, item.kind, RESET), kind_width));
         pieces.push((detail, detail_width));
         let borrowed: Vec<(&str, usize)> = pieces.iter().map(|(text, width)| (text.as_str(), *width)).collect();
-        frame.compose(top + row, &borrowed);
+        frame.compose(row, &borrowed);
+        row += 1;
+        if open && focused {
+            let room = detail_rows.min(top + height - row);
+            session_detail(frame, view, row, room, columns);
+            row += room;
+        }
     }
 
     if shown == 0 {
         frame.set(top, &format!("{}nothing has happened yet{}", DIM, RESET));
     }
-
-    if let Some(rows) = pane {
-        session_pane(frame, view, top + feed_height, rows, columns);
-    }
 }
 
-/// One line of the session, opened: what the act was, when the window still remembers it.
+/// The opened line's detail, drawn immediately under the line it belongs to.
 ///
-/// The heading is not decoration. Everything in this pane is held in the window's memory and is gone when it closes,
-/// while the record — the file the chain lives in — keeps a summary and nothing else. A person reading a parameter
-/// needs to know which of those two they are looking at, or they will treat a remembered argument as evidence.
-fn session_pane(frame: &mut Frame, view: &View, top: usize, rows: usize, columns: usize) {
+/// The heading used to repeat the line's kind and detail, because the pane sat at the bottom of the tab with the whole
+/// middle of the frame empty between it and the line. It now sits under the line, so the heading is the label and
+/// nothing else. The label still matters: everything in here was held in the window's memory and is gone when it
+/// closes, while the record keeps a summary and nothing more, and a person reading an argument has to know which of
+/// the two they are looking at.
+fn session_detail(frame: &mut Frame, view: &View, top: usize, rows: usize, columns: usize) {
     if rows == 0 {
         return;
     }
-    let line = view.feed.get(view.selected);
-    let heading = match line {
-        Some(item) => format!("{} {} ", item.kind, item.detail),
-        None => "nothing on this line ".to_string(),
-    };
     let label = "as the window remembers it, not the record";
     let bar = "\u{2500}";
-    let room = columns.saturating_sub(heading.chars().count() + label.chars().count() + 4);
-    frame.set(
-        top,
-        &format!("{}{}{} {} {}{}", DIM, bar.repeat(2), heading, label, bar.repeat(room), RESET),
-    );
+    let indent = "  ";
+    let width = columns.saturating_sub(indent.len());
+    let room = width.saturating_sub(label.chars().count() + 5);
+    frame.set(top, &format!("{}{}{} {} {}{}", indent, DIM, bar.repeat(1), label, bar.repeat(room), RESET));
     let mut row = top + 1;
     let end = top + rows;
-    let facts = line.map(|item| item.facts.as_slice()).unwrap_or(&[]);
+    let body = columns.saturating_sub(indent.len() + 2);
+    let facts = view.feed.get(view.selected).map(|item| item.facts.as_slice()).unwrap_or(&[]);
     if facts.is_empty() {
         if row < end {
             let said = if view.feed.is_empty() {
@@ -245,7 +253,7 @@ fn session_pane(frame: &mut Frame, view: &View, top: usize, rows: usize, columns
             } else {
                 "this act is not remembered: the parameters are held only while the window is open, and the record keeps a summary."
             };
-            frame.set(row, &format!("{}{}{}", DIM, cells::fit(said, columns.saturating_sub(1)), RESET));
+            frame.set(row, &format!("{}  {}{}{}", indent, DIM, cells::fit(said, body), RESET));
         }
         return;
     }
@@ -254,10 +262,10 @@ fn session_pane(frame: &mut Frame, view: &View, top: usize, rows: usize, columns
         if row >= end {
             break;
         }
-        let room = columns.saturating_sub(2 + label_width);
+        let room = body.saturating_sub(label_width);
         frame.set(
             row,
-            &format!("  {}{}{}{}", DIM, cells::pad(name, label_width), RESET, cells::fit(value, room)),
+            &format!("{}  {}{}{}{}", indent, DIM, cells::pad(name, label_width), RESET, cells::fit(value, room)),
         );
         row += 1;
     }
@@ -296,7 +304,8 @@ fn sectioned(
     shape: Breakpoint,
     top: usize,
     height: usize,
-    body: fn(&mut Frame, &View, Breakpoint, usize, usize),
+    body: fn(&mut Frame, &View, Breakpoint, usize, usize, u64),
+    tick: u64,
 ) {
     if height == 0 {
         return;
@@ -306,7 +315,7 @@ fn sectioned(
         let mut inner = Frame::new(frame.width(), height);
         heading(&mut inner, view, 0);
         if height > 2 {
-            body(&mut inner, view, Breakpoint::Narrow, 2, height - 2);
+            body(&mut inner, view, Breakpoint::Narrow, 2, height - 2, tick);
         }
         for row in 0..height {
             frame.set(top + row, inner.line(row));
@@ -320,11 +329,11 @@ fn sectioned(
     // The policy tab draws its own headings and opens with a verdict, so the line this would write — the active
     // section's name and its sentence — would be the third place on screen saying the same thing.
     if view.tab == Tab::Policy {
-        body(&mut right, view, shape, 0, height);
+        body(&mut right, view, shape, 0, height, tick);
     } else {
         heading(&mut right, view, 0);
         if height > 2 {
-            body(&mut right, view, shape, 2, height - 2);
+            body(&mut right, view, shape, 2, height - 2, tick);
         }
     }
     for row in 0..height {
@@ -397,11 +406,11 @@ fn heading(frame: &mut Frame, view: &View, row: usize) {
 /// All four were one list, and the list grew until the part a person came to change was four sections down and could
 /// not be found. The cursor still walks all of them — up and down cross from one section into the next — because a
 /// person editing a policy is often moving between them, and having to change mode to do it would be worse.
-fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
-    sectioned(frame, view, shape, top, height, policy_body);
+fn policy(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, tick: u64) {
+    sectioned(frame, view, shape, top, height, policy_body, tick);
 }
 
-fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize) {
+fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
     if height == 0 {
         return;
     }
@@ -411,21 +420,36 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
         return;
     }
 
-    // One page: the verdict, then all four sections one under the other.
+    // One page: all four sections one under the other.
     //
     // It used to be one section at a time, which meant a tab opened to answer "what may this agent do" showed five
     // rows in a body with room for twenty-eight and put the other three quarters of the answer behind a key nobody
     // had been told about. The rail is still the index and `[` / `]` still jump; what changed is that the page no
     // longer hides the rest of itself.
+    //
+    // 1.8.9 removed the two-line verdict that sat above the first heading (O-10 item 1). It was added in 1.8.6 as the
+    // answer in English, and the page under it says the same thing five rows at a time, which is the form it is
+    // wanted in. The lines are gone rather than moved: a summary that repeats the rows is one more thing to read
+    // before the thing somebody came to change.
     let mut lines: Vec<(String, Option<usize>)> = Vec::new();
-    for sentence in verdict(view) {
-        lines.push((format!("{}{}{}", BOLD, cells::fit(&sentence, columns.saturating_sub(1)), RESET), None));
-    }
-    lines.push((String::new(), None));
+    // Where the cursor is when it is parked on an empty section rather than on a row.
+    let mut parked_at: Option<usize> = None;
     for (group, section) in sections.iter().enumerate() {
         lines.push((format!("{}{}{}", DIM, rule_with(&capitalised(&section.name).to_uppercase(), columns), RESET), None));
         if section.count == 0 {
-            lines.push((format!("{}  {}{}", DIM, empty_words(group), RESET), None));
+            // The cursor can be parked on this line, so it is drawn the way a row is: a marker in front, and the
+            // sentence lit rather than grey. A heading with nothing under it and no marker would read as a fault.
+            let parked = view.section_cursor == Some(group);
+            let marker = if parked { "\u{25b8} " } else { "  " };
+            let sentence = format!("{}{}{}", marker, empty_words(group), "");
+            lines.push((
+                format!("{}{}{}", if parked { ACCENT } else { DIM }, cells::fit(&sentence, columns.saturating_sub(1)), RESET),
+                // A heading is not a row, so it is marked as "here" by a group number rather than a row index.
+                None,
+            ));
+            if parked {
+                parked_at = Some(lines.len() - 1);
+            }
         }
         for at in 0..section.count {
             let index = section.first + at;
@@ -448,7 +472,10 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
 
     // Enough of the page to hold the cursor, and no more: a policy that scrolls itself while somebody is reading it
     // is worse than one that says how much is left.
-    let here = lines.iter().position(|(_, row)| *row == Some(view.selected)).unwrap_or(0);
+    let here = match parked_at {
+        Some(at) => at,
+        None => lines.iter().position(|(_, row)| *row == Some(view.selected)).unwrap_or(0),
+    };
     let start = (here + 1).saturating_sub(height).min(lines.len().saturating_sub(height));
     let end = top + height;
     let mut row = top;
@@ -469,60 +496,12 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
     }
 }
 
-/// The whole policy in two sentences, built from the rows rather than written by hand.
-///
-/// A person opening this tab wants one thing before any of the detail: what can this agent do to my folder right now.
-/// The sentence is derived, so it cannot drift away from the switches underneath it, and it counts the unasked tools
-/// because those are the acts that happen while nobody is looking.
-fn verdict(view: &View) -> Vec<String> {
-    let allowed: Vec<String> = view.policy.iter().filter(|row| !row.restrictive).map(|row| row.cap.to_lowercase()).collect();
-    // A capability row is allow or deny and nothing between, so anything not listed here is refused: the second half
-    // of the sentence is a fact about the rows above it, not a figure of speech.
-    let first = if allowed.is_empty() {
-        "This agent may do nothing in this folder.".to_string()
-    } else if allowed.len() == view.policy.len() {
-        format!("This agent may {} here, and nothing is refused.", join_words(&allowed))
-    } else {
-        format!("This agent may {} here, and nothing else.", join_words(&allowed))
-    };
-    // "run" is what a mode row says for auto: the column is built from `Row::mark`, which spells the mode the way
-    // the footer does rather than the way the settings file does.
-    let unasked = view.modes.iter().filter(|row| row.mode == "run").count();
-    let asking = view.modes.iter().filter(|row| row.mode == "ask").count();
-    let refused = view.modes.iter().filter(|row| row.mode == "deny").count();
-    let second = if view.modes.is_empty() {
-        "No tool has said what it does without asking.".to_string()
-    } else {
-        // "1 wait for you" reads like a program that was not finished, so the verbs agree with their own counts.
-        format!(
-            "{} of {} tools {}, {} {}, {} {}.",
-            unasked,
-            view.modes.len(),
-            if unasked == 1 { "runs without asking" } else { "run without asking" },
-            asking,
-            if asking == 1 { "waits for you" } else { "wait for you" },
-            refused,
-            if refused == 1 { "is refused" } else { "are refused" }
-        )
-    };
-    vec![first, second]
-}
-
 /// Which colour a mode word is drawn in: a refusal is the thing a person needs to see, a question is next.
 fn mode_colour(mode: &str) -> &'static str {
     match mode {
         "deny" => ACCENT,
         "ask" => BOLD,
         _ => DIM,
-    }
-}
-
-/// "read", "read and write", "read, write and delete".
-fn join_words(words: &[String]) -> String {
-    match words {
-        [] => String::new(),
-        [one] => one.clone(),
-        [head @ .., last] => format!("{} and {}", head.join(", "), last),
     }
 }
 
@@ -612,12 +591,13 @@ fn policy_line(view: &View, shape: Breakpoint, group: usize, index: usize, colum
 ///
 /// The names are not self-explaining: `Lend` and `Env` mean nothing to somebody opening this tab for the first time,
 /// and a decision with no clause beside it is a switch a person flips to see what happens.
-const CAP_MEANS: [(&str, &str); 5] = [
+const CAP_MEANS: [(&str, &str); 6] = [
     ("read", "reads a file it was given"),
     ("write", "replaces one whole, and makes new ones"),
     ("delete", "takes a file away. there is no undo"),
     ("lend", "reads one folder you lent it, and never writes"),
     ("env", "reads twelve named variables, and no others"),
+    ("delete_tree", "takes a whole folder away, and everything in it"),
 ];
 
 /// The tools tab: what an agent can call, and what in the folder is waiting for a decision. Built-in tools first,
@@ -645,11 +625,14 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
         let state_width = name_width;
         let rest = columns.saturating_sub(2 + name_width + caps_width + state_width);
         let note = if item.note.is_empty() { item.state.as_str().to_string() } else { item.note.clone() };
+        // O-10 item 3: the name is lit only where the cursor is. Every row used to be ACCENT, which left the cursor
+        // indistinguishable from the other eleven on a tab where `a` and `x` act on the row under it — a marker with
+        // nothing to mark. This is how the Session feed has always drawn its cursor.
         let mut pieces: Vec<(String, usize)> = vec![
             (marker.to_string(), 2),
-            (format!("{}{}{}", if waiting { ACCENT } else { ACCENT }, item.name, RESET), name_width),
+            (format!("{}{}{}", if focused { ACCENT } else { DIM }, item.name, RESET), name_width),
             (format!("{}{}{}", DIM, capitalised(&item.caps), RESET), caps_width),
-            (format!("{}{}{}", if waiting { DIM } else { DIM }, fit(&note, rest), RESET), rest),
+            (format!("{}{}{}", DIM, fit(&note, rest), RESET), rest),
             (
                 format!(
                     "{}{}{}",
@@ -664,35 +647,6 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
         let borrowed: Vec<(&str, usize)> = pieces.iter().map(|(text, width)| (text.as_str(), *width)).collect();
         frame.compose(row, &borrowed);
         row += 1;
-        // The rows underneath, when this is the tool somebody opened. They are indented under the name so the list
-        // still reads as a list, and they are the only place the whole hash is ever written down.
-        if view.expanded.as_deref() == Some(item.name.as_str()) {
-            let label_width = if shape == Breakpoint::Narrow { 13 } else { 16 };
-            for (label, value) in &item.detail {
-                // A value with newlines in it is several lines of its own, each one under the same label column.
-                for (at, line) in value.split('\n').enumerate() {
-                    if row >= body_end {
-                        break;
-                    }
-                    let room = columns.saturating_sub(4 + label_width);
-                    let name = if at == 0 { label.as_str() } else { "" };
-                    frame.compose(
-                        row,
-                        &[
-                            ("    ", 4),
-                            (&format!("{}{}{}", DIM, fit(name, label_width), RESET), label_width),
-                            (&format!("{}{}{}", BOLD, fit(line, room), RESET), room),
-                        ],
-                    );
-                    row += 1;
-                }
-            }
-            if row < body_end {
-                // A blank line after the detail, so the next tool is not read as part of this one.
-                frame.set(row, "");
-                row += 1;
-            }
-        }
     }
     if view.tool_rows.is_empty() && row < body_end {
         frame.set(row, &format!("{}No tools yet{}", DIM, RESET));
@@ -703,11 +657,11 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
 }
 
 /// The settings tab, in four sections rather than one list of twelve unrelated switches.
-fn settings(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, _tick: u64) {
-    sectioned(frame, view, shape, top, height, settings_body);
+fn settings(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, tick: u64) {
+    sectioned(frame, view, shape, top, height, settings_body, tick);
 }
 
-fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize) {
+fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: usize, tick: u64) {
     if height == 0 {
         return;
     }
@@ -715,7 +669,14 @@ fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, 
     let (first, count) = view.section_rows(section);
     let columns = frame.width();
     let name_width = if shape == Breakpoint::Narrow { 12 } else { 16 };
-    let note_width = if shape == Breakpoint::Wide { 28 } else { 0 };
+    // O-10 items 6 and 7: the note is where a value explains itself, so it is drawn at every width with room for one,
+    // and when it does not fit it slides instead of ending in an ellipsis. Two rows in the screenshot that prompted
+    // this were cut in the middle of a word.
+    let note_width = match shape {
+        Breakpoint::Wide => 28,
+        Breakpoint::Standard => 22,
+        _ => 0,
+    };
     let mut row = top;
     let end = top + height;
     for (index, item) in view.settings.iter().enumerate().skip(first).take(count) {
@@ -731,7 +692,8 @@ fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, 
             (cells::fit(&item.value, value_width), value_width),
         ];
         if note_width > 0 {
-            pieces.push((format!("{}{}{}", DIM, cells::fit(&item.note, note_width), RESET), note_width));
+            let note = marquee::slice(&item.note, note_width, tick, view.motion && focused);
+            pieces.push((format!("{}{}{}", DIM, note, RESET), note_width));
         }
         let borrowed: Vec<(&str, usize)> = pieces.iter().map(|(text, width)| (text.as_str(), *width)).collect();
         frame.compose(row, &borrowed);
@@ -760,7 +722,9 @@ fn footer(frame: &mut Frame, view: &View, shape: Breakpoint, row: usize) {
         match view.tab {
             Tab::Session => "C copy the note   1-4 Tabs   Up Down move   Q quit",
             Tab::Policy => "[ ] section   Up Down row   A S D what a tool does   R W read and write   G I X add, keep out, remove   Q quit",
-            Tab::Tools => "Enter open a row for its hash   A approve   X take off the list   R read the folder again   Q quit",
+            // O-10 item 5: Enter no longer opens a row, so the guide says where the hash actually is — the one thing
+            // the detail under a row used to be the only place for. `proxtrace tools` prints it in full.
+            Tab::Tools => "A approve   X take off the list   R read the folder again   hashes are in proxtrace tools   Q quit",
             Tab::Settings => "[ ] section   P M S A switches   K key   H helper   X export   Q quit",
         }
         .to_string()
@@ -894,7 +858,6 @@ mod tests {
             caps: "write".into(),
             note: "replace a file whole".into(),
             state: ToolState::Builtin,
-            detail: Vec::new(),
         }];
         let frame = render(&view, Size::new(100, 30), 0);
         let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
@@ -953,7 +916,10 @@ mod tests {
         assert!(all.contains("Paths"), "the rail did not name the sections:\n{}", all);
         assert!(all.contains("Kept out"), "the rail did not name the sections:\n{}", all);
         assert!(all.contains("PATHS"), "the group has no heading of its own:\n{}", all);
-        assert!(all.contains("This agent may"), "the verdict was not drawn:\n{}", all);
+        // O-10 item 1: the two-line verdict that used to open the page is gone. The rows under it are the answer, and
+        // a summary of them was one more thing to read before the thing somebody came to change.
+        assert!(!all.contains("This agent may"), "the verdict came back:\n{}", all);
+        assert!(!all.contains("run without asking"), "the verdict came back:\n{}", all);
         assert!(all.contains("docs") && all.contains("src"), "{}", all);
         // The flags column says which of the two a path has, and the cursor is on the row it acts on.
         let docs_row = rows.iter().find(|row| row.contains("docs")).unwrap();
@@ -1163,6 +1129,37 @@ mod tests {
         let frame = render(&view, Size::new(100, 30), 0);
         let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
         assert!(all.contains("not remembered"), "an empty pane said nothing about why:\n{}", all);
+    }
+
+    /// O-9 item 5: the description sits immediately under the line it describes, and the list carries on underneath
+    /// it, so the act and its detail are in one place instead of at opposite ends of the frame.
+    #[test]
+    fn an_opened_line_is_described_under_itself_and_the_list_carries_on_beneath() {
+        let mut view = sample();
+        view.tab = Tab::Session;
+        view.feed = (0..6)
+            .map(|i| FeedLine {
+                at: "0:01".into(),
+                kind: "write.done".into(),
+                detail: format!("line-{}", i),
+                facts: vec![("Path".to_string(), format!("p{}", i))],
+            })
+            .collect();
+        view.selected = 1;
+        view.session_open = true;
+        let frame = render(&view, Size::new(100, 30), 0);
+        let rows: Vec<String> = (0..30).map(|row| cells::plain(frame.line(row))).collect();
+        let all = rows.join("\n");
+        let line_row = rows.iter().position(|row| row.contains("line-1")).expect("the opened line");
+        assert!(rows[line_row].contains('\u{25b8}'), "the cursor is not on it:\n{}", all);
+        assert!(
+            rows[line_row + 1].contains("as the window remembers it"),
+            "the detail is not directly under its own line:\n{}",
+            all
+        );
+        assert!(rows[line_row + 2].contains("p1"), "the fact is not under the rule:\n{}", all);
+        let next = rows.iter().position(|row| row.contains("line-2")).expect("the next line");
+        assert!(next > line_row + 2, "the list did not carry on beneath the detail:\n{}", all);
     }
 
     /// Closed, there is no pane and the list has the whole tab back.

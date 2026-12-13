@@ -1021,6 +1021,16 @@ fn tools_command() -> Result<(), String> {
         if !each.summary.is_empty() {
             println!("  {:<12} {:<22} {}", "", "", each.summary);
         }
+        // O-10 item 5. The hash used to be written down in exactly one place: the detail that opened under a tool row
+        // when somebody pressed Enter. That row no longer opens — the tab is a list of decisions, not a document — and
+        // a hash is something a person compares against a downloads page rather than something they read in a window.
+        // So the whole detail is printed here, in full, where it can be copied out, and the Tools tab says where it
+        // went. The labels are the ones the window used, so a person who read them there finds them here.
+        for (label, value) in toolbox_folder::detail(&each) {
+            for (at, line) in value.split('\n').enumerate() {
+                println!("  {:<12} {:<22} {}: {}", "", "", if at == 0 { label.as_str() } else { "" }, line);
+            }
+        }
     }
     Ok(())
 }

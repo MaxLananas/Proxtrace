@@ -18,6 +18,10 @@ pub enum Cap {
     /// state rather than the workspace, and because a person who wants an agent to have the workspace has not thereby
     /// said it may look at the machine.
     Env,
+    /// Removing a whole folder and everything in it. Its own row rather than riding on `delete`, because a person who
+    /// allowed deleting one file has not thereby agreed to lose a folder, and the tab exists to make that difference
+    /// visible. It is denied unless it is said otherwise, like every other row.
+    DeleteTree,
 }
 
 impl Cap {
@@ -33,13 +37,25 @@ impl Cap {
             Cap::Net => "reaching out to the network",
             Cap::Lend => "using a folder somebody lent to this session",
             Cap::Env => "reading a few harmless names out of this machine's environment",
+            Cap::DeleteTree => "removing a whole folder and everything inside it, with no undo",
         }
     }
 
     /// Every capability this build knows about, in the order the window lists them. One function rather than a copy of
     /// the same eight names in every module that needs them.
     pub fn all() -> Vec<Cap> {
-        vec![Cap::Read, Cap::Write, Cap::Delete, Cap::Exec, Cap::Spawn, Cap::Kill, Cap::Net, Cap::Lend, Cap::Env]
+        vec![
+            Cap::Read,
+            Cap::Write,
+            Cap::Delete,
+            Cap::Exec,
+            Cap::Spawn,
+            Cap::Kill,
+            Cap::Net,
+            Cap::Lend,
+            Cap::Env,
+            Cap::DeleteTree,
+        ]
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -53,6 +69,7 @@ impl Cap {
             Cap::Net => "net",
             Cap::Lend => "lend",
             Cap::Env => "env",
+            Cap::DeleteTree => "delete_tree",
         }
     }
 }

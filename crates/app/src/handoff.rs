@@ -74,6 +74,8 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
     out.push_str("POST /px1/fs/search with {\"needle\": \"text\", \"path\": \"sub/folder\"}   the field is needle, not query\n");
     out.push_str("POST /px1/fs/mkdir with {\"path\": \"sub/folder\"}\n");
     out.push_str("POST /px1/fs/delete with {\"path\": \"file.txt\"}   there is no undo behind this one\n");
+    out.push_str("POST /px1/fs/rmdir with {\"path\": \"sub/folder\"}   one folder, and only while it is empty\n");
+    out.push_str("POST /px1/fs/delete_tree with {\"path\": \"sub/folder\", \"expect\": 7}   a whole folder. expect is the number of entries you believe are below it, and a different number is a refusal; both of these are separately allowed and are refused by default\n");
     out.push_str("GET /px1/sys/info for the machine this folder is on\n");
     out.push_str("GET /px1/hello to ask where this stands\n");
     out.push_str("GET /px1/self to read what this session allows you: every tool, whether it is allowed, and the version\n");
@@ -95,6 +97,11 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
     out.push_str(
         "Every change is recorded before it happens, and the record is kept outside the folder, so you cannot read it \
          or change it. Nothing you do is taken back afterwards: a delete is a delete, so ask if you are unsure.\n",
+    );
+    out.push_str(
+        "A change may stop and wait for a person: up to two minutes, and a request that has not answered yet is not a \
+         failure. Wait for that answer rather than sending the request again, because a second one queues behind the \
+         first.\n",
     );
     out.push_str(
         "A refusal comes back with a code you can act on — px1.policy.denied, px1.jail.escape, \
@@ -141,6 +148,21 @@ mod tests {
             assert!(!looks_like_a_code, "the note carries something shaped like a pairing code: {}", word);
         }
         assert!(!note.contains("PRIVATE KEY"), "{}", note);
+    }
+
+    /// O-5. An agent with a thirty-second timeout gives up on an act that is waiting for a person, retries, and the
+    /// retry queues behind the first — which looks like a broken app from one side and a hammering agent from the
+    /// other. The note has to say that waiting is normal, in both of its forms.
+    #[test]
+    fn an_agent_is_told_that_a_change_may_wait_two_minutes() {
+        for note in [
+            text("http://127.0.0.1:1", &tools(), true),
+            again("http://127.0.0.1:1", &tools(), true, "laptop"),
+        ] {
+            assert!(note.contains("up to two minutes"), "{}", note);
+            assert!(note.contains("not a failure"), "{}", note);
+            assert!(note.contains("queues behind the first"), "{}", note);
+        }
     }
 
     #[test]

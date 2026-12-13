@@ -178,13 +178,23 @@ writable while the rest of the folder is not. Deleting follows writing. On the P
 paths and the kept-out patterns are one list under one cursor: `R`/`W` flip a path, `G` adds one, `I` keeps a pattern
 out, `X` removes the row under the cursor.
 
-**Twelve tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
-`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `sys.info` and `self`, each admitted through the same policy and
-audited before it acts. `fs.edit` is the surgical one: it refuses unless the text it is told to
+**Fourteen tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
+`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `fs.rmdir`, `fs.delete_tree`, `env.get`, `sys.info` and `self`, each
+admitted through the same policy and audited before it acts. The two new ones are folders: `fs.rmdir` removes one that
+is empty, and `fs.delete_tree` removes one with things in it only when the caller has said how many entries it believes
+are below it — the walk counts first, and a different number is a refusal. `fs.edit` is the surgical one: it refuses unless the text it is told to
 replace appears exactly as often as it was told, because an agent that meant one place and hit four is the failure
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
 to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
 programs start with every session, with no flags, which is what makes the double-clicked program have tools.
+
+**A folder can be deleted now, and the window has stopped narrating itself.** `fs.delete_tree` is the largest
+irreversible act this program offers, so it is its own policy row (denied until you say otherwise), its mode is `ask`
+and cannot be made silent, it refuses a symlink rather than following one out of the folder, and it writes a record
+line for every file before that file goes. Alongside it: eleven small things the window said that it should not — the
+verdict above the policy headings, the sentence under the folder list, `Enter` announcing itself on the Session tab,
+every tool row lit the same colour, a switch narrating its own flip. Program hashes moved to `proxtrace tools`, where
+they can be copied out.
 
 **Escape cancels, the timestamps are honest, and the sound says what it decided.** Three fixes from using 1.8.7: every
 typing prompt promised *"escape to cancel"* and Escape was not handled (only Control-C worked); a window opened on a
@@ -192,10 +202,11 @@ folder with history showed every older act at `0:00`, which claimed they happene
 dash now, with a count in the header; and turning the sound on makes it once, immediately, so *"I don't think the sound
 works"* has an answer.
 
-**Press Enter on a line and see what happened.** The Session tab is one line per act; `Enter` opens it underneath the
-list — the path and size of a write, the number of places an edit changed, a tool's command and arguments, whether a
-request was answered or refused. The parameters are held in the window's memory and are not the record: the heading of
-that pane says so, because an argument somebody remembers and a record that can be verified are different things.
+**Press Enter on a line and see what happened.** The Session tab is one line per act; `Enter` opens it **underneath the
+line it belongs to** — the path and size of a write, the number of places an edit changed, a tool's command and
+arguments, whether a request was answered or refused — and the rest of the list carries on below. The parameters are
+held in the window's memory and are not the record: the heading says so, because an argument somebody remembers and a
+record that can be verified are different things.
 
 **The policy tab is one page.** All four groups at once — what may be done at all, the paths with their own rule, the
 patterns kept out, what each tool does without asking — with a verdict in plain words at the top: *"This agent may read

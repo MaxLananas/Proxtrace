@@ -850,6 +850,73 @@ fn a_deleted_file_is_gone_from_the_disk_and_stays_gone() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// O-8. The two folder deletes on the wire, which is where an agent meets them: `fs/rmdir` for an empty folder, and
+/// `fs/delete_tree` with the count that is the whole of its safety.
+#[test]
+fn a_folder_can_be_removed_empty_and_a_tree_only_when_the_count_matches() {
+    let base = temp_root("folders");
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[9u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let policy = Policy::deny_all()
+        .allowing(Cap::Read)
+        .allowing(Cap::Write)
+        .allowing(Cap::Delete)
+        .allowing(Cap::DeleteTree);
+    let mut server = saying_yes(Server::new(
+        kernel_over(&root, policy),
+        room,
+        SESSION,
+        notices,
+        Box::new(FakeHost::default()),
+    ));
+    let ws = std::path::Path::new(&root);
+    std::fs::create_dir_all(ws.join("empty")).unwrap();
+    std::fs::create_dir_all(ws.join("demo/deeper")).unwrap();
+    std::fs::write(ws.join("demo/one.md"), b"one").unwrap();
+    std::fs::write(ws.join("demo/deeper/two.md"), b"two").unwrap();
+
+    let body = serde_json::to_vec(&serde_json::json!({ "path": "empty" })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/rmdir", &body, NOW, "r1"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert!(!ws.join("empty").exists(), "the empty folder is still there");
+
+    // A tree delete without a number is a bad request, not a guess: "delete whatever is there" is the request this
+    // endpoint exists to refuse.
+    let blind = serde_json::to_vec(&serde_json::json!({ "path": "demo" })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &blind, NOW, "r2"), NOW);
+    assert_eq!(response.status, 400, "{:?}", body_of(&response));
+
+    let wrong = serde_json::to_vec(&serde_json::json!({ "path": "demo", "expect": 1 })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &wrong, NOW, "r3"), NOW);
+    assert_eq!(response.status, 409, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], "px1.fs.count_mismatch");
+    assert!(ws.join("demo/one.md").exists(), "a refused act deleted something");
+
+    let right = serde_json::to_vec(&serde_json::json!({ "path": "demo", "expect": 3 })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &right, NOW, "r4"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["result"]["files"], 2);
+    assert_eq!(body_of(&response)["result"]["folders"], 1);
+    assert!(!ws.join("demo").exists(), "the folder is still there");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// The row is its own row: a person who allowed `delete` has not allowed a folder to go, and the code says which.
+#[test]
+fn a_tree_delete_is_refused_by_its_own_row_and_not_by_delete() {
+    let (mut server, key, base, _root) = server_for(
+        "tree-row",
+        Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Delete),
+    );
+    let body = serde_json::to_vec(&serde_json::json!({ "path": ".", "expect": 3 })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &body, NOW, "t1"), NOW);
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], codes::POLICY_DENIED);
+    std::fs::remove_dir_all(&base).ok();
+}
+
 #[test]
 fn deleting_needs_the_delete_capability_and_not_merely_write() {
     let (mut server, key, base, _root) = server_for("nodelete", read_write_policy());

@@ -957,6 +957,54 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2x A folder can be deleted, and the window stops narrating itself (1.8.9)
+
+**Two folder deletes, and neither rides on `fs.delete`.** `POST /px1/fs/rmdir` with `{"path": "sub/folder"}` removes a
+folder that is empty and refuses one that is not, naming the count (*"that folder has things in it: 3 entries"*).
+`POST /px1/fs/delete_tree` with `{"path": "sub/folder", "expect": 7}` removes the folder and everything in it, and the
+number is the safety: the walk counts first, and a number that does not match is a refusal that gives both figures
+(*"you said 7 entries below demo, and there are 9: 6 files and 3 folders. nothing was deleted"*). `expect` counts every
+entry below the folder — files and folders, never the folder itself — because a caller that has listed the tree has
+both numbers and a rule that needs a second count is a rule that gets half followed.
+
+Three promises decide the shape:
+
+- **Every change is recorded before it happens**, so a tree delete writes one `delete.intent` line per file before that
+  file goes, and a `delete_tree.done` line that says how many files, folders and bytes went. One line for the folder
+  would be a record that cannot say what was in it, which is the one question the record exists to answer.
+- **Nothing is taken back afterwards**, so there is no journal and no undo: `expect` is the whole of the safety. A folder
+  that grew between the listing and the call is a refusal, not a surprise.
+- **A path that leaves the folder is refused**, so the walk refuses a symlink or junction rather than following it —
+  `px1.fs.link_refused`, and nothing is deleted — and every entry is admitted through the jail on its own, which means
+  a path a `grant` protects stops the whole act with `px1.policy.denied` naming that path.
+
+The walk is not atomic and does not claim to be. If an entry vanishes while it runs, the act stops, the record says which
+entries are gone, and the answer is `px1.fs.tree_partial` with the count it managed. The workspace root is never a
+target (`px1.fs.root`), and `fs.delete` on a folder now answers `px1.fs.is_a_folder` — *"that is a folder: 3 entries.
+fs.rmdir removes an empty one, and fs.delete_tree removes one with things in it"* — rather than the old *"there is
+nothing readable there"*, which was true about the read and misleading about the cause.
+
+`delete_tree` is its own capability row, **denied by default**, and its tool mode is `ask` and cannot be set to `auto`:
+`A` on that row refuses and says why. A person can allow the capability — that is their decision — and cannot make it
+silent, because "with my consent" and "while I am out" are different promises and the second one is not on offer.
+
+**The window stops saying what it just did.** Nine changes, all one complaint from different angles: the hint line is
+the line the next keystroke happens on, and it is for things the frame cannot show.
+
+| where | what changed |
+|---|---|
+| Session | `Enter` on a line no longer writes a hint, and closing it says nothing either — the detail appearing and leaving is the message. |
+| Session | The detail is drawn **under the line it belongs to**, indented, with the rest of the list continuing below it. The heading is now the label alone, because it is no longer far from the row. |
+| Launcher | The sentence under the folder list is gone (the key guide already names `o`); an empty list still says it is empty. |
+| Launcher | The settings screen no longer explains that its switches are this machine's. |
+| Policy | The two-line verdict above the headings is gone. The rows under it are the answer. |
+| Policy | `[` and `]` land on `Paths` and `Kept out` even when both are empty: the cursor parks on the section's own empty line, and `policy_row()` is `None` there so no key acts on a row that is not there. |
+| Tools | Only the cursor's row is lit; the rest are `DIM`. |
+| Tools | `Enter` no longer opens a row. `a` and `x` act on the cursor, which is now visible, which is what makes two keys enough. |
+| Tools | The hash moved to `proxtrace tools`, printed in full with the approved hash beside it, and the footer says *"hashes are in proxtrace tools"*. |
+| Settings | A switch does not announce itself; the row's own note says what the value means, and the sound keeps its one sentence because it is the one switch that has to prove a noise was made. |
+| Settings | A note that does not fit slides under the `motion` switch instead of ending in `…`. The export line is the path. |
+
 ### 8.2w Three promises the window did not keep (fixed in 1.8.8)
 
 All three were found by using 1.8.7 rather than by reading it, and all three are the same failure: the window said a

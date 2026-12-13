@@ -140,10 +140,6 @@ pub struct ToolRow {
     /// What it does, or what is wrong with it.
     pub note: String,
     pub state: ToolState,
-    /// The rows under this one when it is open: a label and its value. Everything a person would need to decide about
-    /// this tool and cannot fit on one row — the path it is, the hash it has, the hash that was approved, what each
-    /// capability means — collapses to nothing until it is asked for.
-    pub detail: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,15 +238,18 @@ pub struct View {
     pub lent_note: String,
     pub settings: Vec<SettingRow>,
     pub tool_rows: Vec<ToolRow>,
-    /// The tool whose detail is open, by name rather than by position, because a rescan reorders the list and an open
-    /// row that jumps to another tool is worse than one that closes.
-    pub expanded: Option<String>,
     pub tools: Vec<(String, String)>,
     /// What one tool may use on this machine, in one line, because a ceiling nobody can see is a ceiling nobody can
     /// argue with.
     pub limits: String,
     pub tab: Tab,
     pub selected: usize,
+    /// Which group of a sectioned tab the cursor is standing on when that group has no rows of its own, if any.
+    ///
+    /// A section with nothing in it has no row to put a cursor on, and 1.8.5's answer was to have `[` and `]` step over
+    /// it, so `Paths` and `Kept out` could not be reached with the keys that exist to reach them. The cursor now parks
+    /// on the section's own empty line instead, and `None` means it is on an ordinary row as usual.
+    pub section_cursor: Option<usize>,
 
     /// One line of last word: what just happened, or what a key would do here.
     pub hint: String,
@@ -285,11 +284,11 @@ impl Default for View {
             lent_note: String::new(),
             settings: Vec::new(),
             tool_rows: Vec::new(),
-            expanded: None,
             tools: Vec::new(),
             limits: String::new(),
             tab: Tab::Session,
             selected: 0,
+            section_cursor: None,
             hint: String::new(),
             motion: true,
             session_open: false,
@@ -357,6 +356,10 @@ impl View {
 
     /// Which section the cursor is in. `None` when the tab is not chopped up, which is every tab but two.
     pub fn active_section(&self) -> Option<usize> {
+        // A cursor parked on an empty section is in that section, whichever rows happen to sit next to it.
+        if let Some(group) = self.section_cursor {
+            return Some(group);
+        }
         let sections = self.sections();
         if sections.is_empty() {
             return None;

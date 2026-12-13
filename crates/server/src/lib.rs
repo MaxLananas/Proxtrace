@@ -574,6 +574,51 @@ impl Server {
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
             }
+            // O-8: the two folder deletes. `fs/rmdir` is one path and no walk. `fs/delete_tree` wants a number as well,
+            // and the number is the safety: the caller says how many entries it believes are below the folder, the walk
+            // counts them, and a different number is a refusal rather than a surprise.
+            "/px1/fs/rmdir" => {
+                if !post {
+                    return method_only();
+                }
+                self.with_path(parsed, now_ms, "rmdir", |kernel, path, now| match kernel.remove_dir(now, path) {
+                    Ok(()) => Ok(json_response(200, "OK", ok(id, now, json!({ "path": path, "removed": true })))),
+                    Err(error) => Err(kernel_refusal(error, id, now)),
+                })
+            }
+            "/px1/fs/delete_tree" => {
+                if !post {
+                    return method_only();
+                }
+                let body: Value = serde_json::from_slice(&parsed.body).unwrap_or(Value::Null);
+                let Some(path) = string_field(&body, "path") else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                // No default. A caller that does not say how much it is deleting is a caller that has not looked, and
+                // "delete whatever is there" is exactly the request this endpoint exists to refuse.
+                let Some(expect) = body.get("expect").and_then(|v| v.as_u64()) else {
+                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
+                };
+                let outcome = self.kernel().delete_tree(now_ms, &path, expect);
+                match outcome {
+                    Ok(gone) => json_response(
+                        200,
+                        "OK",
+                        ok(
+                            id,
+                            now_ms,
+                            json!({
+                                "path": path,
+                                "deleted": true,
+                                "files": gone.files,
+                                "folders": gone.folders,
+                                "bytes": gone.bytes,
+                            }),
+                        ),
+                    ),
+                    Err(error) => kernel_refusal(error, id, now_ms),
+                }
+            }
             // The surgical edit. Two strings and, optionally, how many times the first one is expected to appear: an
             // edit that lands in four places when the agent meant one is the failure this endpoint exists to refuse.
             "/px1/fs/edit" => {
@@ -949,6 +994,11 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         KernelError::EmptyNeedle => 400,
         KernelError::Platform(_) => 500,
         KernelError::Missing => 404,
+        // The folder deletes: well formed, understood, and true about a folder that is not what the request believed.
+        // A conflict the agent can fix by itself, which is why none of these is a 500.
+        KernelError::Refused { .. } => 409,
+        // A link is refused for the reason a path that climbs out is refused, and gets the same shape of no.
+        KernelError::LinkRefused(_) => 403,
     };
     let reason = match status {
         403 => "Forbidden",
@@ -962,6 +1012,8 @@ fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
         KernelError::Platform(text) | KernelError::Audit(text) => Some(text.clone()),
         KernelError::Denied(cap) | KernelError::NeedsApproval(cap) => Some(cap.to_string()),
         KernelError::Ambiguous(text) => Some(text.clone()),
+        KernelError::Refused { detail, .. } => Some(detail.clone()),
+        KernelError::LinkRefused(text) => Some(text.clone()),
         _ => None,
     };
     let mut body = json!({ "code": error.code() });
@@ -1050,6 +1102,8 @@ fn tool_for(path: &str) -> Option<&'static str> {
         "/px1/fs/mkdir" => "fs.mkdir",
         "/px1/fs/move" => "fs.move",
         "/px1/fs/delete" => "fs.delete",
+        "/px1/fs/rmdir" => "fs.rmdir",
+        "/px1/fs/delete_tree" => "fs.delete_tree",
         "/px1/tools/call" => "tools.call",
         _ => return None,
     })
@@ -1084,6 +1138,8 @@ fn verb(tool: &str) -> &'static str {
         "fs.mkdir" => "make a folder at",
         "fs.move" => "move",
         "fs.delete" => "delete",
+        "fs.rmdir" => "remove the empty folder",
+        "fs.delete_tree" => "delete the folder and everything in it at",
         _ => "use",
     }
 }

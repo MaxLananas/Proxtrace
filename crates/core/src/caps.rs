@@ -84,6 +84,20 @@ pub const BUILTIN: &[Builtin] = &[
         summary: "delete one file. there is no undo behind this",
         changes: true,
     },
+    // O-8: the two folder deletes. An empty folder cannot take anything with it; a whole one is the largest
+    // irreversible act in the program, and the summary says which is which rather than making an agent guess.
+    Builtin {
+        name: "fs.rmdir",
+        caps: &[Cap::Delete],
+        summary: "delete one folder, and only if it is empty. a folder with anything in it is refused with the count",
+        changes: true,
+    },
+    Builtin {
+        name: "fs.delete_tree",
+        caps: &[Cap::DeleteTree],
+        summary: "delete a folder and everything in it. the caller states how many entries are below it, and a different number is a refusal. there is no undo",
+        changes: true,
+    },
     Builtin {
         name: "sys.info",
         caps: &[],
@@ -124,7 +138,10 @@ mod tests {
     fn every_tool_in_the_catalogue_is_one_that_exists() {
         // Endpoints this build answers. If a name here is not in that list, the catalogue is promising something the
         // server will 404, and the test below is the only thing that would ever notice.
-        let served = ["fs.list", "fs.read", "fs.search", "fs.move", "env.get", "fs.stat", "fs.write", "fs.edit", "fs.mkdir", "fs.delete", "sys.info", "self"];
+        let served = [
+            "fs.list", "fs.read", "fs.search", "fs.move", "env.get", "fs.stat", "fs.write", "fs.edit", "fs.mkdir",
+            "fs.delete", "fs.rmdir", "fs.delete_tree", "sys.info", "self",
+        ];
         for tool in BUILTIN {
             assert!(served.contains(&tool.name), "{} is in the catalogue and not on the wire", tool.name);
         }
@@ -138,8 +155,10 @@ mod tests {
         for tool in BUILTIN {
             if tool.changes {
                 assert!(!tool.caps.is_empty(), "{} changes the disk and asks for nothing", tool.name);
+                // `DeleteTree` is the third way to change the disk, and it is on this list because a folder delete is
+                // the one that can take files somebody else could still read.
                 assert!(
-                    tool.caps.iter().any(|cap| matches!(cap, Cap::Write | Cap::Delete)),
+                    tool.caps.iter().any(|cap| matches!(cap, Cap::Write | Cap::Delete | Cap::DeleteTree)),
                     "{} changes the disk without asking to write",
                     tool.name
                 );

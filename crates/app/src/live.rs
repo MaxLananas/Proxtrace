@@ -120,12 +120,11 @@ pub struct Live {
     pub hint: HintBox,
     pub tab: Tab,
     pub selected: usize,
-    /// The tool whose detail is open on the Tools tab, by name.
-    pub expanded: Option<String>,
-    /// Whether the Session tab is showing the line under the cursor in full. The same idea as `expanded`, for an act
-    /// rather than a program, and separate because the two tabs can be open at once and closing one is not closing
-    /// the other.
+    /// Whether the Session tab is showing the line under the cursor in full.
     pub session_open: bool,
+    /// O-10 item 2: the section of a sectioned tab the cursor is standing on when that section has no rows. `None` is
+    /// the ordinary case, where the cursor is on a row.
+    pub section_cursor: Option<usize>,
     /// Where the last problem report went, if one has been written this session.
     pub reported: Option<PathBuf>,
     /// The contents of the tools folder, as last read. Refreshed by `r` and once when the session starts.
@@ -217,8 +216,8 @@ impl Live {
             selected: 0,
             reported: None,
             tool_rows: Vec::new(),
-            expanded: None,
             session_open: false,
+            section_cursor: None,
             helper: Helper::None,
             ignoring: Vec::new(),
             lent_note: String::new(),
@@ -475,6 +474,16 @@ impl Live {
 
     /// Set one tool's mode, in force for the next request rather than the next launch.
     pub fn set_tool_mode(&mut self, tool: &str, mode: Mode) {
+        // O-8's one new idea, decided rather than slipped in: a folder delete always asks. Its capability can be
+        // allowed — that is the row above — but it cannot be made silent, because the difference between "the agent
+        // may do this with my consent" and "the agent may do this while I am out" is the whole of the ceremony around
+        // a folder that cannot be put back. `A` on that row says so instead of doing nothing.
+        if tool == "fs.delete_tree" && mode == Mode::Auto {
+            self.hint.set(
+                "fs.delete_tree always asks. it can be allowed or denied on the policy row, and it cannot be made to run unasked",
+            );
+            return;
+        }
         {
             let mut perms = self.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             perms.set(tool, mode);
@@ -683,7 +692,9 @@ impl Live {
         let path = self.app_dir.join(&name);
         match std::fs::write(&path, text) {
             Ok(()) => {
-                self.hint.set(format!("written: {}. it holds no secrets, so it is safe to keep or share.", path.display()));
+                // O-10 item 8: the path is the message. The sentence about sharing was also not quite true — an export
+                // holds the record, and the record names paths in this folder.
+                self.hint.set(format!("written: {}", path.display()));
                 self.output.push(format!("export: {}", path.display()));
             }
             Err(reason) => self.hint.set(format!("the file was not written: {}", reason)),
@@ -900,6 +911,11 @@ impl Live {
 
     /// The row the cursor is on, in the Policy tab's one long list: a capability, a path, or a pattern.
     pub fn policy_row(&self) -> Option<PolicyRowRef> {
+        // O-10 item 2: the cursor can be parked on a section that has no rows. Nothing is under it, so a key that acts
+        // on "the row" has to answer that, rather than acting on whichever row happened to be selected last.
+        if self.section_cursor.is_some() {
+            return None;
+        }
         let caps = settings::ENFORCED.len();
         if self.selected < caps {
             return Some(PolicyRowRef::Capability(settings::ENFORCED[self.selected].0));
@@ -923,8 +939,9 @@ impl Live {
     pub fn toggle_setting(&mut self, name: &str) {
         match name {
             "motion" => {
+                // O-10 item 6: the value changing on the row is the message. The hint line is for things the frame
+                // cannot show — this is a switch that shows itself.
                 self.settings.motion = !self.settings.motion;
-                self.hint.set(format!("motion is {}", if self.settings.motion { "on" } else { "off" }));
             }
             "sound" => {
                 self.settings.sound = !self.settings.sound;
@@ -943,26 +960,18 @@ impl Live {
                 }
             }
             "admission" => {
-                let now = {
-                    let mut held = self.admission.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    *held = match *held {
-                        proxtrace_core::perm::Admission::Auto => proxtrace_core::perm::Admission::Manual,
-                        proxtrace_core::perm::Admission::Manual => proxtrace_core::perm::Admission::Auto,
-                    };
-                    self.settings.pairing = *held;
-                    *held
+                let mut held = self.admission.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                *held = match *held {
+                    proxtrace_core::perm::Admission::Auto => proxtrace_core::perm::Admission::Manual,
+                    proxtrace_core::perm::Admission::Manual => proxtrace_core::perm::Admission::Auto,
                 };
-                self.hint.set(format!("admission is {}. {}", now.as_str(), now.means()));
+                self.settings.pairing = *held;
             }
             "privacy" => {
                 self.settings.privacy = match self.settings.privacy {
                     settings::Privacy::Full => settings::Privacy::Redacted,
                     settings::Privacy::Redacted => settings::Privacy::Full,
                 };
-                self.hint.set(format!(
-                    "privacy is {}. it applies to the next line written, not to the ones already there.",
-                    self.settings.privacy.as_str()
-                ));
             }
             _ => return,
         }
@@ -1022,18 +1031,6 @@ impl Live {
                 caps: tool.caps.iter().map(|cap| cap.as_str()).collect::<Vec<_>>().join(","),
                 note: tool.summary.to_string(),
                 state: proxtrace_screen::ToolState::Builtin,
-                detail: vec![
-                    ("Where".to_string(), "inside this program, not a file to approve".to_string()),
-                    (
-                        "What it may use".to_string(),
-                        tool.caps
-                            .iter()
-                            .map(|cap| format!("{} ({})", cap.as_str(), cap.means()))
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    ),
-                    ("Changes the disk".to_string(), if tool.changes { "yes".to_string() } else { "no".to_string() }),
-                ],
             })
             .collect();
         for each in found {
@@ -1048,7 +1045,6 @@ impl Live {
                     toolbox_folder::State::Gone => proxtrace_screen::ToolState::Missing,
                     toolbox_folder::State::NotATool => proxtrace_screen::ToolState::NotATool,
                 },
-                detail: crate::toolbox_folder::detail(&each),
             });
         }
         self.tool_rows = rows;
@@ -1061,20 +1057,34 @@ impl Live {
         if sections.is_empty() {
             return;
         }
-        let here = self.view().active_section().unwrap_or(0);
-        // A section with no rows starts at the same place as the one after it, so stepping onto it would look like
-        // nothing happened. Those are stepped over, and the rail says "(empty)" beside them so nothing is hidden.
+        // O-10 item 2: a section with no rows is a place, and `[` and `]` have to be able to stand on it. It used to be
+        // stepped over — so on a fresh policy the two keys could not reach `Paths` or `Kept out` at all, and the tab
+        // said they were empty without letting anybody go and look. The cursor now parks on the section's own empty
+        // line, which the body draws with a marker so it reads as a place rather than a fault.
+        let here = match self.section_cursor {
+            Some(group) => group,
+            None => self.view().active_section().unwrap_or(0),
+        };
+        // One press, one section, whichever kind it is. The old test compared where sections *start*, which was how it
+        // stepped over the empty ones — and two empty sections start in the same place, so it could not have told them
+        // apart even if it had wanted to.
         let target = if direction < 0 {
-            (0..here).rev().find(|at| sections[*at].first < sections[here].first && sections[*at].count > 0)
+            here.checked_sub(1)
+        } else if here + 1 < sections.len() {
+            Some(here + 1)
         } else {
-            (here + 1..sections.len())
-                .find(|at| sections[*at].first > sections[here].first && sections[*at].count > 0)
+            None
         };
         let Some(target) = target else {
             self.hint.set("there is no section that way");
             return;
         };
-        self.selected = sections[target].first;
+        if sections[target].count == 0 {
+            self.section_cursor = Some(target);
+        } else {
+            self.section_cursor = None;
+            self.selected = sections[target].first;
+        }
         self.hint.set(format!("{}: {}", sections[target].name.to_lowercase(), sections[target].hint));
     }
 
@@ -1118,32 +1128,10 @@ impl Live {
             self.hint.set("nothing has happened in this session yet, so there is nothing to open.");
             return;
         }
+        // O-9 items 3 and 4: no hint either way. The detail appearing under the line, and disappearing again, is the
+        // whole message, and the hint line is the one place the next keystroke happens — it is for things that would
+        // not otherwise be visible, not for a frame that just redrew itself.
         self.session_open = !self.session_open;
-        let remembered = self.feed.get(self.selected).map(|line| line.facts.len()).unwrap_or(0);
-        if !self.session_open {
-            self.hint.set("closed. Enter opens it again.");
-        } else if remembered == 0 {
-            self.hint.set("open. this act is not remembered: the parameters are held only while the window is open.");
-        } else {
-            self.hint.set(format!("open: {} things to say about it. Enter closes it.", remembered));
-        }
-    }
-
-    /// Open the detail under a tool, or close it if it is the one already open.
-    pub fn toggle_expanded_tool(&mut self) {
-        let Some(row) = self.tool_rows.get(self.selected) else { return };
-        let name = row.name.clone();
-        if self.expanded.as_deref() == Some(name.as_str()) {
-            self.expanded = None;
-            self.hint.set(format!("{} is closed again.", name));
-            return;
-        }
-        let extra = row.detail.len();
-        self.expanded = Some(name.clone());
-        self.hint.set(match extra {
-            0 => format!("{} has nothing more to say.", name),
-            _ => format!("{} is open: {} more lines. Enter closes it.", name, extra),
-        });
     }
 
     /// Approve the program on the selected row, at the hash it has right now. The question is not asked twice: the row
@@ -1396,7 +1384,7 @@ impl Screen for Live {
             lent_note: self.lent_note.clone(),
             settings: settings_rows,
             tool_rows: self.tool_rows.clone(),
-            expanded: self.expanded.clone(),
+            section_cursor: self.section_cursor,
             tools: self.tools.clone(),
             limits: self.settings.limits.sentence(),
             tab: self.tab,
@@ -1456,6 +1444,7 @@ impl Screen for Live {
             Key::BackTab | Key::Left => {
                 self.tab = self.tab.previous();
                 self.selected = 0;
+                self.section_cursor = None;
             }
             Key::Character('1') => {
                 self.tab = Tab::Session;
@@ -1464,9 +1453,11 @@ impl Screen for Live {
             Key::Character('2') => {
                 self.tab = Tab::Policy;
                 self.selected = 0;
+                self.section_cursor = None;
             }
             Key::Character('3') => {
                 self.tab = Tab::Tools;
+                self.section_cursor = None;
                 self.rescan_tools();
                 // The cursor lands on the first program waiting for a decision, if there is one. Opening the tab on a
                 // list of things that always work would leave the only key that matters pointing at nothing.
@@ -1479,13 +1470,16 @@ impl Screen for Live {
             Key::Character('4') => {
                 self.tab = Tab::Settings;
                 self.selected = 0;
+                self.section_cursor = None;
             }
             Key::Up => {
+                // Leaving a parked cursor puts it back on a row: the arrows are still one list.
+                self.section_cursor = None;
                 self.selected = self.selected.saturating_sub(1);
             }
             Key::Down => {
                 let count = self.view().row_count();
-                if count > 0 && self.selected + 1 < count {
+                if self.section_cursor.take().is_none() && count > 0 && self.selected + 1 < count {
                     self.selected += 1;
                 }
             }
@@ -1565,9 +1559,6 @@ impl Screen for Live {
             Key::Character('U') if self.tab == Tab::Settings => {
                 self.typing = Some(Typing::Uninstall(String::new()));
             }
-            // Opens and closes the rows underneath a tool: the hash it is, the hash that was approved, and what each
-            // capability lets it do. Enter on a row that is already open closes it, so the same key is both.
-            Key::Enter | Key::Character(' ') if self.tab == Tab::Tools => self.toggle_expanded_tool(),
             Key::Character('a') if self.tab == Tab::Tools => self.approve_selected_tool(),
             Key::Character('x') if self.tab == Tab::Tools => self.forget_selected_tool(),
             Key::Character('r') if self.tab == Tab::Tools => {
@@ -1760,10 +1751,13 @@ mod tests {
         live.key(Key::Enter);
         assert!(live.session_open, "enter did not open the line");
         assert!(live.view().session_open);
-        assert!(live.hint.text().contains("open: 2 things"), "{}", live.hint.text());
+        // O-9 items 3 and 4: opening and closing say nothing here. The detail arriving under the line and leaving
+        // again is the message, and the hint box is for things the frame cannot show.
+        assert!(live.hint.is_empty(), "opening the line narrated itself: {}", live.hint.text());
 
         live.key(Key::Enter);
         assert!(!live.session_open, "the same key did not close it");
+        assert!(live.hint.is_empty(), "closing the line narrated itself: {}", live.hint.text());
 
         // Escape closes it too, for somebody who reached for the way out.
         live.key(Key::Enter);
@@ -1798,72 +1792,110 @@ mod tests {
         assert_eq!(live.said.len(), 1);
     }
 
+    /// O-10 items 4 and 5. Enter used to open a row into its hash, path and capability notes; the two keys that act on
+    /// a row then had a target that a person had to find first, on a list where every name was lit the same. The row
+    /// no longer opens, the cursor is what names the target, and the hash lives on the command line.
     #[test]
-    fn a_tool_row_opens_to_the_hash_it_is_and_closes_again_on_the_same_key() {
-        let (mut live, _desk) = a_window("expand");
+    fn a_tool_row_is_a_target_for_a_and_x_and_enter_does_not_open_it() {
+        let (mut live, _desk) = a_window("notools-open");
         live.tab = Tab::Tools;
         live.tool_rows = vec![proxtrace_screen::ToolRow {
             name: "fs.write".to_string(),
             caps: "write".to_string(),
             note: "replace a file whole".to_string(),
             state: proxtrace_screen::ToolState::Builtin,
-            detail: vec![
-                ("Where".to_string(), "inside this program, not a file to approve".to_string()),
-                ("What it may use".to_string(), "write (making and changing files in the folder)".to_string()),
-            ],
         }];
         live.selected = 0;
 
-        assert_eq!(live.expanded, None, "a row started open");
         live.key(Key::Enter);
-        assert_eq!(live.expanded.as_deref(), Some("fs.write"), "enter did not open the row");
-        // What it says it did, and what the view carries to the screen: the detail rows are on the view or they are
-        // not drawn at all.
-        assert!(live.hint.text().contains("is open"), "{}", live.hint.text());
-        let view = live.view();
-        assert_eq!(view.expanded.as_deref(), Some("fs.write"));
-        assert_eq!(view.tool_rows[0].detail.len(), 2);
-
-        // The same key closes it, so there is no second key to remember.
-        live.key(Key::Enter);
-        assert_eq!(live.expanded, None, "enter did not close the row again");
-        assert!(live.hint.text().contains("closed"), "{}", live.hint.text());
+        assert!(live.hint.is_empty(), "enter still narrated itself: {}", live.hint.text());
+        // Nothing opened, because there is nothing to open: the row is the whole story now.
+        assert_eq!(live.tool_rows.len(), 1);
     }
 
+    /// O-8. The folder delete has a row of its own on the Policy tab, and a mode that cannot be turned off: its
+    /// capability can be allowed, and it always asks. That is a new idea — one tool whose mode the keys will not
+    /// change — so it is tested rather than trusted to a comment.
     #[test]
-    fn the_sections_of_a_tab_are_one_key_apart_and_the_arrows_cross_them() {
+    fn a_folder_delete_can_be_allowed_but_not_made_silent() {
+        let (mut live, _desk) = a_window("delete-tree");
+        live.tab = Tab::Policy;
+        // The row exists, and it starts denied like every row that nobody has said anything about.
+        let rows = live.view().policy;
+        let at = rows.iter().position(|row| row.cap == "delete_tree").expect("no row for the folder delete");
+        assert!(rows[at].restrictive, "the folder delete started allowed");
+
+        // The capability itself flips, because allowing it is the person's decision to make.
+        live.selected = at;
+        live.key(Key::Enter);
+        assert!(!live.view().policy[at].restrictive, "Enter did not allow it");
+        live.key(Key::Enter);
+        assert!(live.view().policy[at].restrictive, "Enter did not deny it again");
+
+        // Its mode row is further down the same list, and `A` there refuses rather than making it silent.
+        let view = live.view();
+        let modes = view.modes.clone();
+        let which = modes.iter().position(|row| row.name == "fs.delete_tree").expect("no mode row for it");
+        live.selected = view.policy.len() + view.grants.len() + view.ignores.len() + which;
+        live.key(Key::Character('A'));
+        assert!(live.hint.text().contains("always asks"), "{}", live.hint.text());
+        let tool = live.view().modes.iter().find(|row| row.name == "fs.delete_tree").cloned().unwrap();
+        assert_eq!(tool.mode, "ask", "A made the folder delete silent");
+        // Denying it is still allowed: a mode that could not be tightened would be worse than one that cannot be
+        // loosened.
+        live.key(Key::Character('D'));
+        let tool = live.view().modes.iter().find(|row| row.name == "fs.delete_tree").cloned().unwrap();
+        assert_eq!(tool.mode, "deny", "D did not deny it");
+    }
+
+    /// O-10 item 2. `[` and `]` used to step over a section with no rows, so on a fresh policy the two keys could not
+    /// reach `Paths` or `Kept out` at all — the tab said they were empty without letting anybody go and look. Now the
+    /// cursor parks on the section's own line, and the keys walk all four whatever is in them.
+    #[test]
+    fn the_sections_of_a_tab_are_one_key_apart_including_the_empty_ones() {
         let (mut live, _desk) = a_window("sections");
         live.tab = Tab::Policy;
         live.selected = 0;
         assert_eq!(live.view().active_section(), Some(0), "the cursor did not start in the first section");
-
-        // `]` puts the cursor at the top of the next section that has rows in it, without walking a path or a pattern.
-        // In this window there are no paths and nothing kept out, so the first `]` lands on the tools: the two empty
-        // sections are stepped over rather than landed on, and the rail says they are empty.
-        for _ in 0..8 {
-            if live.view().active_section() == Some(3) {
-                break;
-            }
-            live.key(Key::Character(']'));
-        }
         let sections = live.view().sections();
+        assert_eq!(sections[1].count, 0, "this window was supposed to have no paths in it");
+        assert_eq!(sections[2].count, 0, "this window was supposed to have nothing kept out");
+
+        // One press, one section: onto the empty `Paths`, which is a place now.
+        live.key(Key::Character(']'));
+        assert_eq!(live.view().active_section(), Some(1), "the empty section was stepped over again");
+        assert_eq!(live.section_cursor, Some(1));
+        assert!(live.hint.text().contains("paths"), "{}", live.hint.text());
+        // And nothing is under the cursor, so a key that acts on "the row" has no row to act on.
+        assert_eq!(live.policy_row(), None);
+
+        live.key(Key::Character(']'));
+        assert_eq!(live.view().active_section(), Some(2), "kept out was stepped over");
+        live.key(Key::Character(']'));
         assert_eq!(live.view().active_section(), Some(3));
+        assert_eq!(live.section_cursor, None, "a section with rows should leave the cursor on a row");
         assert_eq!(live.selected, sections[3].first);
-        assert!(live.hint.text().contains("unasked"), "{}", live.hint.text());
         // And at the last section, the same key says so rather than doing nothing.
         live.key(Key::Character(']'));
         assert!(live.hint.text().contains("no section that way"), "{}", live.hint.text());
 
-        // `[` comes back, and stops at the first section rather than wrapping to the last.
+        // `[` comes back through the empty ones and stops at the first section rather than wrapping to the last.
         for _ in 0..3 {
             live.key(Key::Character('['));
         }
         assert_eq!(live.view().active_section(), Some(0));
+        assert_eq!(live.section_cursor, None);
         assert_eq!(live.selected, 0);
+        live.key(Key::Character('['));
+        assert!(live.hint.text().contains("no section that way"), "{}", live.hint.text());
 
-        // The arrows are still one list, so the cursor leaves the first section on its own and the body switches to
-        // whichever section it lands in — which is the next one that has rows in it.
-        let first_rows = live.view().sections()[0].count;
+        // The arrows are still one list: a parked cursor goes back onto a row, and the cursor crosses out of the first
+        // section on its own.
+        live.key(Key::Character(']'));
+        assert_eq!(live.section_cursor, Some(1));
+        live.key(Key::Down);
+        assert_eq!(live.section_cursor, None, "the arrow left the cursor parked");
+        let first_rows = sections[0].count;
         for _ in 0..first_rows {
             live.key(Key::Down);
         }

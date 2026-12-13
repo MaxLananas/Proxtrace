@@ -548,18 +548,16 @@ impl Launcher {
             }
         }
 
-        // This list is what this machine has *opened*, which is not the same as the folders that exist. A folder made
-        // by hand, or by `proxtrace init` in a terminal, is not on it until it is opened once, and a person with two
-        // such folders who sees one concludes the app cannot see them. So the line under the list says both what the
-        // list is and the key that reaches anywhere else.
+        // O-4 was answered here with a sentence explaining that the list is what this machine has *opened*, and 1.8.9
+        // took it back out: the key guide already names `o pick a folder`, and the sentence was in the one place the
+        // list needs for its next entry. What stays is the empty case, because a blank body cannot be told from a
+        // screen that failed to draw.
         let hint_row = body_top + entries.len().min(visible_rows);
-        if hint_row < rows.saturating_sub(2) {
-            let line = if self.history.opened.is_empty() {
-                "No folder has been opened on this machine yet. n makes one, o opens any folder by path."
-            } else {
-                "These are the folders this machine has opened. n makes one, o opens any other by path."
-            };
-            frame.set(hint_row, &format!("{}{}{}", DIM, fit_text(line, columns.saturating_sub(1)), RESET));
+        if hint_row < rows.saturating_sub(2) && self.history.opened.is_empty() {
+            frame.set(
+                hint_row,
+                &format!("{}No folder has been opened on this machine yet.{}", DIM, RESET),
+            );
         }
     }
 
@@ -600,10 +598,6 @@ impl Launcher {
                 ],
             );
         }
-        frame.set(
-            rows - 3,
-            &format!("{}these are this machine's settings, not this folder's. policy is per folder.{}", DIM, RESET),
-        );
     }
 
     /// Deleting a folder, with the word that has to be typed. There is no undo on this screen and no list to put it
@@ -871,26 +865,39 @@ mod tests {
         assert!(all.contains("No folder has been opened"), "{}", all);
     }
 
-    /// O-4, as reported: two folders in Documents and the window showed one. Nothing was broken — the list is the
-    /// folders this machine has *opened*, and the other two had never been opened through the window — so the fix is
-    /// the line under the list saying what the list is and which key reaches anywhere else.
+    /// O-9 item 2. O-4 was answered with a sentence under the list, and the sentence repeated a key the guide two
+    /// lines down already names. It is gone; the empty list still says it is empty, and the key is still named once.
     #[test]
-    fn the_list_says_what_it_is_a_list_of_and_how_to_reach_another_folder() {
+    fn the_list_does_not_explain_itself_and_an_empty_one_still_says_it_is_empty() {
         let app = a_dir("says");
         let launcher = launcher_with(&app);
         let frame = launcher.frame(Size::new(100, 20), 0);
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("o opens any folder by path"), "the key was not named:\n{}", all);
+        assert!(all.contains("No folder has been opened on this machine yet."), "{}", all);
 
-        // With something on the list, the same line says what those things are rather than claiming none exists.
         let folder = app.join("opened");
         std::fs::create_dir_all(&folder).unwrap();
         remember(&app, &folder, 5).unwrap();
         let launcher = launcher_with(&app);
         let frame = launcher.frame(Size::new(100, 20), 0);
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("These are the folders this machine has opened"), "{}", all);
-        assert!(all.contains("o opens any other by path"), "{}", all);
+        assert!(!all.contains("These are the folders"), "the sentence came back:\n{}", all);
+        assert!(!all.contains("o opens any"), "the keys are named twice:\n{}", all);
+        assert!(all.contains("O pick a folder"), "the key is no longer named at all:\n{}", all);
+    }
+
+    /// O-9 item 1. The settings screen has no folder open, so "policy is per folder" answered a question nobody could
+    /// have while standing on it.
+    #[test]
+    fn the_settings_screen_does_not_explain_the_scope_of_what_it_shows() {
+        let app = a_dir("settings-footer");
+        let mut launcher = launcher_with(&app);
+        launcher.mode = Mode::Settings;
+        let frame = launcher.frame(Size::new(100, 24), 0);
+        let all = (0..24).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("policy is per folder"), "{}", all);
+        assert!(all.contains("Privacy"), "{}", all);
+        assert!(all.contains("Escape back"), "{}", all);
     }
 
     fn a_release(tag: &str) -> crate::release::Latest {

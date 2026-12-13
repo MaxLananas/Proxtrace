@@ -48,6 +48,30 @@ pub struct Stat {
     pub is_dir: bool,
 }
 
+/// What a folder delete took with it, and how much of it there was. The counts are the answer rather than decoration:
+/// a delete is the one act that cannot be taken back, so "12 files, 3 folders, 4096 bytes" is what a person reads to
+/// know that what they meant to lose is what they lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeGone {
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+}
+
+/// One entry the walk found: where it is, what it is, and how much of it there is.
+struct Entry {
+    relative: String,
+    joined: String,
+    is_dir: bool,
+    bytes: u64,
+}
+
+/// "1 entry", "3 entries", and the same for files and folders. One counter so the counting sentence reads like a
+/// sentence whether it is about one file or twelve.
+fn count_words(count: usize, one: &str, many: &str) -> String {
+    format!("{} {}", count, if count == 1 { one } else { many })
+}
+
 /// One line a search found: which file, which line, and the text of it. Deliberately flat, because it is what an
 /// agent has to read and what a person sees in the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +133,7 @@ pub trait Platform: Send {
     /// difference to decide what an undo would restore; it still needs it, because a path that exists and cannot be
     /// read is a reason not to write at all rather than a file to create.
     fn exists(&self, absolute: &str) -> Result<bool, String> {
-        match std::fs::metadata(absolute) {
+        match std::fs::metadata(native(absolute)) {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.kind().to_string()),
@@ -119,20 +143,36 @@ pub trait Platform: Send {
     /// Size and kind of whatever is at a path, without reading it. Separate from `read` because an agent asking
     /// "how big is this" should not pull a hundred megabytes through the session to find out.
     fn metadata(&self, absolute: &str) -> Result<Info, String> {
-        let meta = std::fs::metadata(absolute).map_err(|e| e.kind().to_string())?;
+        let meta = std::fs::metadata(native(absolute)).map_err(|e| e.kind().to_string())?;
         Ok(Info { size: meta.len(), is_dir: meta.is_dir() })
     }
 
     /// Make a folder, and anything missing above it. The caller has already checked that the path is inside the
     /// workspace; this is the act, not the decision.
     fn create_dir(&self, absolute: &str) -> Result<(), String> {
-        std::fs::create_dir_all(absolute).map_err(|e| e.kind().to_string())
+        std::fs::create_dir_all(native(absolute)).map_err(|e| e.kind().to_string())
     }
 
     /// Remove a file. Undoing a write that created a file means taking it away again. Removing a path removes the
     /// entry itself rather than following it, so this cannot be used to delete something outside by pointing at it.
     fn remove(&self, absolute: &str) -> Result<(), String> {
-        std::fs::remove_file(absolute).map_err(|e| e.kind().to_string())
+        std::fs::remove_file(native(absolute)).map_err(|e| e.kind().to_string())
+    }
+
+    /// Remove a folder that is empty. Its own call because asking `remove_file` to take a folder away answers with a
+    /// machine error on every platform, and the refusal an agent gets has to be about the folder.
+    fn remove_dir(&self, absolute: &str) -> Result<(), String> {
+        std::fs::remove_dir(native(absolute)).map_err(|e| e.kind().to_string())
+    }
+
+    /// Whether the entry at this path is a link, a junction or another reparse point — asked without following it.
+    ///
+    /// A walk that followed one would delete whatever is on the other side, which may be outside the folder: the same
+    /// class of mistake as a path that climbs out, arrived at from a different direction. Windows reports junctions and
+    /// mount points as reparse points rather than as symlinks, which is why that build overrides this.
+    fn is_link(&self, absolute: &str) -> Result<bool, String> {
+        let meta = std::fs::symlink_metadata(native(absolute)).map_err(|e| e.kind().to_string())?;
+        Ok(meta.file_type().is_symlink())
     }
 
     /// Write with the same promise the guarded read makes. The default resolves the nearest thing along the
@@ -238,6 +278,13 @@ pub enum KernelError {
     /// Named separately because "your search text appears four times" is the difference between an agent that fixes
     /// itself and one that guesses.
     Ambiguous(String),
+    /// A refusal this build decided on with a sentence worth reading and a code of its own, rather than a policy or a
+    /// jail answer. The folder deletes need several of these — not empty, not a folder, the count does not match — and
+    /// each one tells an agent something different about what to do next, which is the whole reason codes exist.
+    Refused { code: &'static str, detail: String },
+    /// A link or a junction inside the folder being deleted. Refused rather than skipped, because a walk that steps
+    /// over one leaves a folder behind after "delete the folder" was told it had succeeded.
+    LinkRefused(String),
 }
 
 impl KernelError {
@@ -269,6 +316,8 @@ impl KernelError {
             KernelError::Env(refusal) => refusal.code(),
             KernelError::WouldOverwrite => "px1.fs.exists",
             KernelError::Ambiguous(_) => "px1.fs.no_single_match",
+            KernelError::Refused { code, .. } => code,
+            KernelError::LinkRefused(_) => "px1.fs.link_refused",
         }
     }
 }
@@ -754,6 +803,20 @@ impl Kernel {
         self.gate()?;
         self.spend()?;
         let joined = self.admit_logged(at_ms, "delete", requested, Cap::Delete)?;
+        // O-8: a folder used to be answered with "there is nothing readable there", which is true about the read and
+        // misleading about the cause — an agent reads that as "this path is not a file" and tries another spelling
+        // rather than learning that folders have their own two tools.
+        if let Ok(info) = self.platform.metadata(&joined) {
+            if info.is_dir {
+                let entries = self.platform.list(&joined).map(|list| list.len()).unwrap_or(0);
+                let reason = format!(
+                    "that is a folder: {}. fs.rmdir removes an empty one, and fs.delete_tree removes one with things in it",
+                    count_words(entries, "entry", "entries")
+                );
+                let _ = self.chain.begin(at_ms, "delete.refused", &format!("{} ({})", reason, requested));
+                return Err(KernelError::Refused { code: "px1.fs.is_a_folder", detail: reason });
+            }
+        }
         self.chain
             .begin(at_ms, "delete.intent", requested)
             .map_err(KernelError::Audit)?;
@@ -777,6 +840,230 @@ impl Kernel {
         }
         let _ = self.chain.finish(at_ms, "delete.done", requested);
         Ok(previous.len() as u64)
+    }
+
+    /// Remove a folder that is empty.
+    ///
+    /// The smallest of the three delete acts and the one scripts need most: one path, one record line, and nothing it
+    /// can take with it. Razor thin on purpose — a folder with anything in it is refused with the count, because
+    /// "nothing happened" and "everything happened" should not be one keypress apart.
+    pub fn remove_dir(&mut self, at_ms: u64, requested: &str) -> Result<(), KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "rmdir", requested, Cap::Delete)?;
+        let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
+        if admitted.is_root() {
+            let reason = "that is the folder this session works in, and a session does not remove the folder it was given";
+            let _ = self.chain.begin(at_ms, "rmdir.refused", reason);
+            return Err(KernelError::Refused { code: "px1.fs.root", detail: reason.to_string() });
+        }
+        match self.platform.metadata(&joined) {
+            Ok(info) if info.is_dir => {}
+            Ok(_) => {
+                let reason = "there is a file at that path. fs.delete removes a file, and fs.rmdir removes a folder";
+                let _ = self.chain.begin(at_ms, "rmdir.refused", reason);
+                return Err(KernelError::Refused { code: "px1.fs.not_a_folder", detail: reason.to_string() });
+            }
+            Err(reason) => {
+                let _ = self.chain.begin(at_ms, "rmdir.refused", &reason);
+                return Err(KernelError::platform_or_missing(reason));
+            }
+        }
+        let entries = match self.platform.list(&joined) {
+            Ok(entries) => entries,
+            Err(reason) => {
+                let _ = self.chain.begin(at_ms, "rmdir.refused", &reason);
+                return Err(KernelError::platform_or_missing(reason));
+            }
+        };
+        if !entries.is_empty() {
+            let reason = format!(
+                "that folder has things in it: {}. fs.delete_tree removes a folder and everything in it, and it is a separate permission",
+                count_words(entries.len(), "entry", "entries")
+            );
+            let _ = self.chain.begin(at_ms, "rmdir.refused", &format!("{} ({})", reason, requested));
+            return Err(KernelError::Refused { code: "px1.fs.not_empty", detail: reason });
+        }
+        self.chain.begin(at_ms, "rmdir.intent", requested).map_err(KernelError::Audit)?;
+        match self.platform.remove_dir(&joined) {
+            Ok(()) => {
+                let _ = self.chain.finish(at_ms, "rmdir.done", requested);
+                Ok(())
+            }
+            Err(reason) => {
+                let _ = self.chain.finish(at_ms, "rmdir.failed", &reason);
+                Err(KernelError::Platform(reason))
+            }
+        }
+    }
+
+    /// Remove a folder and everything in it, refusing unless the caller has said how much it believes is there.
+    ///
+    /// This is the largest irreversible act in the program, and three promises collide at it:
+    ///
+    /// 1. **every change is recorded before it happens** — so the walk writes one `delete.intent` line per file, not
+    ///    one line for the folder. A record that says "a folder went" and cannot say what was in it answers nothing;
+    /// 2. **nothing is taken back afterwards** — so `expect` is the safety, not an undo. The caller states the number
+    ///    of entries it believes are below the folder, the walk counts them, and a mismatch is a refusal. A folder that
+    ///    grew since it was listed is then a refusal rather than a surprise;
+    /// 3. **a path that leaves the folder is refused** — so a link or junction is refused rather than followed, and
+    ///    every path in the walk is admitted on its own through the jail and checked against the policy's grants.
+    ///
+    /// The walk is not atomic and does not pretend to be. If something goes while it is running, the act stops, the
+    /// record says which entries are gone, and the answer says so too.
+    pub fn delete_tree(&mut self, at_ms: u64, requested: &str, expect: u64) -> Result<TreeGone, KernelError> {
+        self.gate()?;
+        self.spend()?;
+        let joined = self.admit_logged(at_ms, "delete_tree", requested, Cap::DeleteTree)?;
+        let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
+        if admitted.is_root() {
+            let reason = "that is the folder this session works in, and a session does not remove the folder it was given";
+            let _ = self.chain.begin(at_ms, "delete_tree.refused", reason);
+            return Err(KernelError::Refused { code: "px1.fs.root", detail: reason.to_string() });
+        }
+        match self.platform.metadata(&joined) {
+            Ok(info) if info.is_dir => {}
+            Ok(_) => {
+                let reason = "there is a file at that path. fs.delete removes one file, and fs.delete_tree removes a folder";
+                let _ = self.chain.begin(at_ms, "delete_tree.refused", reason);
+                return Err(KernelError::Refused { code: "px1.fs.not_a_folder", detail: reason.to_string() });
+            }
+            Err(reason) => {
+                let _ = self.chain.begin(at_ms, "delete_tree.refused", &reason);
+                return Err(KernelError::platform_or_missing(reason));
+            }
+        }
+
+        // Count first, so a stale number costs a refusal rather than a folder.
+        let mut found: Vec<Entry> = Vec::new();
+        self.walk(&joined, &admitted.relative, &mut found, 0)?;
+        let files = found.iter().filter(|entry| !entry.is_dir).count() as u64;
+        let folders = found.iter().filter(|entry| entry.is_dir).count() as u64;
+        let wanted = files + folders;
+        if wanted != expect {
+            let reason = format!(
+                "you said {} below {}, and there are {}: {} and {}. nothing was deleted",
+                count_words(expect as usize, "entry", "entries"),
+                if admitted.relative.is_empty() { "the folder" } else { &admitted.relative },
+                count_words(wanted as usize, "entry", "entries"),
+                count_words(files as usize, "file", "files"),
+                count_words(folders as usize, "folder", "folders")
+            );
+            let _ = self.chain.begin(at_ms, "delete_tree.refused", &format!("{} ({})", reason, requested));
+            return Err(KernelError::Refused { code: "px1.fs.count_mismatch", detail: reason });
+        }
+
+        let bytes: u64 = found.iter().map(|entry| entry.bytes).sum();
+        self.chain
+            .begin(
+                at_ms,
+                "delete_tree.intent",
+                &format!(
+                    "{} ({}, {} and {})",
+                    requested,
+                    count_words(wanted as usize, "entry", "entries"),
+                    count_words(files as usize, "file", "files"),
+                    count_words(folders as usize, "folder", "folders")
+                ),
+            )
+            .map_err(KernelError::Audit)?;
+
+        // Files first, each with its own intent line, in the order the walk found them.
+        let mut gone_files = 0u64;
+        for entry in found.iter().filter(|entry| !entry.is_dir) {
+            self.chain.begin(at_ms, "delete.intent", &entry.relative).map_err(KernelError::Audit)?;
+            match self.platform.remove(&entry.joined) {
+                Ok(()) => {
+                    let _ = self.chain.finish(at_ms, "delete.done", &entry.relative);
+                    gone_files += 1;
+                }
+                Err(reason) => {
+                    let _ = self.chain.finish(at_ms, "delete.failed", &format!("{} ({})", entry.relative, reason));
+                    let detail = format!(
+                        "{} and then {} could not be removed: {}. the rest of the folder is still there, and the record says which entries are gone",
+                        if gone_files == 1 { "1 entry was removed".to_string() } else { format!("{} entries were removed", gone_files) },
+                        entry.relative,
+                        reason
+                    );
+                    let _ = self.chain.finish(at_ms, "delete_tree.failed", &detail);
+                    return Err(KernelError::Refused { code: "px1.fs.tree_partial", detail });
+                }
+            }
+        }
+        // Then the folders, deepest first, so each one is empty by the time it is asked to go.
+        for entry in found.iter().filter(|entry| entry.is_dir).rev() {
+            if let Err(reason) = self.platform.remove_dir(&entry.joined) {
+                let detail = format!(
+                    "every file went, and then the folder {} could not be removed: {}",
+                    entry.relative, reason
+                );
+                let _ = self.chain.finish(at_ms, "delete_tree.failed", &detail);
+                return Err(KernelError::Refused { code: "px1.fs.tree_partial", detail });
+            }
+        }
+        let _ = self.platform.remove_dir(&joined);
+        let _ = self.chain.finish(
+            at_ms,
+            "delete_tree.done",
+            &format!(
+                "{} ({}, {}, {} bytes)",
+                requested,
+                count_words(files as usize, "file", "files"),
+                count_words(folders as usize, "folder", "folders"),
+                bytes
+            ),
+        );
+        Ok(TreeGone { files, folders, bytes })
+    }
+
+    /// One folder of a tree delete: every entry below it, checked as it is found.
+    ///
+    /// A link stops the whole act rather than being skipped, and so does a path the policy's grants protect — a folder
+    /// whose `docs` is read only is not a folder a tree delete may take, whatever the row above it says.
+    fn walk(&self, joined: &str, relative: &str, out: &mut Vec<Entry>, depth: usize) -> Result<(), KernelError> {
+        if depth > 64 {
+            let detail = format!("{} is more than 64 folders deep, so the walk stopped there", relative);
+            return Err(KernelError::Refused { code: "px1.fs.too_deep", detail });
+        }
+        let names = match self.platform.list(joined) {
+            Ok(names) => names,
+            Err(reason) => return Err(KernelError::platform_or_missing(reason)),
+        };
+        for name in names {
+            let child_relative = if relative.is_empty() { name.clone() } else { format!("{}\\{}", relative, name) };
+            let child_joined = format!("{}\\{}", joined.trim_end_matches(['\\', '/']), name);
+            // Each entry goes through the jail on its own, so a name the jail would refuse is refused here rather
+            // than acted on because its parent happened to be admitted.
+            let checked = self.jail.admit(&child_relative).map_err(KernelError::Jail)?;
+            if self.platform.is_link(&child_joined).unwrap_or(false) {
+                let detail = format!(
+                    "{} is a link or a junction. following one could delete outside the folder, so nothing was deleted",
+                    checked.relative
+                );
+                return Err(KernelError::LinkRefused(detail));
+            }
+            let info = match self.platform.metadata(&child_joined) {
+                Ok(info) => info,
+                Err(reason) => return Err(KernelError::platform_or_missing(reason)),
+            };
+            if !self.policy.decide_path(Cap::Delete, &checked.relative).is_allow() {
+                let detail = format!(
+                    "the policy has a rule about {} that is not an allow, and a folder delete does not go through it. nothing was deleted",
+                    checked.relative
+                );
+                return Err(KernelError::Refused { code: crate::wire::codes::POLICY_DENIED, detail });
+            }
+            out.push(Entry {
+                relative: checked.relative.clone(),
+                joined: child_joined.clone(),
+                is_dir: info.is_dir,
+                bytes: if info.is_dir { 0 } else { info.size },
+            });
+            if info.is_dir {
+                self.walk(&child_joined, &checked.relative, out, depth + 1)?;
+            }
+        }
+        Ok(())
     }
 
     /// A tool call is an act with no file of its own: the gate, the budget, the policy decision and the audit line

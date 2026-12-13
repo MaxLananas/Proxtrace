@@ -286,7 +286,7 @@ impl WorkspacePolicy {
 }
 
 /// The capabilities this build can actually refuse or allow. A person editing a policy sees exactly these.
-pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 5] = [
+pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 6] = [
     ("read", proxtrace_core::policy::Cap::Read),
     ("write", proxtrace_core::policy::Cap::Write),
     ("delete", proxtrace_core::policy::Cap::Delete),
@@ -296,6 +296,9 @@ pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 5] = [
     // cannot happen again.
     ("lend", proxtrace_core::policy::Cap::Lend),
     ("env", proxtrace_core::policy::Cap::Env),
+    // O-8: its own row, and it starts where every row starts — denied, because a capability absent from every set is
+    // refused. A person allowing `delete` has not allowed this one.
+    ("delete_tree", proxtrace_core::policy::Cap::DeleteTree),
 ];
 
 /// Whether this machine has been set up before. Used for one thing: the first run says what the app is.

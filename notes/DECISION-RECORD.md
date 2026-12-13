@@ -3277,3 +3277,87 @@ no such thing as a line to chain.
 
 503 tests, one opt-in. New: escape cancels a prompt, a line from before this window gets a dash, and the header counts
 them. 500 → 503.
+
+# Part 47 — a folder can be deleted, and the window stops narrating itself (1.8.9)
+
+O-5, O-8, O-9 and O-10, which were four separate notes and turn out to be one release: two of them are the same complaint
+about the hint line, one is where the hint's absence left a hole, and the last is the largest irreversible act in the
+program.
+
+### D-174. `delete_tree` counts first, and the count is the caller's to state
+
+The owner asked for a delete directory while running 1.8.7 (*"add a delete directory"*). It is not one function, because
+three promises already made collide at it: every change is recorded before it happens, nothing is taken back afterwards,
+and a path that leaves the folder is refused.
+
+The design that falls out: **`{"path": "demo", "expect": 7}`.** The caller says how many entries it believes are below
+the folder, the walk counts them, and a mismatch is a refusal that gives both numbers and the file/folder split. This is
+the substitute for an undo — the program deliberately has none — and it is a better one, because it catches the mistake
+at the moment it is made rather than after it.
+
+Four questions the note left open, answered:
+
+- `expect` counts files **and** folders, and never the folder itself. A caller that listed the tree has both numbers, and
+  a rule that needs a second count is a rule that gets half followed.
+- The mode of `fs.delete_tree` is `ask` and **cannot be set to `auto`**. `A` on that row refuses and says why. This is a
+  new idea — one tool whose mode the keys will not loosen in that direction — and it is the honest version of "the
+  capability can be allowed without the act becoming silent". Denying it is still allowed; a switch that cannot be
+  tightened would be worse than one that cannot be loosened.
+- A folder that goes mid-walk stops the act: `px1.fs.tree_partial`, with the number that went, and its own record lines.
+  The walk is not atomic and does not claim to be.
+- A symlink or junction stops the whole act (`px1.fs.link_refused`) rather than being skipped, because a skipped entry is
+  a folder that is still there after "delete the folder" answered that it succeeded.
+
+Two more decisions inside the same act, both from existing promises rather than new ones: **one `delete.intent` line per
+file** before that file goes, because a record that says "a folder went" and cannot say what was in it answers nothing;
+and **every entry admitted through the jail individually**, so a `grant` that makes `docs` read-only stops a tree delete
+of its parent with the path named. A tree delete does not get to go around a rule that a single delete obeys.
+
+`fs.rmdir` is the third act and the smallest: one empty folder, one line, nothing it can take with it. It rides on
+`delete`, because an empty folder cannot lose anything; `delete_tree` does not, because a person who allowed deleting one
+file has not thereby agreed to lose a folder.
+
+### D-175. The hint line is for things the frame cannot show
+
+O-9 and O-10 are eleven items and one sentence: *the hint box is the line the next keystroke happens on, and it is for
+what would not otherwise be visible.* A save that failed, a path that was refused, an agent asking something — those
+belong there. A switch that visibly flipped, a pane that visibly opened, a list that visibly moved do not, and putting
+them there costs the person the place where the next key is described.
+
+What follows from taking that seriously:
+
+- `Enter` on a Session line says nothing, in either direction. That leaves Session with **no hint for Enter at all**,
+  which is the deliberate consequence: a key whose whole effect is visible in the frame does not need to announce itself.
+- The Settings switches stop narrating, and the row's own note carries the meaning of the value instead. The sound keeps
+  its one sentence, because it is the only switch whose effect happens somewhere other than the screen — that is 1.8.8's
+  fix and it would be undone by applying the rule without thinking about why it exists.
+- On the Tools tab the cursor had to become visible before `Enter` could stop opening rows: `a` and `x` act on a row, and
+  two keys cannot name a row on a list where every row is the same colour. So the row under the cursor is lit and the
+  rest are `DIM`, and the hash — which the open row was the only place for — moved to `proxtrace tools`, where it is
+  printed in full with the approved hash beside it. A hash is compared against a downloads page, not read in a window.
+
+### D-176. Two panes become one list, and an empty section becomes a place
+
+The Session detail moved from the bottom of the tab to **under the line it describes**, with the rest of the list carrying
+on below and the window scrolling up to make room. The heading lost its copy of the line's kind and detail, because
+those existed only to bridge the distance the pane used to travel.
+
+The Policy tab's `[` and `]` used to step over a section with no rows, so on a new policy the two keys could not reach
+`Paths` or `Kept out` at all — the tab said they were empty without letting anybody go and look. The cursor now parks on
+the section's own empty line, and `policy_row()` answers `None` there, so a key that acts on "the row" cannot act on the
+row that happened to be selected before. The step is by section index rather than by where sections start, which is also
+why the old rule could not have been fixed in place: two empty sections start in the same place.
+
+### D-177. The verdict, the sentence and the explanation
+
+Deleted outright, not moved: the two-line verdict above the policy headings (added in 1.8.6 as the answer in English,
+removed because the rows under it are the same answer five at a time), the sentence under the launcher's folder list
+(added in 1.8.6 for O-4, removed because the key guide already names `o`), and the launcher settings screen's note that
+its switches belong to the machine. What stayed, and had to: an empty folder list still says it is empty, because a blank
+body cannot be told from a screen that failed to draw.
+
+### Counting
+
+517 tests, 0 failed. This release adds: the handoff's two-minute sentence, eight tests for the folder deletes against a
+real disk, three more over the wire, one for a mode that cannot be loosened, one for a target under a protected grant,
+and one for a link that is not followed. 506 → 517.

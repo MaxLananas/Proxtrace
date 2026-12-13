@@ -257,7 +257,7 @@ replaces the sentence: the list is the list, and the keys are the keys.
 
 ---
 
-## O-5. An agent cannot tell "this will wait for a person" from "this will run now" (still open)
+## O-5. An agent cannot tell "this will wait for a person" from "this will run now" — **fixed in 1.8.9**
 
 **Found** while testing 1.8.5 over a tunnel, 2026-12-13.
 
@@ -275,6 +275,12 @@ the door.
 The first tells an agent how the app behaves. The second tells it something about the person's attention, which is a
 thing this program has so far declined to leak — worth weighing before it is added, and the recommendation is the
 sentence.
+
+**Decided and built (1.8.9): the sentence, and not the field.** Both note forms now carry it: *"A change may stop and
+wait for a person: up to two minutes, and a request that has not answered yet is not a failure. Wait for that answer
+rather than sending the request again, because a second one queues behind the first."* The field was not added, for the
+reason above: it would tell an agent when somebody is at the keyboard, and the sentence tells it what it needs — that
+waiting means a person is being asked, and that a retry makes the queue longer rather than the answer arrive sooner.
 
 ---
 
@@ -451,10 +457,13 @@ still the recommendation.
 
 ---
 
-## O-8. There is no way to delete a directory
+## O-8. There is no way to delete a directory — **built in 1.8.9**
 
-**Asked for** by the owner, 2026-12-13, running 1.8.7 over a live session: *"add a delete directory"*. Not built, at
-their instruction.
+**Asked for** by the owner, 2026-12-13, running 1.8.7 over a live session: *"add a delete directory"*. **Built in
+1.8.9** as described below, with the four questions answered: `expect` counts files *and* folders and never the folder
+itself, `delete_tree`'s mode can be `ask` or `deny` and never `run`, a folder that goes mid-walk stops the act with
+`px1.fs.tree_partial` and a count of what went, and a symlink or junction is refused rather than skipped. The full
+account is spec §8.2x.
 
 ### What happens today, exactly
 
@@ -515,7 +524,7 @@ the count in `expect` and the record, not a second copy of the folder.
 
 ---
 
-## O-9. Five things the window says that it should not, and one place it puts a pane
+## O-9. Five things the window says that it should not, and one place it puts a pane — **built in 1.8.9**
 
 **Reported by** the owner, 2026-12-13, from screenshots of 1.8.7 on Windows. Not built, at their instruction. Five
 changes, all small, and three of them are the same complaint from different angles: the window narrates what a key just
@@ -589,7 +598,7 @@ everything from 1.8.6 stay as they are.
 
 ---
 
-## O-10. Nine more things about the window, and two that collide
+## O-10. Nine more things about the window, and two that collide — **built in 1.8.9**
 
 **Reported by** the owner, 2026-12-13, from screenshots of 1.8.7 on Windows. Not built.
 
