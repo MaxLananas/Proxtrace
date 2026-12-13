@@ -39,10 +39,11 @@ mod native {
         windows.push(Window { id: hwnd as usize as u64, title: String::from_utf16_lossy(&title[..length as usize]), pid, active: unsafe { GetForegroundWindow() } == hwnd, bounds: [rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top], dpi: unsafe { GetDpiForWindow(hwnd) } });
         1
     }
-    fn windows() -> Vec<Window> {
+    fn windows() -> Result<Vec<Window>, String> {
         let mut result: Vec<Window> = Vec::new();
-        unsafe { EnumWindows(Some(window_callback), &mut result as *mut _ as LPARAM); }
-        result
+        let complete = unsafe { EnumWindows(Some(window_callback), &mut result as *mut _ as LPARAM) };
+        if complete == 0 && result.len() < 128 { return Err(failure()); }
+        Ok(result)
     }
     fn shortcut(codes: &[u16]) -> Result<(), String> {
         let mut events = Vec::new();
@@ -134,13 +135,13 @@ mod native {
         match action {
             Action::Capture => return capture(None).map(|c| Report { capture: Some(c), ..Report::default() }),
             Action::Region(x, y, w, h) => return capture(Some((*x, *y, *w, *h))).map(|c| Report { capture: Some(c), ..Report::default() }),
-            Action::Windows => return Ok(Report { windows: windows(), verified: true, ..Report::default() }),
+            Action::Windows => return Ok(Report { windows: windows()?, verified: true, ..Report::default() }),
             Action::Focus(id) => {
                 let hwnd = *id as usize as HWND;
-                if !windows().iter().any(|w| w.id == *id) { return Err("window no longer available; list windows again".into()); }
+                if !windows()?.iter().any(|w| w.id == *id) { return Err("window no longer available; list windows again".into()); }
                 unsafe { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
                 if unsafe { GetForegroundWindow() } != hwnd { return Err("Windows refused foreground activation; select the window locally then retry".into()); }
-                return Ok(Report { windows: windows(), verified: true, ..Report::default() });
+                return Ok(Report { windows: windows()?, verified: true, ..Report::default() });
             }
             Action::Shortcut(codes) => shortcut(codes)?,
             Action::Scroll(delta) => {
