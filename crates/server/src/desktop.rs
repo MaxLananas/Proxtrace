@@ -9,10 +9,31 @@ impl Request {
         let v: Value = serde_json::from_slice(body).map_err(|_| "invalid JSON")?;
         let action = match v.get("action").and_then(Value::as_str) {
             Some("capture") => Action::Capture,
-            Some(name @ ("move" | "click")) => {
+            Some(name @ ("move" | "click" | "right_click" | "double_click" | "region")) => {
                 let coordinate = |key| v.get(key).and_then(Value::as_i64).filter(|n| (-32768..=32767).contains(n)).map(|n| n as i32).ok_or("invalid screen coordinate");
                 let (x, y) = (coordinate("x")?, coordinate("y")?);
-                if name == "move" { Action::Move(x, y) } else { Action::Click(x, y) }
+                match name {
+                    "move" => Action::Move(x, y), "right_click" => Action::RightClick(x, y), "double_click" => Action::DoubleClick(x, y),
+                    "region" => { let w = coordinate("width")?; let h = coordinate("height")?; if w <= 0 || h <= 0 { return Err("positive region dimensions required"); } Action::Region(x, y, w, h) }
+                    _ => Action::Click(x, y),
+                }
+            }
+            Some("windows") => Action::Windows,
+            Some("focus") => Action::Focus(v.get("window").and_then(Value::as_u64).filter(|id| *id > 0 && *id <= usize::MAX as u64).ok_or("valid window id required")?),
+            Some("scroll") => Action::Scroll(v.get("delta").and_then(Value::as_i64).filter(|n| *n != 0 && (-12000..=12000).contains(n)).ok_or("scroll delta must be nonzero and within +/-12000")? as i32),
+            Some("shortcut") => {
+                let text = v.get("keys").and_then(Value::as_str).ok_or("keys required, e.g. ctrl+l")?;
+                let parts: Vec<_> = text.split('+').collect();
+                if !(2..=4).contains(&parts.len()) { return Err("shortcut requires modifiers and one key"); }
+                let mut codes = Vec::new();
+                for modifier in &parts[..parts.len()-1] {
+                    let code = match *modifier { "ctrl" => 0x11, "alt" => 0x12, "shift" => 0x10, _ => return Err("modifiers: ctrl,alt,shift") };
+                    if codes.contains(&code) { return Err("duplicate modifier"); } codes.push(code);
+                }
+                let last = parts[parts.len()-1];
+                let code = if last.len() == 1 && last.as_bytes()[0].is_ascii_alphanumeric() { last.as_bytes()[0].to_ascii_uppercase() as u16 }
+                    else { match last { "enter" => 0x0d, "tab" => 0x09, "escape" => 0x1b, "f4" => 0x73, "delete" => 0x2e, _ => return Err("unsupported shortcut key") } };
+                codes.push(code); Action::Shortcut(codes)
             }
             Some("text") => {
                 let text = v.get("text").and_then(Value::as_str).ok_or("text required")?;
@@ -31,11 +52,11 @@ impl Request {
             }
             _ => return Err("unknown desktop action"),
         };
-        let capability = if matches!(action, Action::Capture) { Capability::Observe } else { Capability::Input };
+        let capability = if matches!(action, Action::Capture | Action::Region(..) | Action::Windows) { Capability::Observe } else { Capability::Input };
         Ok(Self { action, capability })
     }
     pub fn summary(&self) -> &'static str {
-        match self.action { Action::Capture => "Capture du bureau entier (secrets visibles inclus)", Action::Move(..) => "Déplacement du pointeur", Action::Click(..) => "Clic gauche sur le bureau", Action::Text(..) => "Saisie de texte dans la fenêtre active (contenu non journalisé)", Action::Key(..) => "Touche clavier dans la fenêtre active" }
+        match self.action { Action::Windows => "Liste des fenêtres visibles (titres privés)", Action::Focus(..) => "Activation de fenêtre avec vérification du premier plan", Action::Region(..) => "Capture de région du bureau", Action::RightClick(..) => "Clic droit", Action::DoubleClick(..) => "Double clic", Action::Scroll(..) => "Défilement", Action::Shortcut(..) => "Raccourci clavier", Action::Capture => "Capture du bureau entier (secrets visibles inclus)", Action::Move(..) => "Déplacement du pointeur", Action::Click(..) => "Clic gauche sur le bureau", Action::Text(..) => "Saisie de texte dans la fenêtre active (contenu non journalisé)", Action::Key(..) => "Touche clavier dans la fenêtre active" }
     }
 }
 #[cfg(test)]

@@ -69,6 +69,7 @@ pub struct Host {
     generation: u64,
     next: u64,
     job: Option<Job>,
+    mission: Arc<Mutex<crate::mission::Mission>>,
 }
 impl Host {
     pub fn grant(&mut self) -> Result<(), &'static str> {
@@ -81,6 +82,7 @@ impl Host {
         let lease = Lease::new(grant, Instant::now())?;
         self.revoke();
         self.lease = Some(lease);
+        self.record("access", "activated", true, None);
         Ok(())
     }
     pub fn rule_for(&self, capability: Capability) -> Rule {
@@ -95,12 +97,17 @@ impl Host {
         if self.lease.as_ref().is_some_and(|l| !l.active(Instant::now())) { self.revoke(); true } else { false }
     }
     pub fn revoke(&mut self) {
+        if self.lease.is_some() { self.record("access", "revoked-cancellation-requested", false, None); }
         self.lease = None;
         self.generation += 1;
         self.cancel();
     }
     pub fn emergency(&mut self) { self.revoke(); self.stopped = true; }
     pub fn cancel(&self) { if let Some(job) = &self.job { job.cancel.store(true, Ordering::SeqCst); } }
+    pub fn record(&self, action: &str, state: &str, verified: bool, job: Option<u64>) {
+        self.mission.lock().unwrap_or_else(|p| p.into_inner()).record(action, state, verified, job);
+    }
+    pub fn mission(&self) -> Value { self.mission.lock().unwrap_or_else(|p| p.into_inner()).view() }
     pub fn start(&mut self, ticket: u64, spec: Spec, kernel: Arc<Mutex<proxtrace_core::kernel::Kernel>>) -> Result<u64, String> {
         if self.ticket() != Some(ticket) { return Err("permission revoked or changed during approval".into()); }
         if self.job.as_ref().is_some_and(Job::running) { return Err("one command is already running".into()); }
@@ -114,10 +121,13 @@ impl Host {
         let worker_result = result.clone();
         let remaining = self.lease.as_ref().map(|l| l.remaining(Instant::now())).unwrap_or_default();
         let timeout = Duration::from_millis(spec.timeout_ms).min(remaining);
+        let mission = self.mission.clone();
+        self.record("command", "started", true, Some(id));
         std::thread::spawn(move || {
             let outcome = process.wait(&worker_cancel, timeout);
             let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             let audit_ok = kernel.lock().unwrap_or_else(|p| p.into_inner()).note(at, "host.command.finished", &format!("job={}; code={:?}; cancelled={}; timeout={}", id, outcome.code, outcome.cancelled, outcome.timed_out)).is_ok();
+            mission.lock().unwrap_or_else(|p| p.into_inner()).record("command", &format!("finished code={:?} cancelled={} timeout={} audit={}", outcome.code, outcome.cancelled, outcome.timed_out, audit_ok), true, Some(id));
             *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some((outcome, audit_ok));
         });
         self.job = Some(Job { id, cancel, result });
