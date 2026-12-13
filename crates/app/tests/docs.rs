@@ -26,7 +26,7 @@ fn repo() -> PathBuf {
 fn documents() -> Vec<PathBuf> {
     let root = repo();
     let mut found = Vec::new();
-    for name in ["README.md", "SECURITY.md", "TRADEMARK.md"] {
+    for name in ["README.md", "SECURITY.md", "TRADEMARK.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md"] {
         let path = root.join(name);
         if path.exists() {
             found.push(path);
@@ -180,6 +180,34 @@ fn every_refusal_code_the_documents_name_is_one_this_build_can_send() {
     unknown.dedup();
     assert!(unknown.is_empty(), "these documents name codes this build never sends:\n{}", unknown.join("\n"));
     assert!(named >= 20, "the documents stopped naming codes at all: {}", named);
+}
+
+/// The issue chooser is the first thing a stranger sees, and the one thing it must never do is invite a security
+/// report into a public tracker. Two checks: every form warns and points at the private channel, and the chooser
+/// itself offers it as a link.
+#[test]
+fn the_issue_templates_send_a_security_report_away_from_the_tracker() {
+    let folder = repo().join(".github/ISSUE_TEMPLATE");
+    let mut forms = 0;
+    for entry in std::fs::read_dir(&folder)
+        .unwrap_or_else(|e| panic!("no issue templates at {}: {}", folder.display(), e))
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().map(|e| e == "yml" || e == "yaml").unwrap_or(false) {
+            let text = text_of(&path);
+            assert!(text.contains("SECURITY.md"), "{} does not point a security report at SECURITY.md", path.display());
+            if path.file_name().map(|n| n == "config.yml").unwrap_or(false) {
+                assert!(
+                    text.contains("security/advisories/new"),
+                    "the issue chooser does not link the private advisory"
+                );
+            } else {
+                forms += 1;
+            }
+        }
+    }
+    assert!(forms >= 3, "the issue forms went missing: {}", forms);
 }
 
 /// The tool pack is described in one place, and the place it is described has to match the workspace.
