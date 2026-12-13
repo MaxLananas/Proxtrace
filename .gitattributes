@@ -1,0 +1,14 @@
+# Line endings, decided once.
+#
+# The program is Windows-only and the CI that reads it is Linux, so the same file is checked out and read on both. LF
+# everywhere means a fixture compared byte for byte in a test behaves the same on both, and a document that a link check
+# reads has no carriage returns to trip it. Every tracked file is already LF; this keeps it that way on a machine whose
+# git is set to check out CRLF.
+* text=auto eol=lf
+
+# Things that are not text, whatever their name suggests.
+*.exe binary
+*.zip binary
+*.png binary
+*.ico binary
+*.pdb binary

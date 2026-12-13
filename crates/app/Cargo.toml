@@ -3,6 +3,7 @@ name = "proxtrace-app"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "The program you run: the command line, the session in the middle, policy, approvals, updates."
 version.workspace = true
 publish = false
 

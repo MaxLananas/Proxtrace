@@ -3,6 +3,7 @@ name = "proxtrace-tools"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "The tool protocol and the seven programs: px-find, px-edit, px-run, px-pwsh, px-shot, px-pull, px-push."
 version.workspace = true
 publish = false
 

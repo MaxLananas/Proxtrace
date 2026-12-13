@@ -3,6 +3,7 @@ name = "proxtrace-server"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "HTTP on loopback, the auth gate, the routes, the question a person answers, the tool host."
 version.workspace = true
 publish = false
 

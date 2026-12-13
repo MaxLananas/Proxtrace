@@ -12,3 +12,12 @@
 /audit
 /journal
 /paired.json
+
+# Release output, which the packaging script writes beside the tree when it is run locally.
+/dist
+/*.zip
+/*.sha256
+
+# The two operating systems' droppings, in case somebody opens the tree on a work laptop.
+.DS_Store
+Thumbs.db

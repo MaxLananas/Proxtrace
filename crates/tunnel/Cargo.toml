@@ -3,6 +3,7 @@ name = "proxtrace-tunnel"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "cloudflared supervision: start it, read the address out of its output, stop it with the app."
 version.workspace = true
 publish = false
 
