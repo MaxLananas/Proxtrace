@@ -3896,3 +3896,47 @@ Proxtrace. The reason is not ownership of a word: the entire project is an argum
 and a modified build keeping the name is a build whose behaviour will be held against guarantees it does not keep. That
 is also why the nominative uses are spelled out generously — saying, describing, teaching, criticising, forking, and
 naming a dependency after what it talks to are all allowed without asking.
+
+## Part 59 — the community files, written for this project rather than in general (2.2.1)
+
+### D-213. A code of conduct that says what this project needs, not what the template says
+
+`CODE_OF_CONDUCT.md` is based on the Contributor Covenant 2.1 and says where it departs from it. Three departures, each
+because the ordinary text is insufficient for a program whose subject is other people's files:
+
+1. **Criticism of the security posture is explicitly a contribution.** A conduct document written for a mailing list can
+   be read to forbid bluntness. Here bluntness about a broken guarantee is the most valuable thing anybody can send, so
+   the document says so before it says anything about tone, and the scope section excludes criticism of the code, the
+   design and the documentation from its own reach.
+2. **Overstating what the program defends is a conduct matter, not a style matter.** Every claim in this repository is
+   load bearing: the trust page is a list of falsifiable claims and the security page publishes what is not defended.
+   One contributor writing "makes Proxtrace secure" in a README undoes work that took a month, in a sentence.
+3. **Sending somebody an unread program to run is not acceptable here.** "Just run this and tell me if it works" is the
+   exact failure this project exists to prevent, and it is not a thing a contributor gets to do in its name.
+
+The document also states its own limitation in a section of its own: one maintainer, no committee, no appeal above them.
+A conduct policy that implies a body that does not exist protects nobody and misleads everybody.
+
+### D-214. Contributing is written as the constraints, because the constraints are the project
+
+`CONTRIBUTING.md` leads with four rules that are not negotiable — the folder line holds, `session.jsonl` stays JSONL,
+every capability is visible in the policy, and the two ruled-out features stay ruled out — rather than with a code of
+style. That ordering is deliberate: a contributor can adjust their formatting in review, and cannot adjust a boundary
+the program's whole argument depends on after the fact.
+
+It also records the operational facts that have cost this project time, so they cost it once: a warning is a failure
+(`-D warnings`, and Linux green is not Windows green); `proxtrace-app` has no lib target so `cargo test -p` is not
+enough; `crates/app/tests/app.rs` cannot reach `paths`; nothing in `process::run` may pipe a child's output. And it says
+that CI does not gate clippy or rustfmt — that is a gap rather than a policy, and saying so is better than letting a
+contributor infer a standard the build does not hold them to.
+
+### D-215. Issue forms that route a security report away from the tracker
+
+Four forms: something is wrong, a change to behaviour, a tool or a client, and a chooser. Every one of them says that a
+security problem belongs in the private advisory instead, and the chooser puts that link above the forms, because the
+first thing a stranger does with a suspicion is look for the nearest box to type in. The bug form asks for the refusal
+code rather than a description, because a `px1.…` code is a reproduction and "it did not work" is not.
+
+A test enforces the routing: every file in `.github/ISSUE_TEMPLATE/` has to mention `SECURITY.md`, and the chooser has
+to link the advisory. That is the smallest possible guard against the most expensive possible mistake — a public issue
+with a working exploit in it.

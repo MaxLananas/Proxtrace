@@ -1486,7 +1486,7 @@ nobody reads until they need it, which is why this took a documentation pass to 
 3. The addresses and names in `spec/ledger/coverage.yaml` are from the pre-1.0 protocol (`/v1/session`, `hx0`), so even
    a working checker would be checking an inventory that no longer exists.
 
-**What is true instead.** 626 tests, named after what they refuse, and a documentation set whose `px1.` codes are
+**What is true instead.** 627 tests, named after what they refuse, and a documentation set whose `px1.` codes are
 checked against the source by a test (`crates/app/tests/docs.rs`). What is not true is the mechanical claim that *every*
 artifact has an adversary.
 
@@ -1498,6 +1498,31 @@ artifact has an adversary.
 - If it is revived, it goes in CI in the same commit, or it will drift again in exactly the same way.
 - Either way, `spec/RED-TEAM.md` needs the ids that were written against `/v1` corrected or marked `⊘`, because a
   document full of test ids that no longer correspond to anything teaches the next reader that the ids are decorative.
+
+## O-33. The community files, and what they do not fix — **written in 2.2.1**
+
+**Asked** 2026-12-13: *"also add a code of conduct. issues. contributing"*
+
+**Written.** `CODE_OF_CONDUCT.md` (modelled on Contributor Covenant 2.1, with three additions that are specific to this
+project: criticism of the security posture is a contribution and not a violation; overstating what the program defends
+is the most damaging thing a contributor can do; and sending somebody an unread program to run is not acceptable here).
+`CONTRIBUTING.md` (the four non-negotiable rules, what CI actually runs, where a test lives, the two traps that have cost
+time, how to change behaviour the spec decided, how to get a tool accepted, and what will be rejected and why). Four
+issue forms under `.github/ISSUE_TEMPLATE/` — something is wrong, a change to behaviour, a tool or a client — plus a
+chooser that puts the private advisory and the documents above the forms.
+
+**What it does not fix**
+
+- **One maintainer is one maintainer.** The conduct document says so, in its own section, including the part that
+  matters: a conflict involving the maintainer has no internal remedy, and the honest options are to say so in public or
+  to fork. A code of conduct that implied a committee would be worse than none.
+- **The forms are unvalidated by GitHub until somebody opens one.** They parse as YAML and the fields are what the
+  schema expects (checked locally), but an issue-form schema change is only visible when a form is rendered.
+- **There is no `GOVERNANCE.md`, no `CONTRIBUTORS` file and no triage process**, because inventing them for a project
+  with one maintainer would be paperwork. If a second maintainer appears, the conduct document's limitation section and
+  this entry are the two places to start.
+- **The issue forms are not in the release archive.** They are repository furniture, not something a person running the
+  program needs, unlike `docs/` and `SECURITY.md`.
 
 ## O-32. The documentation, and what it cannot promise — **written in 2.2.1**
 
