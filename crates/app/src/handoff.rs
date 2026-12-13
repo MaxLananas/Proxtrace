@@ -103,8 +103,9 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
          first.\n",
     );
     out.push_str(
-        "A refusal comes back with a code you can act on — px1.policy.denied, px1.jail.escape, \
-         px1.request.bad_request. That code is the whole answer: asking again in a different spelling is asking again.\n",
+        "A refusal comes back with a code you can act on — px1.policy.denied, px1.jail.parent_escape, \
+         px1.request.bad_request. A refused path names its reason, and the list is short. That code is the whole \
+         answer: asking again in a different spelling is asking again.\n",
     );
     out
 }
@@ -133,6 +134,56 @@ mod tests {
         assert!(note.contains("https://quiet-rain.trycloudflare.com"));
         assert!(note.contains("px1"));
         assert!(note.contains("/px1/pair/begin") && note.contains("/px1/pair/prove"));
+    }
+
+    /// O-21. Every `px1.…` the note names is a code the program can actually send.
+    ///
+    /// Found by pairing with the real app rather than by reading it: the note said a path that leaves the folder is
+    /// refused with `px1.jail.escape`, and asking for `../../` answered `px1.jail.parent_escape`. There is no
+    /// `px1.jail.escape` anywhere in the program — the sentence had been written against a constant (`px1.jail`) that
+    /// nothing sent either. For a note whose closing promise is *"that code is the whole answer"*, that is the one
+    /// line it cannot get wrong.
+    #[test]
+    fn every_code_the_note_names_is_one_the_program_sends() {
+        let note = text("https://quiet-rain.trycloudflare.com", &tools(), false);
+        // Every code this build can answer with, gathered from where they are defined rather than copied into a list:
+        // the jail's twelve reasons, and the wire's own names.
+        let mut known: Vec<String> = proxtrace_core::jail::RefusalKind::ALL.iter().map(|kind| kind.code().to_string()).collect();
+        known.extend(
+            [
+                proxtrace_core::wire::codes::AUTH_BAD_SIGNATURE,
+                proxtrace_core::wire::codes::AUTH_EXPIRED,
+                proxtrace_core::wire::codes::AUTH_REVOKED,
+                proxtrace_core::wire::codes::POLICY_DENIED,
+                proxtrace_core::wire::codes::POLICY_NEEDS_APPROVAL,
+                proxtrace_core::wire::codes::SESSION_PAUSED,
+                proxtrace_core::wire::codes::SESSION_ALREADY_ACTIVE,
+                proxtrace_core::wire::codes::PROTO_VERSION_UNSUPPORTED,
+                proxtrace_core::wire::codes::BUDGET_EXHAUSTED,
+                proxtrace_core::wire::codes::BAD_REQUEST,
+                proxtrace_core::wire::codes::TOO_LARGE,
+                proxtrace_core::wire::codes::NOT_FOUND,
+                proxtrace_core::wire::codes::WRONG_METHOD,
+                proxtrace_core::wire::codes::UNKNOWN_TOOL,
+                proxtrace_core::wire::codes::UNKNOWN_COMMAND,
+            ]
+            .map(|code| code.to_string()),
+        );
+        let mut named = 0;
+        for word in note.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '—') {
+            let word = word.trim_end_matches(['.', ')', ',']);
+            if !word.starts_with("px1.") || word == proxtrace_core::wire::PROTOCOL {
+                continue;
+            }
+            named += 1;
+            assert!(
+                known.iter().any(|code| code == word),
+                "the note tells an agent to act on {}, and this build never sends it. known: {:?}",
+                word,
+                known
+            );
+        }
+        assert!(named >= 3, "the note stopped naming codes at all, so the sentence promises nothing: {}", note);
     }
 
     /// A note with a code in it can be forwarded, which turns a code the human reads out into a code that travelled

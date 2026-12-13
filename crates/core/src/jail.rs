@@ -26,6 +26,23 @@ pub enum RefusalKind {
 }
 
 impl RefusalKind {
+    /// Every kind there is, for the tests and the documents that name them. A refusal an agent was told about and a
+    /// refusal the program sends are the same list or the note is a lie, so the list is here rather than in the note.
+    pub const ALL: [RefusalKind; 12] = [
+        RefusalKind::Empty,
+        RefusalKind::ControlCharacter,
+        RefusalKind::IllegalCharacter,
+        RefusalKind::Rooted,
+        RefusalKind::DriveLetter,
+        RefusalKind::UncPath,
+        RefusalKind::ParentEscape,
+        RefusalKind::ReservedName,
+        RefusalKind::AlternateStream,
+        RefusalKind::TrailingDotOrSpace,
+        RefusalKind::ComponentTooLong,
+        RefusalKind::Ignored,
+    ];
+
     /// Stable, documented, safe to show a person and safe to hand an agent.
     pub fn code(&self) -> &'static str {
         match self {

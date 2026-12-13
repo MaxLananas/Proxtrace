@@ -3573,3 +3573,23 @@ wrong format; and a program that says it twice is a program nobody believes the 
 Deleting the `.migrated` file is scheduled for 1.12.0 — one full release in which every machine that upgrades has had
 the chance to convert. That deadline is written here rather than remembered because the whole migration is worthless if
 the leftovers stay forever.
+
+## Part 52 — a document is not compiled (1.11.0)
+
+### D-189. The note is generated, so its facts have to be gathered rather than written
+
+The note handed to an agent told it that a refused path answers `px1.jail.escape`. That code does not exist. It was
+found by pairing a real agent with the running program and asking for `../../` — thirty seconds of use, after a written
+review that read the same file and did not catch it, because a sentence in a string literal has no type.
+
+The constant it came from, `codes::JAIL_REFUSED = "px1.jail"`, was itself dead: the jail never answers with a family
+name, only with a reason. So one dead constant produced one dead code, in the one document whose closing promise is that
+a code is the whole answer.
+
+The rule this leaves: **anything the program tells an agent about itself is gathered from the thing that decides it**,
+not typed beside it. The note names `RefusalKind::ALL` now, and a test parses every `px1.` token out of the generated
+text and asks the build whether it can send that code. A list written twice drifts twice; a list read from its source
+cannot.
+
+The constant is deleted rather than used, because making a dead name true by starting to send it would have been the
+wrong direction: it was the *description* that was wrong, not the behaviour.

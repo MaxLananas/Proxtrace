@@ -1231,3 +1231,47 @@ indistinguishable from a dead key, which is O-19 all over again. And the ask lin
 One render block deleted, one doc comment grown, sixty-eight text edits, four tests (`the_settings_body_draws_its_rows_and_then_stops`, `what_happened_in_front_of_you_is_not_announced`, `a_hint_is_a_fragment_and_not_a_paragraph`, and
 the three existing tests that asserted the old wording, which now assert the silence instead). Nothing on the wire, no
 file format, no key changed. 1.11.0.
+
+---
+
+## O-21. The note handed to an agent names a code that does not exist — **fixed in 1.11.0**
+
+**Found** 2026-12-13, by pairing a real agent with the running app instead of by reading it. The note ended:
+
+> A refusal comes back with a code you can act on — px1.policy.denied, **px1.jail.escape**, px1.request.bad_request.
+> That code is the whole answer: asking again in a different spelling is asking again.
+
+Asking for `../../` answered:
+
+```json
+{"error":{"code":"px1.jail.parent_escape"}}
+```
+
+`px1.jail.escape` does not exist. The jail emits twelve codes — `empty`, `control_character`, `illegal_character`,
+`rooted`, `drive_letter`, `unc_path`, `parent_escape`, `reserved_name`, `alternate_stream`, `trailing_dot_or_space`,
+`component_too_long`, `ignored` — and the note named a thirteenth that nothing sends.
+
+### How it happened
+
+`wire::codes::JAIL_REFUSED` is `"px1.jail"`, and it is **never sent by anything**: every refusal from the jail carries a
+reason. The sentence was written against that constant plus `.escape`, which looks like a code and is not one. The
+constant was dead, so nothing failed when it was read; a document is not compiled.
+
+### What changed
+
+1. The sentence names `px1.jail.parent_escape` — a code that exists and is the one a person is most likely to provoke —
+   and says that a refused path names its reason.
+2. `codes::JAIL_REFUSED` is **deleted**, with a comment where it stood saying that a refused path is answered with
+   `px1.jail.<kind>` and pointing at `jail::RefusalKind`.
+3. `RefusalKind::ALL` exists, so the list of reasons has one home rather than being copied into prose.
+4. The test that should have existed: `every_code_the_note_names_is_one_the_program_sends` parses every `px1.…` token
+   out of the note and asserts the program can send it — gathering the known codes from `RefusalKind::ALL` and
+   `wire::codes` rather than from a list written in the test, because a list written twice drifts twice.
+
+It also asserts the note names **at least three** codes, since a note that names none has quietly stopped promising
+anything at all.
+
+### Counting
+
+One sentence, one deleted constant, one `ALL`, one test. No wire change: the codes were already what they were; only the
+description was wrong.

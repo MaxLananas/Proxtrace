@@ -1019,6 +1019,17 @@ a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
 key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
 used for grants and patterns, and a path is the one thing nobody types reliably.
 
+### 8.2zx The note names codes the program sends (1.11.0)
+
+The handoff note — the paragraph a person hands an agent — promised that a refused path answers `px1.jail.escape`. No
+such code exists: `jail::RefusalKind` has twelve, and the one an escape attempt produces is `px1.jail.parent_escape`. The
+constant the sentence had been written against, `wire::codes::JAIL_REFUSED = "px1.jail"`, was never sent by anything
+either, and is gone.
+
+The note now names `px1.jail.parent_escape` and says that a refused path names its reason. `RefusalKind::ALL` is the one
+home for the list, and `every_code_the_note_names_is_one_the_program_sends` parses every `px1.` token out of the
+generated note and fails unless the build can send it — and unless the note names at least three codes at all.
+
 ### 8.2zy Everything a person edits is YAML (1.11.0)
 
 **Four files change format, and the record does not.** `settings.yaml`, `opened.yaml`, `workspaces/<hash16>/policy.yaml`

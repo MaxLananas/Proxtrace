@@ -20,7 +20,9 @@ pub mod codes {
     pub const SESSION_PAUSED: &str = "px1.session.paused";
     pub const SESSION_ALREADY_ACTIVE: &str = "px1.session.already_active";
     pub const PROTO_VERSION_UNSUPPORTED: &str = "px1.proto.version_unsupported";
-    pub const JAIL_REFUSED: &str = "px1.jail";
+    // There is no generic `px1.jail`: a refused path is answered with the reason, `px1.jail.<kind>`, and the list of
+    // kinds is `jail::RefusalKind`. The constant that used to sit here was never sent by anything, and the note handed
+    // to an agent went on to name a code built from it that nothing sends either (O-21).
     pub const BUDGET_EXHAUSTED: &str = "px1.budget.exhausted";
     /// Transport level. These are answered before the gate runs, because the request never became a job.
     pub const BAD_REQUEST: &str = "px1.request.bad_request";
