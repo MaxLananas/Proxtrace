@@ -27,7 +27,7 @@ the status, because a status a proxy could rewrite is not a decision.
 
 ## The signed request
 
-Six headers, and the request is refused if any is missing:
+Six headers, and the request is refused if any is missing — then one more that is optional:
 
 | header | what it holds |
 | --- | --- |
@@ -37,6 +37,7 @@ Six headers, and the request is refused if any is missing:
 | `x-px-nonce` | any string not used in the last 120 seconds |
 | `x-px-sig` | Ed25519 signature, standard base64 |
 | `x-px-session` | the session id, or the literal `pair` for the two pairing requests |
+| `x-px-id` | *optional.* A request id of the caller's choosing, echoed as `id` in the answer so a client can match a reply to the request that made it. **Not** in the signed string, so it is a label and not a claim — nothing depends on it |
 
 What is signed is this string, joined with `\n`, no trailing newline:
 
