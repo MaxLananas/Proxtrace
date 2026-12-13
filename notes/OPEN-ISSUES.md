@@ -845,3 +845,80 @@ page, and the `live.rs` tests that compute a cursor from three list lengths and 
 sections. No capability, no protocol, no policy-file change — this is the window only, which is why it is a small
 release on its own.
 
+---
+
+## O-14. `delete_tree` and `rmdir` fold into `delete`
+
+**Asked for** by the owner, 2026-12-13: *"remove delete_tree delete itself allows to delete dir and files"*, and after the
+three shapes were put to them: **option 1 — "merge delete_tree with delete. and remove delete_tree. note this"**.
+
+**Recorded, not built** — "note this" is the instruction.
+
+### What was true before this entry
+
+`fs.delete` did **not** delete folders. Called on one it refused with `px1.fs.is_a_folder` (*"that is a folder: 3
+entries. fs.rmdir removes an empty one, and fs.delete_tree removes one with things in it"*), because a file, an empty
+folder and a tree are three different amounts of damage. The owner's wording assumed `delete` already covered folders;
+the merge makes that true rather than assuming it.
+
+### The shape after the merge
+
+One tool, one policy row, one route, one amount of ceremony that grows with the target:
+
+| target | what happens |
+|---|---|
+| a file | removed as today: one `delete.intent` line, then the act, answer is the byte count |
+| a folder with `expect` | the walk counts first; a mismatch is a refusal carrying **both** numbers (*"you said 7 entries below demo, and there are 9: 6 files and 3 folders. nothing was deleted"*); a match deletes with one `delete.intent` line **per file**, and the answer is *"12 files, 3 folders, 4,096 bytes"* |
+| a folder without `expect` | refused with `px1.fs.expect`, naming the count it found — so the caller learns the number and retries in one more call rather than needing a separate listing |
+| the workspace root | refused with `px1.fs.root`, as today: a session does not remove the folder it was given |
+
+**`expect` is mandatory for a folder, and `expect: 0` is how an empty folder is removed.** No special case for empty:
+one rule, and a caller that believes a folder is empty says so and is told if it was wrong.
+
+### Decisions taken with the merge (each is a promise that must survive)
+
+1. **`rmdir` goes too.** Not named by the owner, but with `delete` handling folders an empty folder is `expect: 0`, and
+   keeping `rmdir` leaves two tools for one act with different refusals. If it should stay after all, it is one line back
+   — but the note assumes it is removed, because two ways to say "remove that" is what the merge exists to end.
+2. **A folder target always asks, whatever the tool row says.** 1.8.9's rule for `delete_tree` — mode `ask` that cannot
+   be set to `auto` — moves onto `fs.delete` for folder targets only. A file delete can still run unasked if the person
+   allowed it; a tree can never be removed while nobody is watching.
+3. **The `delete` row stays `deny` by default**, and it now covers more than it did: allowing `delete` allows erasing a
+   folder and everything in it. That consequence is why (2) exists and should be said on the row's own clause —
+   *"takes a file away, or a folder and everything in it. there is no undo"*.
+4. **Per-file intent lines stay.** One `delete_tree.done`-style line summarising the act is added beside them, not
+   instead of them: the record must still be able to say what was in the folder.
+5. **Non-atomic stays said out loud.** A folder that changes mid-walk stops the act, the record names the entries that
+   are gone, and the answer is `px1.fs.partial` (renamed from `px1.fs.tree_partial`) with the count it managed.
+6. **Links and junctions are still refused** (`px1.fs.link_refused`), and every path in the walk is still admitted
+   through the jail on its own and checked against path grants, so a protected path stops the whole act and names
+   itself.
+
+### What moves, file by file
+
+| where | what |
+|---|---|
+| `crates/core/src/policy.rs` | `Cap::DeleteTree` goes; `ENFORCED` is 4 rows (read, write, delete, env) |
+| `crates/core/src/caps.rs` | the `fs.delete_tree` catalogue entry goes, and `fs.rmdir`'s; the builtin tool list goes 12 → 10 |
+| `crates/core/src/perm.rs` | both `Builtin` rows go; the "cannot be auto" rule attaches to `fs.delete` for folder targets |
+| `crates/core/src/kernel.rs` | `delete()` grows the folder branch; `delete_tree()` and `remove_dir()` fold into it; `TreeGone` merges into the delete answer |
+| `crates/server/src/lib.rs` | `/px1/fs/rmdir` and `/px1/fs/delete_tree` go; `/px1/fs/delete` gains an optional `expect`. **`PROTOCOL` is bumped** — a removed route is a promise withdrawn, and an agent that still calls one must be told by the version rather than by a 404 |
+| `crates/app/src/handoff.rs` | the note's `delete_tree` line becomes one line about `delete` with `expect` |
+| `crates/app/src/live.rs`, `crates/screen/src/render.rs` | the `delete_tree` capability row and its `fs.delete_tree` tool row go; the `Delete` clause changes |
+| policy files | a file naming `delete_tree` in `allow`, or `tools: {fs.delete_tree: …}`, **loads**, the key is dropped, and one sentence says why — the `notice` channel 1.9.0 built for `lend` is reused as-is, so this costs nothing new |
+| docs | spec §8.2x (the O-8 section) gets a "folded into `delete` in 1.10.0" note and keeps its reasoning; README's tool list; D-record new part |
+
+### Tests that change
+
+`core/tests/folders.rs` (all 8, they name both tools), `server/tests/server.rs`
+(`a_folder_can_be_removed_empty_and_a_tree_only_when_the_count_matches`,
+`a_tree_delete_is_refused_by_its_own_row_and_not_by_delete` — the second one's whole premise dissolves and becomes "the
+count is what refuses, not the row"), the `caps.rs` catalogue test, and the window tests that count rows on the Policy
+and Tools tabs.
+
+### Counting
+
+Roughly the size of O-11's app half: one capability, two tools, two routes, eight core tests, two server tests, one
+protocol bump. **Version 1.10.0**, not 1.9.1: a route disappearing is not a patch, and the last time a feature went the
+minor digit carried it.
+
