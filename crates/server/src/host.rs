@@ -151,6 +151,21 @@ mod tests {
         assert_eq!(Host::default().ticket(), None);
     }
     #[test]
+    fn host_expiry_revokes_epoch_and_admin_is_not_a_profile_switch() {
+        let mut host = Host::default();
+        host.activate(Grant::full(1, false).unwrap()).unwrap();
+        let ticket = host.ticket().unwrap();
+        host.lease.as_mut().unwrap().deadline = Instant::now();
+        assert_eq!(host.ticket(), None);
+        assert!(host.expire());
+        assert!(!host.expire());
+        host.activate(Grant::full(60, false).unwrap()).unwrap();
+        assert_ne!(host.ticket(), Some(ticket));
+        assert!(host.activate(Grant::full(60, true).unwrap()).is_err());
+        host.emergency();
+        assert!(host.activate(Grant::full(60, false).unwrap()).is_err());
+    }
+    #[test]
     fn host_rejects_implicit_privilege_and_relative_paths() {
         assert!(Spec::parse(br#"{"program":"cmd.exe","cwd":".","args":[],"privilege":"user","explain":"x","timeout_ms":100}"#).is_err());
         assert!(Spec::parse(br#"{"privilege":"admin"}"#).is_err());

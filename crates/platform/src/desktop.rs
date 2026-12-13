@@ -91,7 +91,7 @@ mod native {
                 if matches!(action, Action::Click(..)) {
                     let mut down: INPUT = unsafe { std::mem::zeroed() }; down.r#type = INPUT_MOUSE;
                     down.Anonymous.mi = MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_LEFTDOWN, time: 0, dwExtraInfo: 0 };
-                    let mut up = down; unsafe { up.Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP; }
+                    let mut up = down; up.Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP;
                     send(&[down, up])?;
                 }
             }

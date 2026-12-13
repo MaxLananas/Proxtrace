@@ -266,6 +266,28 @@ def main(argv):
     raw.add_argument("--json", default="", dest="body_json")
     raw.add_argument("--session")
 
+    host = verbs.add_parser("host", help="discover current PC authority, execute, poll, or cancel")
+    host.add_argument("--address", required=True)
+    host.add_argument("--key", required=True)
+    host.add_argument("--session")
+    host.add_argument("action", choices=["status", "exec", "cancel"])
+    host.add_argument("--program", help="absolute path on the remote host")
+    host.add_argument("--cwd", help="absolute working directory on the remote host")
+    host.add_argument("--args-json", default="[]", help="JSON array of program arguments")
+    host.add_argument("--timeout-ms", type=int, default=30000)
+    host.add_argument("--explain", default="")
+
+    desktop = verbs.add_parser("desktop", help="one Windows desktop operation; current lease required")
+    desktop.add_argument("--address", required=True)
+    desktop.add_argument("--key", required=True)
+    desktop.add_argument("--session")
+    desktop.add_argument("action", choices=["capture", "move", "click", "text", "key"])
+    desktop.add_argument("--x", type=int)
+    desktop.add_argument("--y", type=int)
+    desktop.add_argument("--text")
+    desktop.add_argument("--press", help="enter, tab, escape, backspace, delete, arrows, home, end")
+    desktop.add_argument("--output", help="local destination for captured BMP; otherwise returns base64 JSON")
+
     args = parser.parse_args(argv)
 
     if args.verb == "keygen":
@@ -310,6 +332,51 @@ def main(argv):
         print("paired; session %s kept in %s" % (session, session_path(args.key)))
         return show(status, text)
 
+    if args.verb == "host":
+        args.method = "GET" if args.action == "status" else "POST"
+        args.path = "/px1/host/" + args.action
+        args.body = b""
+        if args.action == "exec":
+            if not args.program or not args.cwd or not args.explain:
+                parser.error("host exec requires --program, --cwd and --explain")
+            try:
+                arguments = json.loads(args.args_json)
+            except ValueError:
+                parser.error("--args-json must be a JSON array of strings")
+            if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+                parser.error("--args-json must be a JSON array of strings")
+            args.body = json.dumps({"program": args.program, "cwd": args.cwd, "args": arguments,
+                                    "timeout_ms": args.timeout_ms, "privilege": "user", "explain": args.explain}).encode()
+        return show(*ask(args))
+    if args.verb == "desktop":
+        args.method, args.path = "POST", "/px1/host/desktop"
+        body = {"action": args.action}
+        if args.action in ("move", "click"):
+            if args.x is None or args.y is None:
+                parser.error("move/click requires --x and --y in original virtual-screen coordinates")
+            body.update(x=args.x, y=args.y)
+        if args.action == "text":
+            if not args.text:
+                parser.error("text requires --text")
+            body["text"] = args.text
+        if args.action == "key":
+            if not args.press:
+                parser.error("key requires --press")
+            body["key"] = args.press
+        if args.output and args.action != "capture":
+            parser.error("--output is only valid for capture")
+        args.body = json.dumps(body).encode()
+        status, text = ask(args)
+        if status == 200 and args.output:
+            result = json.loads(text)
+            capture = result["result"]["capture"]
+            image = base64.b64decode(capture.pop("base64"), validate=True)
+            # Exclusive creation avoids accidentally replacing a local file.
+            with open(args.output, "xb") as output:
+                output.write(image)
+            capture["saved_to"] = args.output
+            text = json.dumps(result)
+        return show(status, text)
     if args.verb == "hello":
         args.body = b""
         args.method = "GET"
