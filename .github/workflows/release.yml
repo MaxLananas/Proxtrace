@@ -85,7 +85,13 @@ jobs:
           Get-ChildItem dist -Recurse -Filter *.md | ForEach-Object {
             $here = $_.DirectoryName
             $name = $_.FullName.Substring((Resolve-Path dist).Path.Length)
-            foreach ($m in [regex]::Matches((Get-Content $_.FullName -Raw), '\]\(([^)]+)\)')) {
+            # A document may quote markdown — `](…)` in a sentence about links is not a link — so code is stripped
+            # first, exactly as the repository-side test does it, or the guard reports the documentation for describing
+            # itself.
+            $text = Get-Content $_.FullName -Raw
+            $text = [regex]::Replace($text, '(?s)```.*?```', '')
+            $text = [regex]::Replace($text, '`[^`]*`', '')
+            foreach ($m in [regex]::Matches($text, '\]\(([^)]+)\)')) {
               $target = $m.Groups[1].Value
               if ($target -match '^(https?:|mailto:|#)' -or -not $target) { continue }
               $file = $target.Split('#')[0]

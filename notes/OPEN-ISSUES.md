@@ -1666,9 +1666,35 @@ is now readable in the download by somebody who will not clone anything. `CONTRI
 workflow as a code span rather than a link, because that file is machinery for the repository and not something a person
 running the program needs.
 
-**Guarded** in the release job itself: after staging `dist`, every `](…)` in every markdown file is resolved against the
-file's own folder, and the job fails if one goes nowhere. The archive is a document, so it now has to stand alone.
+**Guarded** in the release job itself: after staging `dist`, every markdown link in every markdown file is resolved
+against the file's own folder, and the job fails if one goes nowhere. The archive is a document, so it now has to stand
+alone. Code spans and fenced blocks are stripped first, because a document describing a link contains something that
+looks like one — a false positive this guard produced on its first run, against this very paragraph (O-35).
 
 **What it still does not cover.** The check runs on Windows in the release job, so a broken link is found at release time
 rather than at pull-request time. Moving it into `ci.yml` would cost one more job on every push, and the honest reason it
 is not there yet is that a release-time failure is loud enough for a project that releases rarely.
+
+## O-35. The link guard failed on its own documentation — **fixed in 2.2.4**
+
+**What happened.** The 2.2.3 release job failed in `package`, on `notes/OPEN-ISSUES.md`, at O-34's own paragraph: the
+guard read the sentence `` `](…)` `` — where that file was describing what the guard does — as a link whose target is the
+character `…`.
+
+**Why it is worth writing down.** The guard was right and the document was wrong in the way that matters: a naive
+scanner cannot tell prose about markdown from markdown, and the first thing it caught was a claim about itself. That is
+the shape of every false positive this project will produce if it keeps adding checks — the answer is not to weaken the
+check but to teach it the one thing it must know.
+
+**Fixed** in three places, so the rule lives once and is understood everywhere:
+
+- the release guard strips fenced blocks and inline code before it looks for links;
+- `crates/app/tests/docs.rs` does the same, and now checks **every** markdown file in the repository rather than the
+  handful it owned, because `spec/` and `notes/` travel in the archive and a broken link in them is one a downloader
+  clicks;
+- O-34's paragraph was reworded, because a document that has to be read by a naive scanner should not contain the one
+  construction that defeats it.
+
+**2.2.3 was never released** — the tag exists and points at a commit whose archive could not pass its own check. It was
+deleted rather than re-pointed: a tag that identifies a build nobody could download is worse than no tag, and re-pointing
+a pushed tag is the one thing this project does not do.

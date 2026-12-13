@@ -49,10 +49,47 @@ fn text_of(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{} cannot be read: {}", path.display(), e))
 }
 
+/// A document quotes markdown sometimes — `` `](…)` `` in a sentence about links is not a link. Fenced blocks and
+/// inline code spans are removed before anything is scanned, or the check reports the documentation for describing
+/// itself.
+fn without_code(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        // Inline spans, which never cross a line here.
+        let mut rest = line;
+        let mut keep = String::new();
+        while let Some(open) = rest.find('`') {
+            keep.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find('`') {
+                Some(close) => rest = &after[close + 1..],
+                None => {
+                    keep.push_str(&rest[open..]);
+                    rest = "";
+                    break;
+                }
+            }
+        }
+        keep.push_str(rest);
+        out.push_str(&keep);
+        out.push('\n');
+    }
+    out
+}
+
 /// Every `[text](target)` in a markdown file, ignoring the ones that leave the repository.
 fn links(text: &str) -> Vec<String> {
+    let text = without_code(text);
     let mut out = Vec::new();
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some(open) = rest.find("](") {
         rest = &rest[open + 2..];
         let Some(close) = rest.find(')') else { break };
@@ -71,10 +108,28 @@ fn links(text: &str) -> Vec<String> {
     out
 }
 
+/// Every markdown file in the repository, not only the ones this file owns: `spec/` and `notes/` now travel in the
+/// release archive, so a link in them that goes nowhere is a link a downloader will click.
+fn every_markdown_in_the_repository(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if name != ".git" && name != "target" {
+                every_markdown_in_the_repository(&path, found);
+            }
+        } else if path.extension().map(|e| e == "md").unwrap_or(false) {
+            found.push(path);
+        }
+    }
+}
+
 #[test]
 fn every_link_in_the_documents_resolves_to_a_file_that_is_there() {
     let mut broken = Vec::new();
-    for document in documents() {
+    let mut all = Vec::new();
+    every_markdown_in_the_repository(&repo(), &mut all);
+    for document in all {
         let folder = document.parent().unwrap().to_path_buf();
         for link in links(&text_of(&document)) {
             let target = folder.join(&link);
