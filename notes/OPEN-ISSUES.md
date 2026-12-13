@@ -249,6 +249,12 @@ terminal, sees a list of one and concludes the app cannot see them. Two candidat
    a decision about what counts as a workspace — today there is no marker file, so any folder would qualify, which is
    probably wrong (an agent working in a random folder would see a list of everything next to it).
 
+**Update, 2026-12-13 (O-9 item 2): the sentence this fix added is to be removed.** The key guide at the bottom of the
+same screen already reads *"O pick a folder"*, so the sentence explained the list and then repeated a key that was
+already visible two lines down; the owner's preference is neither. What stays is the empty-list line — *"No folder has
+been opened on this machine yet"* — because a blank body cannot be told from a screen that failed to draw. Nothing
+replaces the sentence: the list is the list, and the keys are the keys.
+
 ---
 
 ## O-5. An agent cannot tell "this will wait for a person" from "this will run now" (still open)
