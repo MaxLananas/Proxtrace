@@ -1781,6 +1781,15 @@ that it is not that.
    binary exists — and it is also how this entry was proved: run against the 2.2.6 executable it reports *"no resource
    directory at all"*, which is what made the bug worth writing down.
 
+**The release that did not happen.** The tag `v2.2.7` was pushed with all of the above and the release job failed on
+part 3, its own check, reporting *"RT_ICON entries 1, RT_GROUP_ICON groups 0"* — which was the checker's fault and not
+the binary's. Two bugs, both in the traversal: a language-level entry points at an image resource data entry, so the
+group header was read out of the wrong bytes; and the verdict was a single sentence, so a run could say no without
+saying what it saw. The checker now prints every resource type in the file with its entry count and byte size, then
+each group's frames and the icon ids they name. Built again from the same source it prints eight frames, 16 through 256,
+and exits zero, so the mark was in the executable the first time. `v2.2.7` stays where it is — it has no release and no
+assets, and re-pointing a pushed tag is the one thing that makes a tag worthless. The work went out as **2.2.8**.
+
 **Why the cube is geometry and not type.** It is not a character in any font, it has to sit on the T's foot with its own
 right vertex past the letters, and it is the only part of the mark that has to be dropped at small sizes. Everything
 about it is a decision about the icon rather than about a letterform, so it lives in the same vector pass and nowhere
