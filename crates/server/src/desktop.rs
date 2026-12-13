@@ -85,6 +85,12 @@ mod tests {
         for body in [r#"{"action":"region","x":0,"y":0,"width":0,"height":2}"#, r#"{"action":"shortcut","keys":"ctrl+ctrl+a"}"#, r#"{"action":"scroll","delta":999999}"#, r#"{"action":"text","text":"a","expected_window":0}"#] { assert!(Request::parse(body.as_bytes()).is_err()); }
     }
     #[test]
+    fn uia_actions_keep_observe_and_invoke_separate_and_reject_injection() {
+        assert_eq!(Request::parse(br#"{"action":"accessibility","window":123}"#).unwrap().capability, Capability::Observe);
+        assert_eq!(Request::parse(br#"{"action":"accessibility_invoke","window":123,"runtime_id":[42,-5]}"#).unwrap().capability, Capability::Input);
+        for input in [br#"{"action":"accessibility_invoke","window":123,"runtime_id":["1;Stop-Process"]}"#.as_slice(), br#"{"action":"accessibility","window":123,"expected_window":1}"#.as_slice()] { assert!(Request::parse(input).is_err()); }
+    }
+    #[test]
     fn bounded_actions_and_separate_capabilities() {
         assert_eq!(Request::parse(br#"{"action":"capture"}"#).unwrap().capability, Capability::Observe);
         assert_eq!(Request::parse(br#"{"action":"click","x":-10,"y":20}"#).unwrap().capability, Capability::Input);

@@ -26,7 +26,7 @@ function Worker([string]$Mode, [string]$Target) {
     $text = Get-Content $out -Raw -Encoding UTF8
     if ($text.Contains('px-test-only-password')) { throw 'Password value leaked' }
     $value = $text | ConvertFrom-Json
-    if ($value.ok -ne $true) { throw 'UIA fixture worker returned failure; no success assumed' }
+    if ($value.ok -ne $true) { throw "UIA fixture worker returned failure phase=$($value.phase) hresult=$($value.hresult); no success assumed" }
     return $value
 }
 try {

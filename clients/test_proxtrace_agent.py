@@ -69,6 +69,16 @@ class HostClientTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 agent.main(words)
 
+    def test_interactive_input_is_signed_as_one_private_json_line(self):
+        method, path, body = self.invoke(["host", "input", "--job", "7", "--input-json", '{"id":1,"steps":[{"action":"observe"}]}'])
+        self.assertEqual((method, path), ("POST", "/px1/host/input"))
+        value = json.loads(body)
+        self.assertEqual(value["job"], 7)
+        self.assertEqual(json.loads(value["text"])["id"], 1)
+        self.assertNotIn("\n", value["text"])
+        _, _, body = self.invoke(["desktop", "accessibility_invoke", "--window", "123", "--runtime-id", '[42,-1]'])
+        self.assertEqual(json.loads(body)["runtime_id"], [42, -1])
+
     def test_missing_parameters_fail_before_transport(self):
         with patch.object(agent, "ask") as transport, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):

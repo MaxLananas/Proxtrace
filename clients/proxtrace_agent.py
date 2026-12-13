@@ -391,7 +391,7 @@ def main(argv):
             except ValueError:
                 parser.error("--input-json must be JSON")
             args.body = json.dumps({"job": args.job, "text": json.dumps(message, separators=(",", ":"))}).encode()
-            if args.wait and (not isinstance(message, dict) or not isinstance(message.get("id"), int)):
+            if args.wait and (not isinstance(message, dict) or type(message.get("id")) is not int):
                 parser.error("--wait for worker input requires an integer correlation id")
         status, text = ask(args)
         if args.action == "input" and args.wait and status == 202:
