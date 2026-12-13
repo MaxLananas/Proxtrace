@@ -24,8 +24,11 @@ function Worker([string]$Mode, [string]$Target) {
     while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10; $process.Refresh() }
     if (-not $process.HasExited) { $process.Kill(); throw 'UIA fixture worker exceeded deadline' }
     $text = Get-Content $out -Raw -Encoding UTF8
-    if ($text.Contains('px-test-only-password')) { throw 'Password value leaked' }
     $value = $text | ConvertFrom-Json
+    if ($text.Contains('px-test-only-password')) {
+        $roles = @($value.elements | Where-Object { $_.name -like '*px-test-only-password*' } | ForEach-Object { $_.role }) -join ','
+        throw "Password value leaked from provider roles=$roles; contents withheld from diagnostics"
+    }
     if ($value.ok -ne $true) { throw "UIA fixture worker returned failure phase=$($value.phase) hresult=$($value.hresult); no success assumed" }
     return $value
 }
@@ -34,7 +37,7 @@ try {
     $observation = Worker 'observe' ''
     $target = @($observation.elements | Where-Object { $_.name -eq 'Run action' })
     if ($target.Count -ne 1) { throw 'UIA did not observe the fixture button' }
-    if (-not @($observation.elements | Where-Object { $_.password -eq $true }).Count) { throw 'UIA password redaction not exercised' }
+    if (-not @($observation.elements | Where-Object { $_.redacted -eq $true }).Count) { throw 'UIA password redaction not exercised' }
     $result = Worker 'invoke' ($target[0].runtime_id -join ',')
     [Windows.Forms.Application]::DoEvents()
     if ($status.Text -ne 'Invoked') { throw 'Actual UIA invoke did not change fixture state' }
