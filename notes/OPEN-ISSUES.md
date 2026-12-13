@@ -1541,7 +1541,8 @@ source contains, and the release-key fingerprint the documents quote is the one 
   assurances, because a page that says "this is safe" is a page nobody should believe. The claims in it are the ones
   that can be checked with Process Monitor, `Get-NetTCPConnection`, the record, and `cargo test`.
 - **No screenshots and no video.** The documents describe the window in words; the terminal UI is the one part of the
-  program that a reader cannot verify from the page. `ui/tui-mockup.html` is the design, and it is not the program.
+  program that a reader cannot verify from the page. The design page the window was drawn on (`ui/tui-mockup.html`) was deleted in 2.2.7 along with the rest of `ui/`, so
+the terminal UI is now described in this folder and nowhere else — which makes this gap slightly worse than it was.
 - **`spec/RED-TEAM.md` is not the red-team document** a reader might expect it to be: it is a program, largely
   unimplemented, and O-31 above says so.
 - **The trademark is asserted, not registered.** `TRADEMARK.md` says that in its first sentence. Registration is a
@@ -1757,3 +1758,30 @@ a security property in a program whose argument is that it can be read.
 **Two `#[allow]`s exist today** and both should survive the pass: `#[allow(clippy::too_many_arguments)]` on `Live::new`
 (nine arguments, and the shape is deliberate), and `#[allow(dead_code)]` on `_platform_is_named` in the server tests,
 which exists so that an unused import in that file is a compile error rather than a warning somebody silences.
+
+## O-38. The program had no icon — **fixed in 2.2.7**
+
+**Found** 2026-12-13, when the mark was finally drawn: `proxtrace.exe` had **no resource section at all**. Every release
+from 1.0.0 onwards shipped the default Windows program icon in Explorer, in the taskbar, in shortcuts and on the Start
+menu — which is exactly what a program that was dropped on a machine looks like, from a program whose whole argument is
+that it is not that.
+
+**Fixed** in three parts, because the icon is three problems:
+
+1. **The mark** — `assets/build_icon.py` sets "PT" in Liberation Sans Bold (outlines extracted with fontTools and baked
+   into the path, so no font is needed at render time), squeezes it 12% horizontally, and stands an isometric cube on the
+   bottom right of the T. It writes `logo.svg`, `logo-small.svg`, `logo-256.png` and a `proxtrace.ico` with eight frames:
+   16, 20, 24, 32, 48, 64, 128, 256. The three smallest use a frame with no cube and a slightly larger cap height,
+   because at 16 px the cube is a smudge in the corner that also eats the T's foot.
+2. **The resource** — `crates/app/build.rs`, Windows only, asks the resource compiler for the icon and four strings, so
+   Explorer's properties dialog says what the file is instead of showing an empty description.
+3. **The check** — `spec/tools/check_icon.py` parses the PE, walks the resource directory and prints the icon group's
+   frames. A build script that "worked" is not a binary with an icon in it: the resource compiler can be missing, the
+   `.ico` unreadable, and the build still succeeds. Run on the release job, because that is the only place a Windows
+   binary exists — and it is also how this entry was proved: run against the 2.2.6 executable it reports *"no resource
+   directory at all"*, which is what made the bug worth writing down.
+
+**Why the cube is geometry and not type.** It is not a character in any font, it has to sit on the T's foot with its own
+right vertex past the letters, and it is the only part of the mark that has to be dropped at small sizes. Everything
+about it is a decision about the icon rather than about a letterform, so it lives in the same vector pass and nowhere
+else.

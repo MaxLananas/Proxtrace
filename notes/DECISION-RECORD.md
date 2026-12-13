@@ -3973,3 +3973,56 @@ with the reason it matters stated in this project's terms: `rustc` catches unuse
 where `&Path` will do, a `clone` of a `Copy` type, or an `unwrap` after a check that already happened. None of those is a
 security bug. Together they are what makes a codebase tiring to read, and this program's whole claim rests on being
 readable.
+
+## Part 61 — the mark (2.2.7)
+
+### D-219. The letters come from a typeface, and the resulting paths are the asset
+
+The first attempt drew P and T out of rectangles on a 256 grid. It was consistent, it was reproducible, and it looked
+exactly like what it was: geometry pretending to be type. The second attempt extracts the outlines of `P` and `T` from
+**Liberation Sans Bold** with fontTools and bakes them into the path data.
+
+Three consequences, all of them deliberate:
+
+- **No font is needed to render or build.** The `.svg`, the `.png` and the `.ico` carry glyph outlines, not text. A
+  release machine with no fonts installed produces the same icon.
+- **`build_icon.py` is committed** even though `fontTools`, Pillow and ImageMagick are needed to run it: the mark should be
+  adjustable by whoever maintains it, not a picture that arrived one afternoon. None of those tools are needed to build
+  the *program*.
+- **The licence is stated here** because outlines from a font end up in a shipped artefact. Liberation Sans is under the
+  SIL Open Font License, which permits embedding and derivative works and does not extend to the mark itself; DejaVu,
+  Nimbus and FreeSans were tried and are noted in the script's history for the same reason.
+
+### D-220. Two sizes of the mark, and honesty about why
+
+An icon that is one drawing scaled to every size is an icon that is wrong at one end of the range. So there are two:
+
+- the full mark from 32 px up — bar, bowl, cube, counter;
+- a frame for 16, 20 and 24 px with **no cube** and a cap height four units larger, because the letters no longer share
+  the square with anything.
+
+At 16 px the cube is two pixels of grey in the corner and it takes the T's foot with it; the counter of the P is one dark
+pixel and reads as a hole only because the strokes around it are thick. The silhouette is what has to survive, and it
+does. Rasterising is done once at 1024 px and reduced with Lanczos for every frame, because ImageMagick's own 16 px
+output is hard-aliased and hand-tuning eight frames is a maintenance problem for a mark that should not change.
+
+### D-221. A resource is not a build log line
+
+`build.rs` asks for an icon and prints nothing when it succeeds, so "the build passed" says nothing about whether the
+binary carries one. It did not, for the whole 2.x line, and nobody noticed because nothing checked. `check_icon.py` now
+reads the PE, walks the resource directory and prints the icon group's frames — and it was validated the only way that
+counts: against the 2.2.6 executable, where it correctly reports that there is no resource directory at all.
+
+The same shape as O-35 and O-36: a step that only runs at release time, and a claim ("the icon is in there") that
+nothing verified. This project keeps learning that lesson in public, which is at least cheaper than learning it privately.
+
+### D-222. `ui/` is gone, and what that costs
+
+The folder held `tui-mockup.html`, the interactive page the terminal window was designed on before it was drawn in cells.
+It is deleted, on instruction, along with the icon work-in-progress that lived beside it; the icon moved to `assets/`,
+where the rest of the repository's artefacts are.
+
+The cost is real and is written into O-32: the terminal UI is now the one part of the program that a reader cannot see
+without running it or reading `crates/screen`. The mockup was not documentation in the checked sense — nothing verified
+it — but it was the only picture of the window. If a page for the UI is ever written, it belongs in `docs/`, where a test
+can hold it to the code.
