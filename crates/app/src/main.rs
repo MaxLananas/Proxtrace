@@ -1195,6 +1195,19 @@ fn key_command(args: &[String]) -> Result<(), String> {
 /// One copy, in `keys`, because the window accepts a fingerprint too and two copies would be two chances to disagree.
 use keys::{is_fingerprint, tidy as tidy_fingerprint};
 
+/// Which of the keys this build carries signed a pin. A pin is about a helper, so it is checked against the helper
+/// statement and not the update one: the two domains exist precisely so that neither can be read as the other.
+fn key_that_signed_pin(claim: &install::Claim) -> Result<[u8; 32], String> {
+    let keys = trust::accepted_keys();
+    for key in &keys {
+        if proxtrace_tunnel::verify::verify_claim(&claim.version, &claim.blake3_hex, &claim.signature_b64, key).is_ok()
+        {
+            return Ok(*key);
+        }
+    }
+    Err(install::explain(proxtrace_tunnel::verify::VerifyError::BadSignature))
+}
+
 /// Hand one folder outside the workspace to the agent, read only.
 ///
 /// The one sentence a removed feature says. Named rather than written inline because both the commands and the flag
@@ -1595,9 +1608,9 @@ fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
         Some(pin_path) => {
             // The pinned path. A pin is a signature, so it needs a key, and a build without one says so rather than
             // pretending the download was checked.
-            let key = trust::release_key().ok_or(
-                "a pin has to be checked against a key, and this build carries none, so it cannot install from one. run proxtrace helper add without --pin to install a download, or with --expect to require a hash.",
-            )?;
+            if trust::accepted_keys().is_empty() {
+                return Err("a pin has to be checked against a key, and this build carries none, so it cannot install from one. run proxtrace helper add without --pin to install a download, or with --expect to require a hash.".to_string());
+            }
             let bytes = source::read(&source)?;
             let digest = proxtrace_tunnel::verify::hash(&bytes);
             println!("read: {} bytes from {}", bytes.len(), source);
@@ -1608,6 +1621,8 @@ fn helper_add(args: &[String], dir: &Path) -> Result<(), String> {
                 std::fs::read_to_string(&pin_path).map_err(|e| format!("{} cannot be read: {}", pin_path, e))?;
             let claim = install::parse_claim(&pin_text)?;
             println!("pin: helper {} read from {}", claim.version, pin_path);
+            let key = key_that_signed_pin(&claim)?;
+            println!("key: signed by {}", keys::fingerprint(&key));
             if trust::is_development() {
                 println!("trust: this is a development build. the check below proves the checking works and nothing about who made the file.");
             }
@@ -1726,12 +1741,13 @@ fn update_command(args: &[String]) -> Result<(), String> {
 
 /// The road with a signed manifest: the same check the helper install makes, on the program itself.
 fn update_from_manifest(from: &str, dir: &Path, current: &Path, check_only: bool, say_yes: bool) -> Result<(), String> {
-    let key = trust::release_key().ok_or(
-        "a signed manifest has to be checked against a key, and this build carries none, so it cannot read one. run proxtrace update with no --from to fetch the newest release instead.",
-    )?;
     let text = String::from_utf8(source::read(from)?)
         .map_err(|_| format!("{} is not a text file, so it is not an update", from))?;
     let manifest = update::parse(&text)?;
+    // Which of the keys this build carries signed it. A development build has two candidates and says which one won
+    // rather than treating its own signature as the publisher's.
+    let key = update::key_that_signed(&manifest)?;
+    println!("key: signed by {}", keys::fingerprint(&key));
     // Key continuity, before the version is even compared: an update signed by a key this machine has never seen is
     // not a newer version of anything, it is a different publisher.
     let now = keys::fingerprint(&key);

@@ -17,7 +17,7 @@
 //! the old file back by hand, because it is still there.
 
 use crate::install::{explain, Claim};
-use proxtrace_tunnel::verify::verify_claim;
+use proxtrace_tunnel::verify::verify_update_claim;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ fn field(value: &serde_json::Value, name: &str) -> Result<String, String> {
 
 /// Decide, without touching anything.
 pub fn check(manifest: &Manifest, key: [u8; 32], current: &str) -> Result<Decision, String> {
-    verify_claim(
+    verify_update_claim(
         &manifest.claim.version,
         &manifest.claim.blake3_hex,
         &manifest.claim.signature_b64,
@@ -82,6 +82,34 @@ pub fn check(manifest: &Manifest, key: [u8; 32], current: &str) -> Result<Decisi
     } else {
         Ok(Decision::UpToDate)
     }
+}
+
+/// Which of the keys this build carries signed the manifest, or a sentence saying none of them did.
+///
+/// The order is the order in [`crate::trust::accepted_keys`], so a release build has one candidate and a development
+/// build puts the release key first. Which key won is returned rather than swallowed: it is what gets pinned, what
+/// the Settings screen shows, and what a person compares against the project's own channel.
+pub fn key_that_signed(manifest: &Manifest) -> Result<[u8; 32], String> {
+    let keys = crate::trust::accepted_keys();
+    if keys.is_empty() {
+        return Err("this build carries no key, so a signed manifest cannot be checked. run proxtrace update with no --from to fetch the newest release instead.".to_string());
+    }
+    for key in &keys {
+        if verify_update_claim(&manifest.claim.version, &manifest.claim.blake3_hex, &manifest.claim.signature_b64, key)
+            .is_ok()
+        {
+            return Ok(*key);
+        }
+    }
+    Err(explain(
+        verify_update_claim(
+            &manifest.claim.version,
+            &manifest.claim.blake3_hex,
+            &manifest.claim.signature_b64,
+            &keys[0],
+        )
+        .unwrap_err(),
+    ))
 }
 
 /// Dotted numbers, compared as numbers. `2026.10.0` is newer than `2026.9.0`, which string comparison gets wrong.
@@ -167,12 +195,12 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use proxtrace_core::auth::b64_encode;
-    use proxtrace_tunnel::verify::{hash, statement};
+    use proxtrace_tunnel::verify::{hash, update_statement};
 
     fn manifest_signed_by(seed: u8, version: &str, payload_bytes: &[u8]) -> (Manifest, [u8; 32]) {
         let signing = SigningKey::from_bytes(&[seed; 32]);
         let digest = hash(payload_bytes);
-        let signature = signing.sign(statement(version, &digest).as_bytes());
+        let signature = signing.sign(update_statement(version, &digest).as_bytes());
         let claim = Claim {
             version: version.to_string(),
             blake3_hex: digest,

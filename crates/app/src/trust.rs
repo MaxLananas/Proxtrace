@@ -5,10 +5,15 @@
 //! stated where it is paid: rotating the key needs a new app version, and a person who cannot install the new
 //! version is stuck on the old key until they can.
 //!
-//! There is no release yet, so there is no release key. Builds made from this source are development builds: they
-//! verify against a key whose seed is printed below, which means their verification proves the checking code works
-//! and proves nothing about who made a file. `proxtrace helper` says so in its own output rather than trusting the
-//! reader to know it.
+//! **As of 2.0.0 there is a release key**, and it is `RELEASE_KEY` below. Its private half is not in this source and
+//! never has been: it lives with the person who publishes, in a file this repository does not contain, and the release
+//! workflow cannot reach it. That split is the point — a build machine that can sign is a build machine that can be
+//! made to sign anything, so signing happens after CI has finished and produced only bytes. The cost, said in the
+//! place it is paid: a release whose manifest nobody signed cannot be installed by 2.0.0, and a lost private key
+//! means a new release key, which means a rotation (see `ROOT_KEY`).
+//!
+//! Development builds also accept the key whose seed is printed below, so the install path can be walked without a
+//! real signature. Such a build says so in its own output rather than trusting the reader to know it.
 
 /// The seed for the development key. It is in the source, in the clear, on purpose.
 ///
@@ -25,10 +30,16 @@ pub const DEV_PUBLIC: [u8; 32] = [
     124, 44, 25, 12, 63, 120, 206, 243, 245, 11,
 ];
 
-/// What a release build ships with. `None` until there is a release, so a build made by hand cannot pretend to
-/// vouch for a download.
-#[cfg(not(debug_assertions))]
-pub const RELEASE_KEY: Option<[u8; 32]> = None;
+/// The public half of the release key. Its fingerprint is `04A9 0356`, which is what `proxtrace key` prints, what the
+/// Settings screen shows, and what a person is asked to compare against the project's own channel.
+///
+/// Written out as bytes rather than base64 because it is compiled in and read by a program, not pasted into anything.
+/// The test below checks that this constant is a real curve point, because a public key that is not one fails every
+/// signature and would look exactly like a broken release.
+pub const RELEASE_KEY: Option<[u8; 32]> = Some([
+    4, 169, 3, 86, 214, 52, 57, 0, 39, 38, 107, 99, 195, 180, 230, 72, 170, 246, 81, 138, 61, 138, 156, 223, 255,
+    66, 217, 90, 71, 147, 242, 48,
+]);
 
 /// The second key, the one that would sign a new release key rather than a release.
 ///
@@ -41,15 +52,26 @@ pub const RELEASE_KEY: Option<[u8; 32]> = None;
 /// build has nothing to rotate either.
 pub const ROOT_KEY: Option<[u8; 32]> = None;
 
-/// The key a build checks downloads against, if it has one.
-#[cfg(debug_assertions)]
-pub fn release_key() -> Option<[u8; 32]> {
-    Some(DEV_PUBLIC)
-}
-
-#[cfg(not(debug_assertions))]
+/// The key a build checks downloads against, if it has one. One path for both kinds of build now: the release key is
+/// present, so a development build checks against the same key a release does and additionally against its own.
 pub fn release_key() -> Option<[u8; 32]> {
     RELEASE_KEY
+}
+
+/// Every key this build will accept a signed manifest from, strongest first.
+///
+/// A release build carries one. A development build carries the release key and the development key, in that order,
+/// so the code that ships is the code that runs and the walking-through path still works. Which key actually signed
+/// something is always reported rather than assumed, so a development build cannot quietly pass off its own signature
+/// as the publisher's.
+pub fn accepted_keys() -> Vec<[u8; 32]> {
+    let mut keys = Vec::new();
+    if let Some(key) = RELEASE_KEY {
+        keys.push(key);
+    }
+    #[cfg(debug_assertions)]
+    keys.push(DEV_PUBLIC);
+    keys
 }
 
 /// The public half of a development root key, when there is one. Nothing reads it yet: it exists so the `key`
@@ -67,8 +89,10 @@ pub fn root_key() -> Option<[u8; 32]> {
 /// One line for the operator, so a development build never looks like a release build, and so nobody believes a
 /// download was signed when it was merely fetched.
 pub fn note() -> &'static str {
-    if release_key().is_some() {
-        "trust: this build carries a key, so a pin can be checked"
+    if is_development() {
+        "trust: a development build. it accepts the release key and, after it, the development key printed in this source, so a signature here proves the checking works and not who made the file"
+    } else if release_key().is_some() {
+        "trust: this build carries the release key, so an update is checked against something signed rather than something fetched"
     } else {
         "trust: this build carries no key, so an install is a download over https rather than something signed. --expect or --pin make it checkable"
     }
@@ -101,5 +125,26 @@ mod tests {
     fn a_development_build_says_it_is_one() {
         assert!(is_development());
         assert!(note().contains("key"));
+    }
+
+    /// The constant is bytes in a source file, so the two ways it can be wrong are "not a curve point" and "not the
+    /// key the releases are signed with". The first is caught here; the second is caught the first time a signed
+    /// manifest is checked, which is why the release step verifies its own output before it publishes.
+    #[test]
+    fn the_release_key_is_a_real_key_and_has_the_fingerprint_the_notes_name() {
+        let key = RELEASE_KEY.expect("2.0.0 carries a release key");
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(&key).is_ok(), "the constant is not a point on the curve");
+        assert_eq!(crate::keys::fingerprint(&key), "04A9 0356");
+        // And the release key is not the development one: if it were, every development build could sign a release.
+        assert_ne!(key, DEV_PUBLIC);
+    }
+
+    /// The order matters: a release build is checked against the release key first, and a development build cannot
+    /// put its own key in front of it.
+    #[test]
+    fn the_release_key_comes_before_the_development_one() {
+        let keys = accepted_keys();
+        assert_eq!(keys.first().copied(), RELEASE_KEY);
+        assert_eq!(keys.last().copied(), Some(DEV_PUBLIC), "the development key is not the fallback: {:?}", keys.len());
     }
 }

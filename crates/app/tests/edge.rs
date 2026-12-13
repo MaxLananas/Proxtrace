@@ -87,6 +87,21 @@ fn pinned(version: &str, bytes: &[u8], seed: [u8; 32]) -> serde_json::Value {
     })
 }
 
+/// A manifest about the program itself, which is a different sentence from a pin about a helper even though it has
+/// the same fields. 2.0.0 gave the two their own first line, so a test that signs an update with the helper statement
+/// is a test of the refusal rather than of an update.
+fn signed_update(version: &str, bytes: &[u8], seed: [u8; 32]) -> serde_json::Value {
+    let signing = SigningKey::from_bytes(&seed);
+    let digest = blake3_of(bytes);
+    let signature = signing.sign(proxtrace_tunnel::verify::update_statement(version, &digest).as_bytes());
+    serde_json::json!({
+        "schema": 1,
+        "version": version,
+        "blake3": digest,
+        "signature": proxtrace_core::auth::b64_encode(&signature.to_bytes()),
+    })
+}
+
 /// One version above the one this test binary was built from, so the update tests do not have to be edited every
 /// time the app's own version changes.
 fn newer_than_this_build() -> String {
@@ -243,7 +258,7 @@ fn an_https_address_is_fetched_by_curl_and_a_failure_says_which_address_and_why(
 fn the_same_version_is_not_an_update() {
     let app = scratch("sameversion");
     let payload = b"the program we already have";
-    let mut manifest = pinned(env!("CARGO_PKG_VERSION"), payload, DEV_SEED);
+    let mut manifest = signed_update(env!("CARGO_PKG_VERSION"), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     let path = write_pin(&app, "update.json", &manifest);
     std::fs::write(app.join("next.bin"), payload).unwrap();
@@ -257,7 +272,7 @@ fn the_same_version_is_not_an_update() {
 fn a_newer_update_is_checked_and_not_applied_when_asked_only_to_check() {
     let app = scratch("newer");
     let payload = b"a newer program, honest";
-    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
+    let mut manifest = signed_update(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     manifest["notes"] = serde_json::json!("starts faster");
     let path = write_pin(&app, "update.json", &manifest);
@@ -276,7 +291,7 @@ fn a_newer_update_is_checked_and_not_applied_when_asked_only_to_check() {
 fn a_payload_that_does_not_match_the_signed_update_is_refused() {
     let app = scratch("payload");
     let payload = b"the file the manifest describes";
-    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
+    let mut manifest = signed_update(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     let path = write_pin(&app, "update.json", &manifest);
     // Same name, different bytes: the case a mirror with a bug, or worse, would produce.
@@ -291,7 +306,7 @@ fn a_payload_that_does_not_match_the_signed_update_is_refused() {
 fn an_update_that_answers_no_ends_there() {
     let app = scratch("saysno");
     let payload = b"a newer program";
-    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
+    let mut manifest = signed_update(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     let path = write_pin(&app, "update.json", &manifest);
     std::fs::write(app.join("next.bin"), payload).unwrap();
@@ -309,7 +324,7 @@ fn an_update_that_answers_no_ends_there() {
 fn an_update_can_be_read_over_http() {
     let app = scratch("http");
     let payload = b"the program behind an http address";
-    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
+    let mut manifest = signed_update(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
 
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -963,7 +978,7 @@ const DEV_FINGERPRINT: &str = "3EF0 8959";
 fn an_update_signed_by_a_key_this_machine_never_saw_is_refused_with_both_fingerprints() {
     let app = scratch("keychange");
     let payload = b"a newer program";
-    let mut manifest = pinned(&newer_than_this_build(), payload, DEV_SEED);
+    let mut manifest = signed_update(&newer_than_this_build(), payload, DEV_SEED);
     manifest["payload"] = serde_json::json!("next.bin");
     let path = write_pin(&app, "update.json", &manifest);
     std::fs::write(app.join("next.bin"), payload).unwrap();
