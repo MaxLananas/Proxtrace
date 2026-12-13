@@ -51,13 +51,14 @@ impl Spec {
         Ok(Self { program, cwd, args, timeout_ms, explain, interactive })
     }
     pub fn summary(&self) -> String {
-        format!("EXÉCUTION HORS DOSSIER — programme {} ; arguments {} ; dossier {} ; processus initial non élevé (UAC non géré) ; délai {} ms", self.program.display(), json!(self.args), self.cwd.display(), self.timeout_ms)
+        format!("EXÉCUTION HORS DOSSIER — programme {} ; arguments {} ; dossier {} ; entrée interactive={} ; processus initial non élevé (UAC non géré) ; délai {} ms", self.program.display(), json!(self.args), self.cwd.display(), self.interactive, self.timeout_ms)
     }
 }
 
 struct Job {
     id: u64,
     epoch: u64,
+    last_input_id: u64,
     input: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     progress: controlled::LiveOutput,
     cancel: Arc<AtomicBool>,
@@ -140,16 +141,22 @@ impl Host {
             mission.lock().unwrap_or_else(|p| p.into_inner()).record("command", &format!("finished code={:?} cancelled={} timeout={} audit={}", outcome.code, outcome.cancelled, outcome.timed_out, audit_ok), true, Some(id));
             *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some((outcome, audit_ok));
         });
-        self.job = Some(Job { id, epoch: ticket, input, progress, cancel, result });
+        self.job = Some(Job { id, epoch: ticket, last_input_id: 0, input, progress, cancel, result });
         Ok(id)
     }
-    pub fn send_input(&self, ticket: u64, id: u64, text: &str) -> Result<(), String> {
+    pub fn send_input(&mut self, ticket: u64, id: u64, text: &str) -> Result<(), String> {
         if self.ticket() != Some(ticket) { return Err("execution lease revoked or expired".into()); }
         if text.is_empty() || text.len() > 8192 || text.contains(['\n', '\r', '\0']) { return Err("one line of 1..8192 bytes required".into()); }
-        let job = self.job.as_ref().filter(|j| j.id == id && j.epoch == ticket && j.running() && !j.cancel.load(Ordering::SeqCst)).ok_or("job changed, finished or cancelled")?;
+        let job = self.job.as_mut().filter(|j| j.id == id && j.epoch == ticket && j.running() && !j.cancel.load(Ordering::SeqCst)).ok_or("job changed, finished or cancelled")?;
+        let correlation = serde_json::from_str::<Value>(text).ok().and_then(|value| value.get("id").cloned());
+        let next = if let Some(value) = correlation {
+            let value = value.as_u64().filter(|n| *n > job.last_input_id && *n <= i32::MAX as u64).ok_or("correlation id must strictly increase; this input was not queued")?;
+            Some(value)
+        } else { None };
         let input = job.input.as_ref().ok_or("job was not explicitly started interactive")?;
         let mut bytes = text.as_bytes().to_vec(); bytes.push(b'\n');
         input.try_send(bytes).map_err(|_| "input queue full or worker closed; inspect status before retrying")?;
+        if let Some(next) = next { job.last_input_id = next; }
         self.record("interactive.input", "queued-effect-unverified", false, Some(id));
         Ok(())
     }
@@ -159,7 +166,7 @@ impl Host {
             match result.as_ref() {
                 None => {
                     let view = job.progress.lock().unwrap_or_else(|p| p.into_inner());
-                    json!({"id":job.id,"state":"running","interactive":job.input.is_some(),"stdout":view.stdout,"stderr":view.stderr,"truncated":view.truncated,"output_semantics":"rolling-tail-not-a-reliable-message-queue"})
+                    json!({"id":job.id,"state":"running","interactive":job.input.is_some(),"last_queued_request_id":job.last_input_id,"stdout":view.stdout,"stderr":view.stderr,"truncated":view.truncated,"output_semantics":"rolling-tail-not-a-reliable-message-queue"})
                 },
                 Some((r, audit_ok)) => json!({"audit_completion":audit_ok,"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
             }

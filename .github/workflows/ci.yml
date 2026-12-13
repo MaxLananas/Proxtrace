@@ -90,7 +90,15 @@ jobs:
 
       - name: real isolated UI Automation fixture
         shell: pwsh
-        run: powershell.exe -NoProfile -STA -File ./spec/tools/test-uia-windows.ps1
+        run: |
+          $output = & powershell.exe -NoProfile -STA -File ./spec/tools/test-uia-windows.ps1 2>&1
+          $code = $LASTEXITCODE
+          Write-Host ($output -join "`n")
+          if ($code -ne 0) {
+            $message = (($output | Select-Object -Last 25) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error title=Real UIA fixture::$message"
+            exit $code
+          }
 
   archive:
     name: the archive stands alone
