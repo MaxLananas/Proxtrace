@@ -957,6 +957,30 @@ work. One connection is one thread, so a question costs a thread and a connectio
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
 
+### 8.2w Three promises the window did not keep (fixed in 1.8.8)
+
+All three were found by using 1.8.7 rather than by reading it, and all three are the same failure: the window said a
+thing and did not do it.
+
+**`Escape` cancels, as every prompt said it did.** Each of the six typing prompts on the Policy tab ends with *"escape to
+cancel"* — a grant's path, a kept-out pattern, a fingerprint, an import path, `uninstall`, a refusal note. `Escape` was
+not handled at all: `type_key` matched `Interrupt`, `Enter`, `Backspace` and characters, and nothing else. So the one key
+the screen named did nothing, and the only way out of a prompt was Control-C, which the screen never mentioned. Fixed in
+one arm — `Key::Interrupt | Key::Escape` — and the hint now says *"cancelled. nothing was changed."*
+
+**A line from before this window is a dash, not `0:00`.** The record is per folder and keeps every session in it, so a
+window opened now reads what an agent did last night as well. `Tail::elapsed` subtracted the window's start, so every
+older act clamped to zero and the whole list read `0:00` — a clock that says those acts happened when the window opened,
+which is a thing the record never said. Older acts now show `—`, and the Session header counts them: *"ses_… · 18 lines
+from before this window"*, so the dashes mean something.
+
+**The sound says what it decided.** *"I do not think sound or notifying works"* was unanswerable from inside the window,
+and both halves of that were the app's fault. A beep is made only when the machine has been quiet for ninety seconds,
+and when it is not made, the reason went into the printed record and nowhere on the screen. Two changes: when an agent
+asks, the hint now carries the sentence `notice::tell` returns (*"nobody is away, so nothing was said out loud"*), and
+turning the sound **on** makes it once, immediately — so a person can find out whether their machine makes the sound at
+all, instead of waiting for a situation they cannot arrange.
+
 ### 8.2v The check for a newer version happens where the folders are (changed in 1.8.7)
 
 1.8.6 put the update check inside a session: it ran when a folder was opened, and the answer appeared on that folder's

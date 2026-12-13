@@ -54,11 +54,23 @@ impl Tail {
         lines
     }
 
-    /// Seconds since the session started, as the screen shows them. Not a clock, because a clock means a timezone
-    /// and a timezone is a claim this app has no business making.
+    /// Seconds since the window started, as the screen shows them. Not a clock, because a clock means a timezone and
+    /// a timezone is a claim this app has no business making.
+    ///
+    /// An act from before this window opened gets a dash rather than `0:00`. The record is per folder and keeps every
+    /// session in it, so a window opened this morning shows what an agent did last night — and `0:00` on those lines
+    /// says "this happened when you opened the window", which is a thing the record never said.
     pub fn elapsed(&self, at_ms: u64) -> String {
-        let seconds = at_ms.saturating_sub(self.started_at_ms) / 1000;
+        if at_ms < self.started_at_ms {
+            return "\u{2014}".to_string();
+        }
+        let seconds = (at_ms - self.started_at_ms) / 1000;
         format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+
+    /// When this window opened, so a caller can count the lines that are older than it.
+    pub fn start(&self) -> u64 {
+        self.started_at_ms
     }
 }
 
@@ -90,6 +102,23 @@ mod tests {
             kind,
             detail
         )
+    }
+
+    /// The record is per folder and keeps every session, so a window opened now reads acts from before it existed.
+    /// A clock that says `0:00` on those lines claims they happened when the window opened, which is a thing the
+    /// record never said.
+    #[test]
+    fn a_line_from_before_this_window_gets_a_dash_and_not_a_zero_clock() {
+        let dir = scratch("early");
+        let path = dir.join("session.jsonl");
+        std::fs::write(&path, record(0, "read.done", "a.txt")).unwrap();
+        let mut tail = Tail::new(path, 5_000);
+        let lines = tail.read();
+        assert_eq!(lines[0].at_ms, 0);
+        assert_eq!(tail.elapsed(0), "\u{2014}", "an act from before the window was timed from the window");
+        assert_eq!(tail.elapsed(5_000), "0:00");
+        assert_eq!(tail.elapsed(66_000), "1:01");
+        assert_eq!(tail.start(), 5_000);
     }
 
     #[test]

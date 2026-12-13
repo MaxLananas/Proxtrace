@@ -102,6 +102,8 @@ pub struct Live {
     pub notices: Receiver<Notice>,
     pub supervisor: Option<Supervisor<ProcessLauncher>>,
     pub feed: Vec<FeedLine>,
+    /// How many feed lines came from before this window opened.
+    pub earlier: usize,
     pub tail: Tail,
     pub app_dir: PathBuf,
     pub workspace: String,
@@ -231,6 +233,7 @@ impl Live {
             perms,
             announced_ask: 0,
             fetching: None,
+            earlier: 0,
             output: Vec::new(),
             done: false,
             local,
@@ -359,6 +362,9 @@ impl Live {
                         "the sound is off, so nothing was heard. it is on the settings tab.".to_string()
                     };
                     self.output.push(format!("pairing: {}", said));
+                    // On the screen too, not only in the printed record: "I do not think the sound works" is what
+                    // somebody concludes when the app decides not to make one and never says so.
+                    self.hint.set(format!("{} is asking. {} the three lines are on the clipboard.", name, said));
                 }
                 Notice::Refused { name, code } => {
                     self.hint.set(format!("{} was refused ({})", name, code));
@@ -482,7 +488,13 @@ impl Live {
     }
 
     fn pump_record(&mut self) {
+        let opened_at = self.tail.start();
         for RecordLine { at_ms, kind, detail } in self.tail.read() {
+            // Counted before the facts are attached, because a line from a previous session has none: the window was
+            // not open to be told.
+            if at_ms < opened_at {
+                self.earlier += 1;
+            }
             let facts = match self.said.iter().position(|(wanted, _)| *wanted == kind) {
                 Some(at) => self.said.remove(at).map(|(_, facts)| facts).unwrap_or_default(),
                 None => Vec::new(),
@@ -795,9 +807,12 @@ impl Live {
     fn type_key(&mut self, key: Key) {
         let Some(typing) = self.typing.clone() else { return };
         match key {
-            Key::Interrupt => {
+            // Escape and Control-C both cancel, and both were promised: every one of these prompts ends with
+            // "escape to cancel". Escape was not handled at all until 1.8.8, so the one key the screen named did
+            // nothing and the only way out was Control-C — a key nobody had been told about.
+            Key::Interrupt | Key::Escape => {
                 self.typing = None;
-                self.hint.set("nothing was added");
+                self.hint.set("cancelled. nothing was changed.");
             }
             Key::Enter => {
                 self.typing = None;
@@ -913,11 +928,19 @@ impl Live {
             }
             "sound" => {
                 self.settings.sound = !self.settings.sound;
-                self.hint.set(if self.settings.sound {
-                    "the sound is on: an agent asking to pair may make one, if the machine has been quiet"
+                if self.settings.sound {
+                    // Turning it on makes the sound once, right now, on purpose. "I do not think the sound works" is
+                    // otherwise unanswerable from inside this window: the beep only happens when an agent asks while
+                    // the machine is quiet, which is exactly the situation somebody cannot arrange to test.
+                    let made = proxtrace_platform::notice::beep();
+                    self.hint.set(if made {
+                        "the sound is on, and it just made one. an agent asking may make it again, if the machine has been quiet"
+                    } else {
+                        "the sound is on, but this machine would not make it: nothing was heard just now, and nothing will be later"
+                    });
                 } else {
-                    "the sound is off. an agent asking still writes the code on the screen and in the record"
-                });
+                    self.hint.set("the sound is off. an agent asking still writes the code on the screen and in the record");
+                }
             }
             "admission" => {
                 let now = {
@@ -1386,6 +1409,15 @@ impl Screen for Live {
             },
             motion: self.settings.motion,
             session_open: self.session_open,
+            session_note: if self.earlier == 0 {
+                String::new()
+            } else {
+                format!(
+                    "{} line{} from before this window",
+                    self.earlier,
+                    if self.earlier == 1 { "" } else { "s" }
+                )
+            },
         }
     }
 
@@ -1669,6 +1701,47 @@ mod tests {
         assert!(lines[1].contains("https://some-tunnel.trycloudflare.com"), "{:?}", lines);
         assert!(lines[2].contains("187Y0E8SCZMK"), "the code was left out: {:?}", lines);
         assert!(lines[3].contains("ses_test"), "the session id was left out: {:?}", lines);
+    }
+
+    /// Every prompt on the Policy tab ends with "escape to cancel", and until 1.8.8 Escape was not handled at all:
+    /// the one key the screen named did nothing, and the only way out was Control-C, which nobody had been told.
+    #[test]
+    fn escape_cancels_a_prompt_that_promised_it_would() {
+        let (mut live, _desk) = a_window("escape_cancel");
+        // Set directly rather than through a key: which keys open which prompt depends on whether this platform has a
+        // file picker, and this test is about the way out, not the way in.
+        live.typing = Some(Typing::KeptOut(String::new()));
+        live.key(Key::Escape);
+        assert!(live.typing.is_none(), "escape did not close the prompt");
+        assert!(live.hint.text().contains("cancelled"), "{}", live.hint.text());
+
+        // Control-C still works, because it always did and somebody's fingers know it.
+        live.typing = Some(Typing::Grant { text: "docs".to_string(), read: true, write: true });
+        live.key(Key::Interrupt);
+        assert!(live.typing.is_none(), "control-c stopped cancelling");
+    }
+
+    /// A window opened now reads the whole record for this folder, including sessions from before it. Those lines are
+    /// not timed from this window, and the header says how many there are so the dashes mean something.
+    #[test]
+    fn the_header_says_how_many_lines_came_from_before_this_window() {
+        let (mut live, _desk) = a_window("earlier");
+        let log = live.app_dir.parent().unwrap().join("audit.log");
+        let record = |seq: u64, at: u64, kind: &str, detail: &str| {
+            format!(
+                "{{\"seq\":{},\"at_ms\":{},\"kind\":\"{}\",\"detail\":\"{}\",\"prev\":\"\",\"rec\":\"\"}}\n",
+                seq, at, kind, detail
+            )
+        };
+        // The window's own start is fixed when the tail is made, so the test makes a tail that started after the two
+        // lines it is about to read — which is exactly the shape of "this folder has a record from last night".
+        std::fs::write(&log, format!("{}{}", record(0, 1, "read.done", "old.txt"), record(1, 2, "write.done", "old.md"))).unwrap();
+        live.tail = crate::feed::Tail::new(log.clone(), 1_000);
+        live.pump_record();
+        assert_eq!(live.earlier, 2, "the old lines were not counted");
+        let view = live.view();
+        assert!(view.session_note.contains("2 lines from before this window"), "{}", view.session_note);
+        assert_eq!(live.feed[0].at, "\u{2014}");
     }
 
     /// A line opens on Enter and closes on Enter, and what it says about itself is true either way.

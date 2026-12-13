@@ -688,3 +688,61 @@ qualification and no second code path — which is what the whole design wanted,
 feature was always the odd one out. What it costs: somebody who was lending a `Downloads` folder to an agent has no
 replacement, and `Pictures`-style work now means opening that folder as the workspace instead. That is worth one line in
 the release note too.
+
+---
+
+## O-12. Everything that is configuration should be YAML, not JSON
+
+**Asked for** by the owner, 2026-12-13: *"replace everything config with yaml rather than json. check the rawnotes dump
+ive mentioned it there."* The rawnotes say it plainly: *"always use yaml. unless json is required."* Not built, and this
+entry is why: it is not a find-and-replace, and two of the decisions in it are the kind that should be written down
+before they are made.
+
+### What is JSON today, and what of it is configuration
+
+| file | what it is | becomes YAML? |
+|---|---|---|
+| `%APPDATA%\proxtrace\settings.json` | this machine's switches | yes |
+| `%APPDATA%\proxtrace\opened.json` | the folder list | yes |
+| `<workspace>/.proxtrace/policy.json` | this folder's policy | yes |
+| `workspaces/<hash16>/paired.json` | which agent was let in | yes |
+| `tools/*.json` | a program's manifest | yes — the rawnotes wanted this first (*"a .yaml that defines the tool"*) |
+| `--export` / `--import` files | settings and policy, moved between machines | **only if** old exports still import |
+| `audit/<hash16>/session.jsonl` | **the record** | **no** |
+
+**The record stays JSON, one object per line, and this is not negotiable for style reasons.** It is an append-only
+chain: every entry carries the hash of the one before it, entries are written with a single `flush` before the act they
+describe, and a partially written line is discarded on the next read. YAML has no such thing as a line — one entry can
+span fifty of them — so a crash mid-write would leave something that cannot be told from a valid entry, and the chain
+would lose the property that makes it worth keeping. `serde_json` is required here, which is the exception the rawnotes
+themselves allow.
+
+### The two decisions
+
+1. **Which crate.** `serde_yaml` is archived and unmaintained; `serde_yml` is a fork whose provenance has been publicly
+   questioned; `serde_norway` is a maintained continuation of `serde_yaml`'s API; `yaml-rust2` is a parser without the
+   serde layer. This program is about trust and its only dependencies are ones that have been read, so the choice is a
+   supply-chain decision and not a convenience: **`serde_norway` is the recommendation** (small, same API as the
+   archived one, one maintainer but an explicit continuation rather than a rename), with a hand-written writer as the
+   fallback if the maintainer situation looks worse on the day.
+2. **What happens to a file that is already there.** The honest options: read JSON when the YAML is absent and write the
+   YAML on first save (with one line in the record saying a file was converted); or refuse and tell the person to
+   convert by hand. **Recommendation: the first**, and keep the old file for one release rather than deleting it, because
+   a settings file that disappears on upgrade is the sort of thing people do not forgive.
+
+### Also needed
+
+- Every test that writes `settings.json`, `opened.json` or a policy by hand, and every test that reads a manifest, moves
+  to YAML with it. That is the bulk of the work and the reason this is its own release rather than a fifth item in a
+  list of bug fixes.
+- The docs say "json" in a dozen places, and the README shows a settings file as JSON. Those become lies the day it
+  changes, and a program that lies about its own files is worse than one with the wrong file format.
+- `proxtrace export` writes something a person may paste into a chat. YAML's comments survive a round trip and JSON's do
+  not, which is a real gain here: an export could say at the top what it is.
+
+### Why it is not in 1.8.8
+
+1.8.8 is three bugs the owner found by using the program (escape not cancelling, timestamps at zero, a sound that never
+says what it decided). A configuration-format migration touches every file the app writes, needs a new dependency
+chosen for supply-chain reasons, and has to convert existing files without losing them. Shipping that in the same commit
+as three one-line fixes would give it the least attention in the release that needs it most. It is 1.8.9, on its own.

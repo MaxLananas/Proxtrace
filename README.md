@@ -186,6 +186,12 @@ that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by th
 to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
 programs start with every session, with no flags, which is what makes the double-clicked program have tools.
 
+**Escape cancels, the timestamps are honest, and the sound says what it decided.** Three fixes from using 1.8.7: every
+typing prompt promised *"escape to cancel"* and Escape was not handled (only Control-C worked); a window opened on a
+folder with history showed every older act at `0:00`, which claimed they happened when the window opened — they are a
+dash now, with a count in the header; and turning the sound on makes it once, immediately, so *"I don't think the sound
+works"* has an answer.
+
 **Press Enter on a line and see what happened.** The Session tab is one line per act; `Enter` opens it underneath the
 list — the path and size of a write, the number of places an edit changed, a tool's command and arguments, whether a
 request was answered or refused. The parameters are held in the window's memory and are not the record: the heading of

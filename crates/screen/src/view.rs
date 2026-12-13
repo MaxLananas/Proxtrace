@@ -258,6 +258,9 @@ pub struct View {
     pub motion: bool,
     /// Whether the Session tab is showing one line in full underneath the list.
     pub session_open: bool,
+    /// How many of the lines in the feed happened before this window was opened. The record is per folder, so a window
+    /// shows what previous sessions did as well; a dash in the time column says which, and this says why.
+    pub session_note: String,
 }
 
 impl Default for View {
@@ -290,6 +293,7 @@ impl Default for View {
             hint: String::new(),
             motion: true,
             session_open: false,
+            session_note: String::new(),
         }
     }
 }

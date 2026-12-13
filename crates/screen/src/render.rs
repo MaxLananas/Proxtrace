@@ -145,7 +145,12 @@ fn session(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height
         if height == 0 {
             return;
         }
-        frame.set(top, &format!("{}Session {}{}", DIM, view.session, RESET));
+        let note = if view.session_note.is_empty() {
+            String::new()
+        } else {
+            format!(" \u{00b7} {}", view.session_note)
+        };
+        frame.set(top, &format!("{}Session {}{}{}", DIM, view.session, note, RESET));
         top += 1;
         height -= 1;
     }

@@ -3214,3 +3214,66 @@ opens a folder.
 
 500 tests, one opt-in. The suite went from 499 to 500: three session tests removed, three `Upkeep` tests and one
 launcher test added.
+
+# Part 46 — three promises the window did not keep (1.8.8)
+
+Found by using 1.8.7, not by reading it. All three are the same failure: the screen said a thing and the program did not
+do it.
+
+### D-170. `Escape` was named by six prompts and handled by none
+
+Every typing prompt on the Policy tab ends with *"escape to cancel"*. `Live::type_key` matched `Interrupt`, `Enter`,
+`Backspace` and characters. There was no `Escape` arm. So the one key the screen named did nothing, and the only way out
+was Control-C — a key the screen never mentioned, and one that people who have not lived in a terminal do not reach for.
+
+This is the second time this class of bug has shipped (the *"press u in Settings"* hint of 1.8.5 pointed at a key that
+did not exist there either, D-... in Part 43). The lesson is not "be careful"; it is that **a prompt which names a key is
+a promise, and the promise needs a test.** The fix is one arm, and the test sets `typing` directly and presses Escape,
+because which keys *open* which prompt depends on whether the platform has a file picker and this test is about the way
+out.
+
+### D-171. A dash is not the same claim as `0:00`
+
+The record is per folder and keeps every session that ever ran in it. A window opened this morning therefore reads last
+night's acts — which is useful — but `Tail::elapsed` subtracted *this window's* start, and `saturating_sub` turned every
+older act into `0:00`. Two dozen lines, all reading `0:00`, on a session that had done nothing yet.
+
+`0:00` is a measurement: it says "this happened at the moment the window opened". A dash says "this did not happen while
+you were watching", which is true. The header now also carries the count — *"18 lines from before this window"* — so the
+dashes are explained rather than being a second kind of unexplained mark.
+
+Considered and not done: hiding the older lines. They are the folder's history, they are what the tab is for, and a
+record that is only shown while somebody happens to be looking is a record nobody scrolls back through.
+
+### D-172. The sound is a decision, and the decision was invisible
+
+The complaint was *"I do not think sound or notifying works"*, and it could not be answered from inside the window. A
+beep is made only when the machine has been quiet for ninety seconds (`notice::QUIET_MS`), and when it is not made the
+reason is returned as a sentence that went into the **printed record** and nowhere on the screen. So the app decided to
+be silent, and the person was left with a switch that says `on` and nothing that happens.
+
+Two changes, and the second one is the one that answers the question:
+
+- When an agent asks, the hint now carries that sentence: *"arena-agent is asking. nobody is away, so nothing was said
+  out loud."* The decision is visible whether or not it made a noise.
+- Turning the sound **on** makes it once, immediately, and says whether it happened: *"the sound is on, and it just made
+  one"* or *"the sound is on, but this machine would not make it: nothing was heard just now, and nothing will be
+  later."* A person can now test the machine's own speaker from the key that switches the feature, rather than waiting
+  for a state they cannot arrange.
+
+The threshold stays at ninety seconds. A beep while somebody is reading the window is a beep they learn to resent, and
+"the person is at the keyboard" is not a state this app can refuse to notice.
+
+### D-173. YAML for configuration: decided, not done
+
+The owner asked for it (O-12), and the rawnotes have said *"always use yaml, unless json is required"* since the first
+week. It is not in 1.8.8 and the reason is in the note, not in a shortage of time: it touches six file kinds, needs a
+YAML crate chosen for supply-chain reasons (`serde_yaml` is archived, `serde_yml`'s provenance is questioned,
+`serde_norway` is the recommendation), and has to convert existing files without losing anybody's settings. The record
+itself stays JSON lines and is the exception the rawnotes allow: it is a hash chain flushed before each act, and YAML has
+no such thing as a line to chain.
+
+### Counting
+
+503 tests, one opt-in. New: escape cancels a prompt, a line from before this window gets a dash, and the header counts
+them. 500 → 503.
