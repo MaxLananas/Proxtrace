@@ -72,7 +72,7 @@ try {
     $wpf.Show(); $wpf.UpdateLayout(); [Windows.Forms.Application]::DoEvents()
     $rootHandle = ([System.Windows.Interop.WindowInteropHelper]::new($wpf)).Handle.ToInt64().ToString()
     $wpfObservation = Worker 'observe' ''
-    $wpfTarget = @($wpfObservation.elements | Where-Object { $_.name -eq 'Invoke supported action' })
+    $wpfTarget = @($wpfObservation.elements | Where-Object { $_.name -eq 'Invoke supported action' -and $_.role -eq 'ControlType.Button' })
     if ($wpfTarget.Count -ne 1) { $shape = @($wpfObservation.elements | ForEach-Object { $_.role + ':' + $_.class + ':redacted=' + $_.redacted + ':nameLength=' + $_.name.Length }) -join ','; throw "WPF UIA button not observed; provider structure=$shape" }
     $result = Worker 'invoke' ($wpfTarget[0].runtime_id -join ',')
     [Windows.Forms.Application]::DoEvents()
