@@ -680,9 +680,8 @@ impl Server {
                     .collect::<serde_json::Map<String, Value>>();
                 let tools = self.tool_list();
                 let builtin = proxtrace_core::caps::builtin_tools();
-                // Folders outside the workspace a person lent, by the names the agent may type. The list is what the
-                // jail enforces, and the folder behind each one is deliberately not named here.
-                let lent = kernel.lent_names();
+                // There is no `lent` list after 1.9.0, and no key with an empty one either: an agent that read that
+                // field would be reading a promise the jail no longer keeps.
                 drop(kernel);
                 json_response(
                     200,
@@ -699,7 +698,6 @@ impl Server {
                             "caps": caps,
                             "builtin": builtin,
                             "tools": tools,
-                            "lent": lent,
                         }),
                     ),
                 )
@@ -980,7 +978,7 @@ fn string_field(body: &Value, name: &str) -> Option<String> {
 fn kernel_refusal(error: KernelError, id: &str, now_ms: u64) -> Response {
     let status = match &error {
         KernelError::NotAdmitted | KernelError::Paused => 403,
-        KernelError::Jail(_) | KernelError::OutsideRoot | KernelError::LentReadOnly => 403,
+        KernelError::Jail(_) | KernelError::OutsideRoot => 403,
         KernelError::Denied(_) | KernelError::NeedsApproval(_) => 403,
         KernelError::BudgetExhausted => 429,
         KernelError::Audit(_) => 503,

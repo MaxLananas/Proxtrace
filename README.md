@@ -242,11 +242,12 @@ refused and reported: the agent can write inside the workspace, so this file mus
 hides, it hides everywhere — reads, lists, search and tool arguments — because it is applied in the folder line rather
 than in one tool.
 
-**Folders outside the workspace, lent one at a time, read only.** `proxtrace lend D:\paperwork --workspace DIR` hands
-a folder to the agent under a name it can type, `@paperwork`, kept in the folder's policy so it survives a restart. A
-lent folder is never writable, the `lend` policy row is off by default, and `proxtrace unlend paperwork` takes it back
-without touching a file. The list lives in the app's folder and not in the workspace, because a guard the agent can edit
-is not a guard.
+**One folder, and nowhere else — now literally.** Lending is gone in 1.9.0: no `--lend`, no `@name` prefix, no `lend`
+row, no second root in the jail. Nothing in the protocol reaches outside the folder that was opened, so the promise has
+no qualification and no second code path behind it. A `proxtrace lend`, `proxtrace unlend` or `--lend` refuses and says
+so rather than doing nothing; a `policy.json` from before 1.9.0 still loads, is rewritten without the lend, and says so
+once. What it costs: somebody who was lending a `Downloads` folder now opens that folder as the workspace instead, which
+gets the same jail, the same ignore list and the same record.
 
 **A change of key is never silent.** Two keys ship: one signs a manifest, the other would sign a new one. The
 fingerprint of the key that signed the last accepted update is pinned on this machine, and an update signed by any other

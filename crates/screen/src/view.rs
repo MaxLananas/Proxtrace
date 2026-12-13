@@ -234,8 +234,9 @@ pub struct View {
     pub ask: Option<AskRow>,
     /// The note a refusal is being typed into, shown while it is being typed.
     pub ask_typing: bool,
-    /// One line about the folders lent to this session.
-    pub lent_note: String,
+    /// One line the policy file asked to have said when it was loaded — a migration, in practice, so the change to
+    /// the file is not made in silence.
+    pub notice: String,
     pub settings: Vec<SettingRow>,
     pub tool_rows: Vec<ToolRow>,
     pub tools: Vec<(String, String)>,
@@ -281,7 +282,7 @@ impl Default for View {
             modes: Vec::new(),
             ask: None,
             ask_typing: false,
-            lent_note: String::new(),
+            notice: String::new(),
             settings: Vec::new(),
             tool_rows: Vec::new(),
             tools: Vec::new(),

@@ -13,7 +13,6 @@ pub enum Cap {
     Spawn,
     Kill,
     Net,
-    Lend,
     /// Reading this machine's own environment, from a fixed list of harmless names. Its own row because it is machine
     /// state rather than the workspace, and because a person who wants an agent to have the workspace has not thereby
     /// said it may look at the machine.
@@ -35,7 +34,6 @@ impl Cap {
             Cap::Spawn => "starting a program that keeps going after the call returns",
             Cap::Kill => "stopping what it started",
             Cap::Net => "reaching out to the network",
-            Cap::Lend => "using a folder somebody lent to this session",
             Cap::Env => "reading a few harmless names out of this machine's environment",
             Cap::DeleteTree => "removing a whole folder and everything inside it, with no undo",
         }
@@ -52,7 +50,6 @@ impl Cap {
             Cap::Spawn,
             Cap::Kill,
             Cap::Net,
-            Cap::Lend,
             Cap::Env,
             Cap::DeleteTree,
         ]
@@ -67,7 +64,6 @@ impl Cap {
             Cap::Spawn => "spawn",
             Cap::Kill => "kill",
             Cap::Net => "net",
-            Cap::Lend => "lend",
             Cap::Env => "env",
             Cap::DeleteTree => "delete_tree",
         }

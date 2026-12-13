@@ -25,7 +25,6 @@ mod install;
 mod keys;
 mod live;
 mod launch;
-mod lend;
 mod paths;
 mod release;
 mod removal;
@@ -88,8 +87,8 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
 proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...] [--no-ignore PATTERN ...]
                  [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
                  [--tool TOOL:auto|ask|deny ...] [--no-tool TOOL ...]
-                 [--lend DIR ...] [--export FILE] [--import FILE]
-    What that folder allows. read, write, delete, lend and env are the capabilities this build enforces.
+                 [--export FILE] [--import FILE]
+    What that folder allows. read, write, delete, delete_tree and env are the capabilities this build enforces.
     --grant PATH[:read]  one path with its own read and write; a folder covers everything inside it. the most
                          specific grant wins, and where none covers a path the --allow rows decide.
     --tool TOOL:ask      what a tool does without being asked: auto runs it, ask waits for a person, deny refuses it
@@ -137,14 +136,10 @@ proxtrace forget [--workspace DIR]
     Drop the agent that was admitted, so the next one has to pair again. Admission is per folder, so without a
     folder every folder's remembered agent is dropped, and with one only that folder's.
 
-proxtrace lend PATH [ASNAME] --workspace DIR
-    Hand one folder outside the workspace to the agent, read only, under a name it can type: @ASNAME.
-    The list is kept in that workspace's policy, so it survives a restart, and a folder lent this way is
-    still only reachable while the lend row is allowed. Nothing is written inside it, ever, and unlend
-    takes it back without touching a file.
-
-proxtrace unlend NAME --workspace DIR
-    Take a lent folder back. The folder itself is not touched.
+proxtrace lend, proxtrace unlend, --lend
+    Removed in 1.9.0. Lending is gone: there is no second folder, no name for one, and no flag for one. All three
+    still answer, and all three refuse out loud rather than doing nothing quietly, because a person who typed one of
+    them believes a folder was handed over. To work on another folder, open that folder as the workspace.
 
 proxtrace tools
     Say which tools a session can call: the ones built into the program, and the programs in this app's tools
@@ -225,8 +220,9 @@ fn main() {
         Some("tool") => finish(tool_command(&args[1..])),
         Some("tools") => finish(tools_command()),
         Some("key") => finish(key_command(&args[1..])),
-        Some("lend") => finish(lend_command(&args[1..])),
-        Some("unlend") => finish(unlend_command(&args[1..])),
+        // 1.9.0 removed lending. Both names still answer, and both refuse out loud: a person who typed one of these
+        // believes a folder was handed over, and silence would leave them believing it.
+        Some("lend") | Some("unlend") => finish(Err(lending_is_gone())),
         Some("helper") => finish(helper_command(&args[1..])),
         Some("update") => finish(update_command(&args[1..])),
         Some("handoff") => finish(handoff_command(&args[1..])),
@@ -526,11 +522,8 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     // The folder's own policy is the whole of it: there is no ignore file inside the workspace any more, because the
     // agent can write there and a list the agent can edit is not a list.
     let ignoring = policy.ignore.clone();
-    // Folders a person lent are read here, once, and the ones that cannot be read fail closed: a line that names a
-    // folder which is not there lends nothing, and the window says which line it was.
-    let lent = lend::parse(&policy.lend, &root_text);
     let kernel = Kernel::new(
-        Jail::new(&root_text, cfg!(windows)).with_ignores(ignoring.clone()).with_lent(lent.lent.clone()),
+        Jail::new(&root_text, cfg!(windows)).with_ignores(ignoring.clone()),
         policy.to_kernel(),
         chain,
         Box::new(ThisMachine),
@@ -680,6 +673,9 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         .room()
         .paired()
         .map(|paired| paired.name.clone());
+    // Read before the policy is moved into the session: a migration note is for the person, and the policy itself is
+    // the kernel's.
+    let notice = policy.notice.clone();
     let mut live = Live::new(
         server.clone(),
         inbox,
@@ -704,8 +700,8 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     if let Some(note) = registration_note {
         live.say(&note);
     }
-    for line in &lent.refused {
-        live.say(&format!("not lent: {}", line));
+    if let Some(note) = notice {
+        live.say(&note);
     }
     if let Some(program) = unapproved.first() {
         live.say(&format!(
@@ -1185,78 +1181,11 @@ use keys::{is_fingerprint, tidy as tidy_fingerprint};
 
 /// Hand one folder outside the workspace to the agent, read only.
 ///
-/// `--workspace` is required and is not guessed, because a lend belongs to a folder: two folders opened on the same
-/// machine keep two lists, and a lend that silently went to the wrong one would be a folder opened to an agent by
-/// accident.
-fn lend_command(args: &[String]) -> Result<(), String> {
-    let mut workspace = None;
-    let mut positional: Vec<String> = Vec::new();
-    let mut index = 0;
-    while index < args.len() {
-        match (args[index].as_str(), args.get(index + 1).cloned()) {
-            ("--workspace", Some(v)) => {
-                workspace = Some(v);
-                index += 2;
-            }
-            (flag, _) if flag.starts_with("--") => return Err(format!("{} is not a flag this command takes", flag)),
-            (value, _) => {
-                positional.push(value.to_string());
-                index += 1;
-            }
-        }
-    }
-    let workspace = workspace.ok_or("--workspace is required, because a lend belongs to a folder")?;
-    let mut positional = positional.into_iter();
-    let path = positional.next().ok_or("lend takes the folder to lend")?;
-    let name = positional.next().unwrap_or_default();
-    if positional.next().is_some() {
-        return Err("lend takes one folder and one name".to_string());
-    }
-    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
-    let root_text = root.to_string_lossy().to_string();
-    let dir = paths::app_dir()?;
-    paths::ensure(&dir)?;
-    let mut policy = settings::load_policy(&dir, &root_text)?.unwrap_or_else(WorkspacePolicy::first_session);
-    policy.lend = lend::add(&policy.lend, &name, &path, &root_text)?;
-    settings::save_policy(&dir, &root_text, &policy)?;
-    let parsed = lend::parse(&policy.lend, &root_text);
-    let lent = parsed.lent.last().map(|lent| lent.name.clone()).unwrap_or_default();
-    println!("lent as @{}: read only, and only while the lend row is allowed", lent);
-    for line in &parsed.refused {
-        println!("not lent: {}", line);
-    }
-    println!("the running app picks this up the next time it opens.");
-    Ok(())
-}
-
-fn unlend_command(args: &[String]) -> Result<(), String> {
-    let mut workspace = None;
-    let mut name = None;
-    let mut index = 0;
-    while index < args.len() {
-        match (args[index].as_str(), args.get(index + 1).cloned()) {
-            ("--workspace", Some(v)) => {
-                workspace = Some(v);
-                index += 2;
-            }
-            (flag, _) if flag.starts_with("--") => return Err(format!("{} is not a flag this command takes", flag)),
-            (value, _) => {
-                name = Some(value.to_string());
-                index += 1;
-            }
-        }
-    }
-    let workspace = workspace.ok_or("--workspace is required, because a lend belongs to a folder")?;
-    let name = name.ok_or("unlend takes the name it was lent under")?;
-    let root = std::fs::canonicalize(&workspace).map_err(|e| format!("{} cannot be opened: {}", workspace, e))?;
-    let root_text = root.to_string_lossy().to_string();
-    let dir = paths::app_dir()?;
-    paths::ensure(&dir)?;
-    let mut policy = settings::load_policy(&dir, &root_text)?.unwrap_or_else(WorkspacePolicy::first_session);
-    policy.lend = lend::remove(&policy.lend, &name)?;
-    settings::save_policy(&dir, &root_text, &policy)?;
-    println!("taken back: @{}. the folder was not touched.", name.trim_start_matches('@'));
-    Ok(())
+/// The one sentence a removed feature says. Named rather than written inline because both the commands and the flag
+/// have to say the same thing, and because the next person to ask "why did --lend stop working" should find the answer
+/// in one place.
+fn lending_is_gone() -> String {
+    "lending was removed in 1.9.0: nothing is lent, and nothing outside the folder is reachable. open the folder you want an agent to work in as the workspace instead".to_string()
 }
 
 /// What a folder allows.
@@ -1266,7 +1195,6 @@ fn policy_command(args: &[String]) -> Result<(), String> {
     let mut deny: Vec<String> = Vec::new();
     let mut ignore: Vec<String> = Vec::new();
     let mut unignore: Vec<String> = Vec::new();
-    let mut lend: Vec<String> = Vec::new();
     let mut grants: Vec<String> = Vec::new();
     let mut taken_back: Vec<String> = Vec::new();
     // `--tool fs.write:ask`, and `--no-tool fs.write` to put a tool back to its default.
@@ -1285,7 +1213,9 @@ fn policy_command(args: &[String]) -> Result<(), String> {
             // `--ignore` sets the whole list, because that is what a policy file holds. Taking one pattern away used
             // to mean retyping every other one, so this removes from the list that is already there instead.
             ("--no-ignore", Some(v)) => unignore.push(v),
-            ("--lend", Some(v)) => lend.push(v),
+            // 1.9.0 removed lending. The flag is an error rather than ignored, for the same reason the command is: the
+            // person typing it believes a folder was handed to an agent.
+            ("--lend", _) => return Err(lending_is_gone()),
             // `--grant docs:read` or `--grant docs:readwrite`, and `--no-grant docs` to take it away again.
             ("--grant", Some(v)) => grants.push(v),
             ("--no-grant", Some(v)) => taken_back.push(v),
@@ -1387,14 +1317,6 @@ fn policy_command(args: &[String]) -> Result<(), String> {
         }
         policy.tools = perms.to_map();
     }
-    if !lend.is_empty() {
-        for folder in &lend {
-            if !Path::new(folder).is_dir() {
-                return Err(format!("{} is not a folder, so it cannot be lent", folder));
-            }
-        }
-        policy.lend = lend.clone();
-    }
 
     settings::save_policy(&dir, &root_text, &policy)?;
 
@@ -1405,6 +1327,11 @@ fn policy_command(args: &[String]) -> Result<(), String> {
         println!("exported: {}", target.display());
     }
 
+    // A policy file this build had to change says so here as well as in the window: one sentence, two places, and the
+    // command line is the one a script reads.
+    if let Some(note) = &policy.notice {
+        println!("{}", note);
+    }
     println!("folder: {}", root_text);
     println!("allowed: {}", if policy.allow.is_empty() { "nothing".to_string() } else { policy.allow.join(", ") });
     println!(
@@ -1423,10 +1350,6 @@ fn policy_command(args: &[String]) -> Result<(), String> {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-    );
-    println!(
-        "lent: {}",
-        if policy.lend.is_empty() { "nothing".to_string() } else { policy.lend.join(", ") }
     );
     // Every tool, not only the ones somebody changed: a list that shows the defaults is the only way to notice that a
     // tool which should be asking is not.

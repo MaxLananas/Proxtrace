@@ -883,63 +883,70 @@ fn the_policy_file(app_dir: &Path) -> PathBuf {
     found.remove(0)
 }
 
+/// 1.9.0 removed lending. The two commands are gone and both refuse out loud, because a person who typed one of them
+/// believes a folder was handed to an agent — silence would leave them believing it. `--lend` refuses the same way, and
+/// the policy file no longer has a line for it.
 #[test]
-fn a_folder_outside_the_workspace_is_lent_by_one_command_and_taken_back_by_one_command() {
-    let dir = scratch("lend");
+fn lending_is_gone_and_says_so_rather_than_doing_nothing() {
+    let dir = scratch("lend-gone");
     let app = dir.join("app");
     let workspace = dir.join("work");
     let papers = dir.join("papers");
     std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::create_dir_all(papers.join("2024")).unwrap();
-    std::fs::create_dir_all(workspace.join("inside")).unwrap();
+    std::fs::create_dir_all(&papers).unwrap();
     let workspace = workspace.to_string_lossy().to_string();
     let papers = papers.to_string_lossy().to_string();
 
-    let lent = run(&app, &["lend", &papers, "paperwork", "--workspace", &workspace]);
-    assert_eq!(lent.code, 0, "{}", lent.everything());
-    assert!(lent.out.contains("lent as @paperwork"), "{}", lent.out);
-    assert!(lent.out.contains("read only"), "{}", lent.out);
+    for command in ["lend", "unlend"] {
+        let refused = run(&app, &[command, &papers, "paperwork", "--workspace", &workspace]);
+        assert_ne!(refused.code, 0, "{} was accepted", command);
+        assert!(refused.said("lending was removed in 1.9.0"), "{}", refused.everything());
+        assert!(refused.said("nothing is lent"), "{}", refused.everything());
+    }
 
-    // The list is in the policy file, so it survives the program: this is the whole point of writing it down.
+    let flag = run(&app, &["policy", "--lend", &papers, "--workspace", &workspace]);
+    assert_ne!(flag.code, 0, "--lend was accepted");
+    assert!(flag.said("lending was removed in 1.9.0"), "{}", flag.everything());
+
+    // Nothing was written about a folder, and the summary has no line claiming one. (`lent:` was the line; the word
+    // cannot appear anywhere in the summary because the row it described is gone.)
+    let summary = run(&app, &["policy", "--workspace", &workspace]);
+    assert_eq!(summary.code, 0, "{}", summary.everything());
+    assert!(!summary.said("lent:"), "{}", summary.out);
     let policy = std::fs::read_to_string(the_policy_file(&app)).unwrap();
-    assert!(policy.contains("paperwork"), "{}", policy);
-
-    // The same name twice is refused rather than pointed at a second folder.
-    let again = run(&app, &["lend", &papers, "paperwork", "--workspace", &workspace]);
-    assert_ne!(again.code, 0);
-    assert!(again.said("already lent"), "{}", again.everything());
-
-    // A folder inside the workspace does not need lending, and is refused with the reason rather than by silence.
-    let inside = run(&app, &["lend", &format!("{}/inside", workspace), "--workspace", &workspace]);
-    assert_ne!(inside.code, 0);
-    assert!(inside.said("already open"), "{}", inside.everything());
-
-    let back = run(&app, &["unlend", "@paperwork", "--workspace", &workspace]);
-    assert_eq!(back.code, 0, "{}", back.everything());
-    assert!(back.out.contains("taken back"), "{}", back.out);
-    // Only the line went away; the folder is untouched.
-    assert!(papers.is_empty() || Path::new(&papers).join("2024").is_dir());
-    let policy = std::fs::read_to_string(the_policy_file(&app)).unwrap();
-    assert!(!policy.contains("paperwork"), "{}", policy);
-
-    // Taking back the same one twice says nothing is there rather than pretending.
-    let twice = run(&app, &["unlend", "paperwork", "--workspace", &workspace]);
-    assert_ne!(twice.code, 0);
-    assert!(twice.said("nothing is lent as"), "{}", twice.everything());
+    assert!(!policy.contains("\"lend\""), "{}", policy);
 }
 
+/// A policy file written before 1.9.0 loads, is rewritten without the lend, and the command line says why once.
 #[test]
-fn the_window_and_the_command_line_agree_that_nothing_is_lent_by_default() {
-    let dir = scratch("lend-default");
+fn a_policy_file_that_asks_for_lending_is_loaded_without_it_and_the_reason_is_printed() {
+    let dir = scratch("lend-file");
     let app = dir.join("app");
     let workspace = dir.join("work");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().to_string();
-    let policy = run(&app, &["policy", "--workspace", &workspace]);
-    assert_eq!(policy.code, 0, "{}", policy.everything());
-    assert!(policy.out.contains("lent: nothing"), "{}", policy.out);
-    // And lending is not on either, so a lent folder would still be out of reach until a person turns it on.
-    assert!(!policy.out.contains("lent: ") || !policy.out.contains(", lend"), "{}", policy.out);
+
+    // Make the app write its own policy first, then put lending into it by hand, the way an older build left it.
+    let first = run(&app, &["policy", "--workspace", &workspace]);
+    assert_eq!(first.code, 0, "{}", first.everything());
+    let file = the_policy_file(&app);
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    value["allow"] = serde_json::json!(["read", "write", "lend"]);
+    value["lend"] = serde_json::json!(["/somewhere/papers"]);
+    std::fs::write(&file, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+    let second = run(&app, &["policy", "--workspace", &workspace]);
+    assert_eq!(second.code, 0, "{}", second.everything());
+    // Both the summary and the sentence the load wrote: the file was changed, so the change is said out loud here too.
+    assert!(second.said("lending was removed in 1.9.0"), "{}", second.everything());
+
+    // The file was rewritten, so the next run has nothing to say and nothing to drop.
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("\"lend\""), "{}", after);
+    let again = run(&app, &["policy", "--workspace", &workspace]);
+    assert_eq!(again.code, 0, "{}", again.everything());
+    assert!(!again.said("lending was removed"), "{}", again.everything());
 }
 
 /// The fingerprint of the development key this build carries, as `proxtrace key` prints it.

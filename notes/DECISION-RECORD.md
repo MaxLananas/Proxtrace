@@ -3361,3 +3361,59 @@ body cannot be told from a screen that failed to draw.
 517 tests, 0 failed. This release adds: the handoff's two-minute sentence, eight tests for the folder deletes against a
 real disk, three more over the wire, one for a mode that cannot be loosened, one for a target under a protected grant,
 and one for a link that is not followed. 506 → 517.
+
+# Part 48 — the folder and nowhere else
+
+Lending is gone in 1.9.0. It existed from 1.4.0: a folder outside the workspace could be handed to a session, read only,
+under a name the agent could type (`@paperwork`). It was written carefully — its own policy row, its own refusal, its own
+tab line — and it was still the wrong shape for this program, because it was the single place where *"one folder, and
+nowhere else"* was not literally true. Every other guarantee is built for one root: the jail's real-path check, the
+ignore list, the record. Lending meant each of those had a second case, and a second case in a guard is a second thing
+to be wrong about.
+
+### D-178. Removing a feature is not the same as deleting its code
+
+Two of the three decisions in this removal are about people, not code.
+
+**A policy file that says `lend` still loads.** Every folder someone opened with lending on has a `policy.json` with the
+key in it, and there were three ways to answer that: refuse to load (an upgrade that breaks a working setup), ignore the
+key (the file now says something untrue, silently), or load it, drop the key, rewrite the file, and say so once. The
+third is taken. The sentence is one constant, printed on the Policy tab and on the command line, because a script is as
+much a reader as a person:
+
+> this folder's policy asked for lending, and lending was removed in 1.9.0: the row and the folder list are gone, and
+> nothing outside the workspace is reachable. the file was rewritten without them
+
+The import path does the same and puts it in `kept_mine`, since an export from another machine is the same situation with
+a different file name.
+
+**`--lend`, `proxtrace lend` and `proxtrace unlend` refuse out loud.** Not ignored, not a warning — a non-zero exit and
+a sentence. A person who typed one of those believes a folder was handed over, and a program that says nothing leaves
+them believing it. Silence is only safe when the thing that did not happen is invisible; this one would change what the
+agent can reach.
+
+### D-179. `@` goes back to being a character
+
+The `@name` prefix was the jail's way of saying *"a lent folder"*. With the feature gone it would have meant nothing, so
+a leading `@` is an ordinary character again — `@invoices/march.pdf` is a path inside the workspace, and legal. The
+tests that used to prove `@` could only mean one thing now prove it means none: `@invoices/C:\Windows\win.ini` is
+refused as an **alternate stream** rather than a drive letter (there is no lend for a drive to hide behind any more),
+and a doubled separator in the middle is not "rooted in disguise", just a spelling of the same name. Both are in
+`core/tests/jail.rs` under a name that says so.
+
+The jail is one root again: one `contains_final`, one admit, no `is_lent`, no `LentReadOnly`, no second branch in the
+tool-path check. Nothing was kept "in case".
+
+### D-180. The field that is always empty
+
+`/px1/self` had a `lent` list. It becomes `[]` in every session, and the temptation is to leave it there so no agent
+breaks. It is not left there. The wire is a promise, and an always-empty promise is worse than an absent one: an agent
+that reads `lent: []` learns the tool supports lending and has none today, which is a lie about tomorrow.
+
+### Counting
+
+502 tests, 0 failed. The removal deletes more than it adds: `core/tests/lending.rs` is gone entirely, the two lend tests
+in `app/tests/edge.rs` are replaced by two about the refusal and the migration, and four tests are new elsewhere (the
+policy file that loads and is rewritten, the export that is imported without it, the two jail spellings). 517 → 502,
+and the drop is the point of the release.
+

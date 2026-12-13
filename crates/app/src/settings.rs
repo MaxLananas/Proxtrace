@@ -223,14 +223,16 @@ pub struct WorkspacePolicy {
     pub allow: Vec<String>,
     /// Patterns kept out of reach, relative to the folder unless written with a separator.
     pub ignore: Vec<String>,
-    /// Folders outside the workspace lent to the agent for this session. Absolute paths, confirmed by a human.
-    pub lend: Vec<String>,
     /// Paths inside the workspace with their own read and write. The most specific one wins; where none covers a path,
     /// the rows above decide.
     pub grants: Vec<PathGrant>,
     /// What each tool does without being asked: `auto`, `ask` or `deny`. Only the tools somebody has a different
     /// opinion about are stored, so a folder nobody edited carries no rows and gets the built-in defaults.
     pub tools: std::collections::BTreeMap<String, proxtrace_core::perm::Mode>,
+    /// One line for the window, when loading the file had to change it. Not saved and not part of the file's shape:
+    /// it exists so a migration can say what it did once, on the tab and on the command line, instead of happening in
+    /// silence. `None` is every ordinary load.
+    pub notice: Option<String>,
 }
 
 impl WorkspacePolicy {
@@ -240,9 +242,9 @@ impl WorkspacePolicy {
         WorkspacePolicy {
             allow: vec!["read".to_string(), "write".to_string()],
             ignore: Vec::new(),
-            lend: Vec::new(),
             grants: Vec::new(),
             tools: std::collections::BTreeMap::new(),
+            notice: None,
         }
     }
 
@@ -286,15 +288,10 @@ impl WorkspacePolicy {
 }
 
 /// The capabilities this build can actually refuse or allow. A person editing a policy sees exactly these.
-pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 6] = [
+pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 5] = [
     ("read", proxtrace_core::policy::Cap::Read),
     ("write", proxtrace_core::policy::Cap::Write),
     ("delete", proxtrace_core::policy::Cap::Delete),
-    // `lend` was enforced by the kernel from the moment lending existed, and this list did not carry it, so the row on
-    // the Policy tab was saved to the file and then dropped on the way to the kernel: a lent folder stayed unreadable
-    // however many times a person turned it on. Found while building the next row, and the test below is the reason it
-    // cannot happen again.
-    ("lend", proxtrace_core::policy::Cap::Lend),
     ("env", proxtrace_core::policy::Cap::Env),
     // O-8: its own row, and it starts where every row starts — denied, because a capability absent from every set is
     // refused. A person allowing `delete` has not allowed this one.
@@ -391,12 +388,30 @@ pub fn load_policy(app_dir: &Path, workspace: &str) -> Result<Option<WorkspacePo
     };
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
+    // `lend` is still an accepted key and is no longer a field: 1.9.0 removed lending, and a policy file written by an
+    // earlier build is somebody's working setup, so it loads. What it said about lending is dropped (see below), and
+    // the file is rewritten without it — a file that keeps saying something untrue about itself is worse than one that
+    // was migrated.
     check_keys(&value, &["schema", "workspace", "allow", "ignore", "lend", "grants", "tools"], "policy")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!("{} is a version this build does not read", path.display()));
     }
-    Ok(Some(policy_from_value(&value)?))
+    let mut policy = policy_from_value(&value)?;
+    let said_lending = !policy.allow.iter().filter(|held| *held == "lend").count().eq(&0)
+        || value.get("lend").and_then(|v| v.as_array()).map(|list| !list.is_empty()).unwrap_or(false);
+    if said_lending {
+        // The third of the three options: load the file, drop the key, and say once that it was dropped. Refusing would
+        // stop a working setup on an upgrade; ignoring it silently would leave a file saying something untrue.
+        policy.allow.retain(|held| held != "lend");
+        policy.notice = Some(LENDING_DROPPED.to_string());
+        save_policy(app_dir, workspace, &policy)?;
+    }
+    Ok(Some(policy))
 }
+
+/// What a policy file written before 1.9.0 is told when it asks for a folder to be lent. Written here rather than at
+/// the window because the command line prints it too: one sentence, two places.
+pub const LENDING_DROPPED: &str = "this folder's policy asked for lending, and lending was removed in 1.9.0: the row and the folder list are gone, and nothing outside the workspace is reachable. the file was rewritten without them";
 
 pub fn save_policy(app_dir: &Path, workspace: &str, policy: &WorkspacePolicy) -> Result<(), String> {
     let value = serde_json::json!({
@@ -404,7 +419,6 @@ pub fn save_policy(app_dir: &Path, workspace: &str, policy: &WorkspacePolicy) ->
         "workspace": workspace,
         "allow": policy.allow,
         "ignore": policy.ignore,
-        "lend": policy.lend,
         // Tidied on the way out as well as on the way in, so the file a person opens says `docs` rather than `./docs/`
         // and two spellings of one folder cannot both live in it.
         "grants": policy.grants.iter().map(|grant| serde_json::json!({
@@ -467,7 +481,10 @@ fn policy_from_value(value: &serde_json::Value) -> Result<WorkspacePolicy, Strin
         }
         Some(_) => return Err("tools should be a list of tool names and modes".to_string()),
     };
-    Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, lend: list("lend")?, grants, tools })
+    // `lend` is read and thrown away: a file that still lists folders is a file from before 1.9.0, and there is no
+    // second root for the paths to point at any more.
+    let _ = list("lend")?;
+    Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, grants, tools, notice: None })
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
@@ -511,7 +528,6 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
         value["policy"] = serde_json::json!({
             "allow": policy.allow,
             "ignore": policy.ignore,
-            "lend": policy.lend,
             "grants": policy.grants.iter().map(|grant| serde_json::json!({
                 "path": grant.path,
                 "read": grant.read,
@@ -617,11 +633,9 @@ pub fn import(
                 report.less_safe.push(format!("policy: {} would no longer be kept out", pattern));
             }
         }
-        if !imported.lend.is_empty() {
-            report.kept_mine.push(format!(
-                "lend: {} folder(s) were in the file and are not lent until you name them here",
-                imported.lend.len()
-            ));
+        if imported.allow.iter().any(|held| held == "lend") {
+            // A file from before 1.9.0. The capability is gone, so the import carries everything else and says so.
+            report.kept_mine.push(LENDING_DROPPED.to_string());
         }
         // A grant that gives more than this folder gives now is said out loud, because a policy is a restriction and
         // the interesting direction of an import is the one that removes one.
@@ -647,12 +661,11 @@ pub fn import(
             }
         }
         report.policy = Some(WorkspacePolicy {
-            allow: imported.allow,
+            allow: imported.allow.into_iter().filter(|held| held != "lend").collect(),
             ignore: imported.ignore,
-            // Lent folders are paths on a machine. A path from another machine is not a folder on this one.
-            lend: before.lend,
             grants: imported.grants,
             tools: imported.tools,
+            notice: None,
         });
     }
 
@@ -981,16 +994,45 @@ mod tests {
         assert!(report.less_safe.iter().any(|line| line.contains("secrets")), "{:?}", report.less_safe);
     }
 
+    /// 1.9.0. An export from before it names a capability this build no longer has, and the import carries everything
+    /// else and says so rather than refusing the whole file or importing "lend" as though it meant something.
     #[test]
-    fn a_lent_folder_from_another_machine_is_not_lent_here() {
-        let mut mine = WorkspacePolicy::first_session();
-        mine.lend = vec!["C:\\mine\\shared".to_string()];
-        let mut theirs = WorkspacePolicy::first_session();
-        theirs.lend = vec!["D:\\their\\shared".to_string(), "E:\\elsewhere".to_string()];
-        let text = export(&Settings::default(), Some(&theirs));
-        let report = import(&text, &Settings::default(), Some(&mine)).unwrap();
-        assert_eq!(report.policy.unwrap().lend, vec!["C:\\mine\\shared".to_string()]);
-        assert!(report.kept_mine.iter().any(|line| line.starts_with("lend")), "{:?}", report.kept_mine);
+    fn an_export_that_asks_for_lending_is_imported_without_it_and_says_so() {
+        let text = r#"{"schema":1,"scope":"both","policy":{"allow":["read","write","lend"],"ignore":[],"lend":["C:\\mine\\shared"],"grants":[],"tools":{}}}"#;
+        let report = import(text, &Settings::default(), Some(&WorkspacePolicy::first_session())).unwrap();
+        let policy = report.policy.expect("a policy");
+        assert!(!policy.allows("lend"), "lend survived the import: {:?}", policy.allow);
+        assert!(policy.allows("read") && policy.allows("write"), "{:?}", policy.allow);
+        assert!(report.kept_mine.iter().any(|line| line.contains("lending was removed in 1.9.0")), "{:?}", report.kept_mine);
+    }
+
+    /// And the other half of the same decision: a *policy file* that says `lend` loads, is rewritten without it, and
+    /// comes back with one sentence about what happened. Refusing would stop a working setup on an upgrade; ignoring it
+    /// would leave a file saying something untrue.
+    #[test]
+    fn a_policy_file_from_before_1_9_0_loads_and_is_rewritten_without_the_lend() {
+        let dir = std::env::temp_dir().join(format!("proxtrace-policy-lend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = policy_path(&dir, "/ws");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"schema":1,"workspace":"/ws","allow":["read","lend"],"ignore":[],"lend":["C:\\mine\\shared"],"grants":[],"tools":{}}"#,
+        )
+        .unwrap();
+
+        let loaded = load_policy(&dir, "/ws").unwrap().expect("the file was refused");
+        assert!(loaded.allows("read"));
+        assert!(!loaded.allows("lend"), "{:?}", loaded.allow);
+        assert_eq!(loaded.notice.as_deref(), Some(LENDING_DROPPED));
+
+        // The file itself no longer mentions it, so the next load has nothing to say.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("lend"), "{}", text);
+        let again = load_policy(&dir, "/ws").unwrap().expect("the rewritten file was refused");
+        assert_eq!(again.notice, None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

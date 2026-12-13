@@ -134,8 +134,9 @@ pub struct Live {
     /// What the jail keeps out: the person's policy list with the folder's own `.harnessignore` merged into it. This
     /// is the list the kernel is given, so the two can never drift apart.
     pub ignoring: Vec<String>,
-    /// One line about the folders lent to this session, in the words the policy tab uses.
-    pub lent_note: String,
+    /// One line the policy file asked to have said — a migration, in practice: the load dropped something from the
+    /// file and this is how the person is told. Empty is every ordinary session.
+    pub notice: String,
     /// The note last handed over: on the clipboard, in the record, and available again on `c`.
     pub handoff_note: String,
     /// What the server said each act was, waiting for the line in the record it belongs to.
@@ -147,8 +148,6 @@ pub struct Live {
     /// A line being typed on the Policy tab: which list it will go into, and what has been typed so far. `None` when
     /// nothing is being typed, which is most of the time.
     pub typing: Option<Typing>,
-    /// The lent folders as read, so the kernel can be given exactly what the line above describes.
-    pub lent: crate::lend::Parsed,
     /// The same kernel the server uses, held directly. The window draws from this rather than through the server,
     /// because a request that is waiting for a person holds the server for as long as it waits — and a window that
     /// cannot draw is a window that cannot answer the question it is showing.
@@ -220,11 +219,10 @@ impl Live {
             section_cursor: None,
             helper: Helper::None,
             ignoring: Vec::new(),
-            lent_note: String::new(),
+            notice: String::new(),
             handoff_note: String::new(),
             said: std::collections::VecDeque::new(),
             typing: None,
-            lent: crate::lend::Parsed { lent: Vec::new(), refused: Vec::new() },
             kernel,
             agent_name,
             admission,
@@ -252,9 +250,9 @@ impl Live {
         // what the folder allows or hides — the thing being governed can edit a file inside it, and a guard the guarded
         // thing can edit is not a guard. What the agent may not see is set in this window and nowhere else.
         self.ignoring = self.policy.ignore.clone();
-        let lent = crate::lend::parse(&self.policy.lend, &self.workspace);
-        self.lent_note = lent.summary();
-        self.lent = lent;
+        // What the file asked to have said when it was loaded. 1.9.0 is the case: a policy that named a lent folder is
+        // rewritten without it, and the tab says so once rather than the change happening in silence.
+        self.notice = self.policy.notice.clone().unwrap_or_default();
     }
 
     fn lock(&self) -> MutexGuard<'_, Server> {
@@ -1214,7 +1212,6 @@ impl Live {
         let mut kernel = self.kernel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         kernel.set_policy(self.policy.to_kernel());
         kernel.set_ignores(self.ignoring.clone());
-        kernel.set_lent(self.lent.lent.clone());
     }
 
     /// Say something once, on the line the screen keeps for what a person should read next, and in the printed mode
@@ -1381,7 +1378,7 @@ impl Screen for Live {
                 })
                 .collect(),
             ignores: self.policy.ignore.clone(),
-            lent_note: self.lent_note.clone(),
+            notice: self.notice.clone(),
             settings: settings_rows,
             tool_rows: self.tool_rows.clone(),
             section_cursor: self.section_cursor,
@@ -1511,7 +1508,7 @@ impl Screen for Live {
             Key::Character('g') if self.tab == Tab::Policy => self.grant_by_picking(),
             Key::Character('i') if self.tab == Tab::Policy => self.keep_out_by_picking(),
             // The row under the cursor, flipped, whatever it is: until 1.8.5 only `read` and `write` had keys, so
-            // `delete`, `lend` and `env` were drawn on that tab and could not be turned on from the window at all.
+            // `delete` and `env` were drawn on that tab and could not be turned on from the window at all.
             Key::Enter | Key::Character(' ') if self.tab == Tab::Session => self.open_line(),
             Key::Escape if self.tab == Tab::Session && self.session_open => self.open_line(),
             Key::Enter | Key::Character(' ') if self.tab == Tab::Policy => self.flip_row(),
@@ -1991,14 +1988,14 @@ mod tests {
     }
 
 
-    /// Until 1.8.5 only `read` and `write` had keys on the Policy tab, so `delete`, `lend` and `env` were drawn and
+    /// Until 1.8.5 only `read` and `write` had keys on the Policy tab, so `delete` and `env` were drawn and
     /// could not be changed without dropping to a terminal. The row under the cursor is the thing Enter acts on, which
     /// is what the cursor is for.
     #[test]
     fn enter_flips_the_capability_row_the_cursor_is_on_and_says_what_the_others_need() {
         let (mut live, _desk) = a_window("flip");
         live.tab = Tab::Policy;
-        // The rows are read, write, delete, lend, env in that order, and delete is the third.
+        // The rows are read, write, delete, delete_tree, env in that order, and delete is the third.
         let delete = live.view().policy.iter().position(|row| row.cap.eq_ignore_ascii_case("delete")).unwrap();
         live.selected = delete;
         let before = live.policy.allows("delete");

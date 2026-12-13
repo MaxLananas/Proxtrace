@@ -270,10 +270,6 @@ pub enum KernelError {
     /// A move whose destination is already there. Merging two files is not a rename, and guessing which one the person
     /// meant is not this program's job.
     WouldOverwrite,
-    /// The path is in a folder somebody lent, and a lent folder is read-only. Named on its own because "you cannot
-    /// write here" and "you cannot read here" are different sentences for an agent that is trying to do the right
-    /// thing.
-    LentReadOnly,
     /// The edit does not describe one place in the file: the text was not there, or it was there more than once.
     /// Named separately because "your search text appears four times" is the difference between an agent that fixes
     /// itself and one that guesses.
@@ -310,7 +306,6 @@ impl KernelError {
             KernelError::BudgetExhausted => crate::wire::codes::BUDGET_EXHAUSTED,
             KernelError::Platform(_) => "px1.kernel.platform",
             KernelError::Audit(_) => "px1.audit.unavailable",
-            KernelError::LentReadOnly => "px1.jail.lent_read_only",
             KernelError::EmptyNeedle => "px1.search.empty",
             KernelError::Missing => "px1.fs.not_found",
             KernelError::Env(refusal) => refusal.code(),
@@ -398,30 +393,11 @@ impl Kernel {
         }
     }
 
-    /// Lent folders, by the name an agent types. The app sets these once and again whenever a person lends or takes
-    /// one back, so the list an agent is told about is the list the jail enforces.
-    pub fn set_lent(&mut self, lent: Vec<crate::jail::Lent>) {
-        self.jail.set_lent(lent);
-    }
-
-    pub fn lent_names(&self) -> Vec<String> {
-        self.jail.lent().iter().map(|lent| format!("@{}", lent.name)).collect()
-    }
-
     fn admit(&self, requested: &str, cap: Cap) -> Result<String, KernelError> {
+        // One root, one decision: after 1.9.0 there is no second kind of path here, so the row and the path are the
+        // whole of it.
+        //
         let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
-        if admitted.is_lent() {
-            // A lent folder is outside the workspace, so the workspace's read/write split does not describe it. It is
-            // read-only whatever the policy says, and whether an agent may look in one at all is the `lend` row.
-            if cap != Cap::Read {
-                return Err(KernelError::LentReadOnly);
-            }
-            return match self.policy.decide(Cap::Lend) {
-                Decision::Allow => Ok(admitted.joined),
-                Decision::Deny(reason) => Err(KernelError::Denied(reason)),
-                Decision::Ask(reason) => Err(KernelError::NeedsApproval(reason)),
-            };
-        }
         // The path decides as well as the row: a grant on a folder is the whole point of having them, and the jail has
         // already told us what the path is once it is spelled out — so the decision is taken on the path the platform
         // will actually be given rather than on what the caller typed.
@@ -519,7 +495,7 @@ impl Kernel {
     ///
     /// This is the tool the notes asked for by name: agents reach for PowerShell to grep, and every one of those calls
     /// is a shell this app did not want to open. Doing it here means the search is inside the same folder line as
-    /// everything else — every file is admitted before it is read, so the ignore list and the lent folders apply
+    /// everything else — every file is admitted before it is read, so the ignore list applies
     /// without a second implementation of either — and that a file is read through the guarded handle rather than by
     /// path.
     ///
@@ -1101,12 +1077,6 @@ impl Kernel {
     /// They are checked before the call, so a tool is never handed a path the app would have refused itself.
     pub fn admit_path(&self, requested: &str) -> Result<String, KernelError> {
         let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
-        // A tool is a program this app did not write, and a lent folder is somebody else's paperwork. A tool that
-        // wants to work in the workspace is the only shape of that which was ever asked for, so a path into a lent
-        // folder is refused here rather than being left to the manifest to promise not to write.
-        if admitted.is_lent() {
-            return Err(KernelError::LentReadOnly);
-        }
         Ok(admitted.joined)
     }
 

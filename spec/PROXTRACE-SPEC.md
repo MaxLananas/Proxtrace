@@ -809,30 +809,28 @@ return the folder.
 `GET /px1/self` is how an agent finds out what it can do instead of guessing. It is also the same catalogue the
 window's Tools tab draws, from one list in `crates/core/src/caps.rs`, so the screen and the wire cannot disagree.
 
-### 8.2b Folders lent from outside the workspace (added in 1.4.0)
+### 8.2b Folders lent from outside the workspace — **removed in 1.9.0**
 
-The notes wanted a `.harnessallow`: a file where a person lists a folder the agent may also reach. The instinct is
-right and the placement is the problem — the workspace is writable by the agent, so a file in it that grants access is
-a permission slip the prisoner can sign. The resolution:
+Lending existed from 1.4.0 to 1.8.9 and is gone. It was the one way a path outside the workspace was ever reachable:
+`proxtrace lend PATH [ASNAME]`, a `lend` policy row, an `@name` prefix in the jail, a read-only rule for every write
+into one, and a list of names in `/px1/self`. The owner asked for it to be removed completely (*"remove the lend feature
+completely"*), and the reason it is right is that nothing else in the protocol reaches outside the folder — so with
+lending gone, *"one folder, and nowhere else"* is true with no qualification and no second code path.
 
-- **The list is not in the workspace.** It is `lend` in the folder's own `policy.json`, in the app's directory, edited
-  by `proxtrace lend PATH [ASNAME] --workspace DIR` and taken back by `proxtrace unlend NAME --workspace DIR`. The
-  Policy tab shows it.
-- **A lent folder has a name**, because a path is a terrible thing to type: `@paperwork/march.pdf`, `@invoices` for the
-  folder itself. A leading `@` names a lent folder and nothing else; an `@` anywhere else is an ordinary character.
-- **It is read only.** `fs.write`, `fs.edit`, `fs.mkdir` and `fs.delete` into a lent path are refused with
-  `px1.jail.lent_read_only`, whatever the policy says. A tool's path arguments are refused the same way, because a tool
-  is a program this app did not write.
-- **Using one is its own capability.** `lend` is a policy row and is off by default, so lending a folder and letting an
-  agent read it are two decisions rather than one.
-- **The same folder line applies.** `..` still climbs nowhere, drive letters and device names are still refused, and the
-  real-path check accepts a resolved path only if it is inside the workspace or inside a folder that was lent.
-- **A folder inside the workspace cannot be lent.** It is already open, with the person's ignore list on it, and a second
-  way in that is read-only but not ignored is one way in too many.
-- **A line that cannot be read lends nothing**, and says which line: relative, missing, not a folder, a name with a
-  separator in it, a name already used, or more than eight folders.
+What happened to each piece:
 
-`%APPDATA%\Proxtrace` holds the list, so it survives a restart; nothing is ever written inside a lent folder.
+| where | what |
+|---|---|
+| `Cap::Lend` | gone. The capability list is `read`, `write`, `delete`, `delete_tree`, `env` on the tab, and the row it used to drive is not drawn. |
+| `crates/app/src/lend.rs` | deleted: the parser, `--lend NAME=PATH`, `proxtrace lend`, `proxtrace unlend`, and their refusals. |
+| `Jail` | `Lent`, `set_lent`, `lent()`, `@name` addressing, `is_lent`, `LentReadOnly`, and the second root in the real-path check are all gone. A leading `@` is an ordinary character again. |
+| `/px1/self` | the `lent` list is gone, and the key with it: an agent that read an always-empty field would be reading a promise the jail no longer keeps. |
+| the policy file | a `policy.json` that says `lend` or lists folders still **loads**. The key is dropped, the file is rewritten without it, and one sentence says so — on the Policy tab and on the command line. |
+| the command line | `proxtrace lend`, `proxtrace unlend` and `--lend` all refuse and exit non-zero: *"lending was removed in 1.9.0: nothing is lent, and nothing outside the folder is reachable. open the folder you want an agent to work in as the workspace instead"*. Silence would leave somebody believing a folder had been handed over. |
+
+What it costs: somebody who was lending a `Downloads` folder has no replacement, and that work now means opening that
+folder as the workspace instead. That is the whole of the replacement, and it is a real one: the jail, the ignore list
+and the record all apply to whichever folder was opened.
 
 ### 8.2c The keys, and a change of key (added in 1.4.0)
 
@@ -956,6 +954,27 @@ work. One connection is one thread, so a question costs a thread and a connectio
 
 A held question is still a request that has not been answered — `fs.list` and `hello` come back in about 120 ms while
 a write waits, which is the number to keep in mind: the wait belongs to the thing that was asked about.
+
+### 8.2y One folder, and nowhere else (1.9.0)
+
+Lending is removed. There is no `--lend`, no `proxtrace lend`, no `proxtrace unlend`, no `lend` policy row, no `@name`
+prefix, no second root in the jail and no `lent` key on `/px1/self`. §8.2b is the full record of what went and what it
+costs; this section is the promise it leaves behind, because it is the shortest true statement of what this program is:
+
+> **One folder, and nothing outside it, with no exceptions and no second code path.**
+
+Every guarantee in this document — the jail's real-path check, the ignore list, the policy, the record — was written for
+one root. Until 1.9.0 each of them had a second case for a lent folder. They do not now, and the tests that describe
+them are shorter.
+
+Two migration promises, because removing a feature is not the same as deleting its code:
+
+- A `policy.json` that says `lend`, or lists folders, **loads**. The key is dropped, the file is rewritten without it, and
+  one sentence says why — on the Policy tab and on the command line. An import from another machine does the same and
+  says so in `kept_mine`.
+- `--lend`, `proxtrace lend` and `proxtrace unlend` **refuse out loud** and exit non-zero: *"lending was removed in
+  1.9.0: nothing is lent, and nothing outside the folder is reachable. open the folder you want an agent to work in as
+  the workspace instead"*. Silence would leave somebody believing a folder had been handed over.
 
 ### 8.2x A folder can be deleted, and the window stops narrating itself (1.8.9)
 
@@ -1087,7 +1106,7 @@ the index and `[` / `]` still jump. Three things came with it:
 - **A verdict, first, in words** — *"This agent may read and write here, and nothing else." / "4 of 12 tools run without
   asking, 8 wait for you, 0 are refused."* Built from the rows themselves, so it cannot drift away from the switches
   underneath it.
-- **A clause beside every capability**, because `Lend` and `Env` mean nothing to somebody opening this tab for the
+- **A clause beside every capability**, because `Env` means nothing to somebody opening this tab for the
   first time: *"reads one folder you lent it, and never writes"*.
 - **The decision drawn as two positions with the live one bracketed** — `[allow] deny` — rather than a word with a
   colour. Two, not three: a capability row is allow or deny and nothing between. The `A`, `S` and `D` keys belong to
@@ -1126,7 +1145,7 @@ the rows below the last name had no edge at all. Every row of the rail is now dr
 merely cut, and a test walks the body of the tab and asserts that every row has the rule at the same cell — counted in
 cells, not bytes, because the active-section marker is three bytes wide and one cell wide.
 
-**Half the capability rows had no key.** `read` and `write` had `r` and `w`; `delete`, `lend` and `env` were drawn on
+**Half the capability rows had no key.** `read` and `write` had `r` and `w`; `delete` and `env` were drawn on
 the *What may be done* section and could only be changed from a terminal. `Enter` (or space) now flips the row under the
 cursor, whatever it is, and on a row that is not a capability it says which key does apply. That is one key for five
 rows instead of two more letters to learn, and it uses the cursor the tab already has.
@@ -1390,7 +1409,7 @@ a path the workspace-wide rows decide exactly as they did before — so a folder
 and a folder with writing on can have `docs` made read-only, which are the two things people actually ask for.
 Deleting follows writing: a file somebody may not write is not one they may erase. `..` out of the folder matches no
 grant, and the jail refuses it a moment later; the two answers agree about what the path was because both are taken
-after the jail has normalised it. Only read, write and delete are path-shaped; `env`, `lend` and the rest are still one
+after the jail has normalised it. Only read, write, delete and delete_tree are path-shaped; `env` and the rest are still one
 row each.
 
 **The Policy tab is a list you can edit.** The capability rows, the paths and the patterns kept out are one list under

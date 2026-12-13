@@ -459,8 +459,11 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
         // two tools change nothing and never ask, and a list that silently leaves them out reads as a list that has
         // lost them.
         if group == 3 {
-            if !view.lent_note.is_empty() {
-                lines.push((format!("{}{}{}", DIM, cells::fit(&view.lent_note, columns.saturating_sub(1)), RESET), None));
+            // A line the loaded policy asked to have said: the file was rewritten and this is the reason. Rare, and
+            // worth a line when it happens, because a settings file that changes itself in silence is not a thing a
+            // person should have to notice by comparing.
+            if !view.notice.is_empty() {
+                lines.push((format!("{}{}{}", DIM, cells::fit(&view.notice, columns.saturating_sub(1)), RESET), None));
             }
             if !view.modes.iter().any(|item| item.name == "env.get") {
                 let note = "env.get is not here: the env row above decides it. sys.info and self never ask.";
@@ -589,13 +592,12 @@ fn policy_line(view: &View, shape: Breakpoint, group: usize, index: usize, colum
 
 /// What each capability means, in the words the row needs beside it.
 ///
-/// The names are not self-explaining: `Lend` and `Env` mean nothing to somebody opening this tab for the first time,
+/// The names are not self-explaining: `Env` means nothing to somebody opening this tab for the first time,
 /// and a decision with no clause beside it is a switch a person flips to see what happens.
-const CAP_MEANS: [(&str, &str); 6] = [
+const CAP_MEANS: [(&str, &str); 5] = [
     ("read", "reads a file it was given"),
     ("write", "replaces one whole, and makes new ones"),
     ("delete", "takes a file away. there is no undo"),
-    ("lend", "reads one folder you lent it, and never writes"),
     ("env", "reads twelve named variables, and no others"),
     ("delete_tree", "takes a whole folder away, and everything in it"),
 ];

@@ -654,12 +654,24 @@ marquee, and the export line.
 
 ---
 
-## O-11. Remove the lend feature completely
+## O-11. Remove the lend feature completely — **built in 1.9.0**
 
-**Asked for** by the owner, 2026-12-13: *"remove the lend feature completely"*. Not built.
+**Asked for** by the owner, 2026-12-13: *"remove the lend feature completely"*.
 
-This is not a UI change and it is not one commit. Lending is the one way a path outside the workspace has ever been
-reachable, and it is load-bearing in more places than the tab that shows it:
+> **Done in 1.9.0.** Every row of the table below went, and the three consequences were decided as recommended: a policy
+> file that says `lend` **loads**, the key is dropped, the file is rewritten, and one sentence says why (on the Policy
+> tab and on the command line); `--lend` refuses out loud with a non-zero exit; no dead jail branch was kept — one root,
+> one decision. Two things were found while building it: `@name` made a leading `@` mean two things, so with lending gone
+> a leading `@` is an ordinary character (and `@invoices/C:\x` is now refused as an alternate stream rather than a drive
+> letter, because a colon after a name can no longer be a drive hiding behind a lend); and a doubled separator in the
+> middle of a path used to be refused as "rooted" for the same reason and is now just a spelling of the same name. Both
+> are tests in `core/tests/jail.rs`. The forum-visible version is 1.9.0 and not 1.8.9 — `v1.8.9` was tagged and pushed
+> before the work started, so the sentence says 1.9.0 and the release note begins with it.
+>
+> What it costs, said in the release note: somebody who was lending a `Downloads` folder has no replacement, and that
+> work now means opening that folder as the workspace.
+
+The original entry, kept as written before the work:
 
 | where | what goes |
 |---|---|
