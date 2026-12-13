@@ -55,7 +55,7 @@ impl Spec {
 struct Job {
     id: u64,
     cancel: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Outcome>>>,
+    result: Arc<Mutex<Option<(Outcome, bool)>>>,
 }
 impl Job {
     fn running(&self) -> bool { self.result.lock().unwrap_or_else(|p| p.into_inner()).is_none() }
@@ -98,8 +98,8 @@ impl Host {
         std::thread::spawn(move || {
             let outcome = process.wait(&worker_cancel, Duration::from_millis(spec.timeout_ms));
             let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-            let _ = kernel.lock().unwrap_or_else(|p| p.into_inner()).note(at, "host.command.finished", &format!("job={}; code={:?}; cancelled={}; timeout={}", id, outcome.code, outcome.cancelled, outcome.timed_out));
-            *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
+            let audit_ok = kernel.lock().unwrap_or_else(|p| p.into_inner()).note(at, "host.command.finished", &format!("job={}; code={:?}; cancelled={}; timeout={}", id, outcome.code, outcome.cancelled, outcome.timed_out)).is_ok();
+            *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some((outcome, audit_ok));
         });
         self.job = Some(Job { id, cancel, result });
         Ok(id)
@@ -109,7 +109,7 @@ impl Host {
             let result = job.result.lock().unwrap_or_else(|p| p.into_inner());
             match result.as_ref() {
                 None => json!({"id":job.id,"state":"running"}),
-                Some(r) => json!({"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
+                Some((r, audit_ok)) => json!({"audit_completion":audit_ok,"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
             }
         });
         json!({"execution_enabled":self.enabled,"emergency_stopped":self.stopped,"scope":"current-user-outside-workspace","approval":"every-command","persistent":false,"admin":false,"desktop":false,"browser":false,"job":job})

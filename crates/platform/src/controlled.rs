@@ -52,11 +52,9 @@ impl Controlled {
         // cmd.exe parses its own argv[0]. Mixed '/' separators and verbatim
         // prefixes can be interpreted as switches by that legacy parser.
         #[cfg(windows)]
-        let program = crate::strip_verbatim(&program.canonicalize().map_err(|e| e.to_string())?.to_string_lossy());
+        let program = normal_command_path(program)?;
         #[cfg(windows)]
-        let cwd = Path::new(cwd).canonicalize().map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        let cwd = std::path::PathBuf::from(crate::strip_verbatim(&cwd.to_string_lossy()));
+        let cwd = normal_command_path(cwd)?;
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Do not copy tokens from the server's environment into the child.
@@ -69,7 +67,7 @@ impl Controlled {
             // Attach the Job Object BEFORE any user code executes.
             command.creation_flags(0x0000_0004 | 0x0800_0000); // CREATE_SUSPENDED | CREATE_NO_WINDOW
         }
-        #[cfg(unix)] {
+        #[cfg(target_os = "linux")] {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
@@ -89,7 +87,7 @@ impl Controlled {
 
     fn kill(&mut self) {
         self.guard.kill();
-        #[cfg(unix)] unsafe {
+        #[cfg(target_os = "linux")] unsafe {
             // The group was created by Command::process_group, never inherited from Proxtrace.
             libc::kill(-(self.child.id() as i32), libc::SIGKILL);
         }
@@ -100,9 +98,29 @@ impl Controlled {
         let started = Instant::now();
         let mut cancelled = false;
         let mut timed_out = false;
+        #[cfg(target_os = "linux")] let mut killed = false;
+        #[cfg(not(target_os = "linux"))] let killed = false;
         let code = loop {
             if cancel.load(Ordering::SeqCst) { cancelled = true; break None; }
             if started.elapsed() >= timeout { timed_out = true; break None; }
+            #[cfg(target_os = "linux")]
+            unsafe {
+                // Observe without reaping. Keep the root PID reserved until after
+                // killpg, so a recycled PID cannot target an unrelated process group.
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                if libc::waitid(libc::P_PID, self.child.id(), &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) != 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+                    cancelled = true;
+                    killed = true; // No longer own a waitable PID; never signal a recycled group.
+                    break None;
+                }
+                if info.si_pid() != 0 {
+                    self.kill(); killed = true;
+                    break self.child.wait().ok().and_then(|status| status.code());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            #[cfg(not(target_os = "linux"))]
             match self.child.try_wait() {
                 Ok(Some(status)) => break status.code(),
                 Err(_) => { cancelled = true; break None; }
@@ -111,7 +129,7 @@ impl Controlled {
         };
         // Also remove descendants after the parent exits: this API is not a launcher
         // for persistent applications or services.
-        self.kill();
+        if !killed { self.kill(); }
         let _ = self.child.wait();
         self.finished = true;
         let (stdout, out_cut) = self.stdout.recv_timeout(Duration::from_secs(1)).unwrap_or((String::new(), true));
@@ -121,6 +139,16 @@ impl Controlled {
 }
 impl Drop for Controlled {
     fn drop(&mut self) { if !self.finished { self.kill(); let _ = self.child.wait(); } }
+}
+
+#[cfg(windows)]
+fn normal_command_path(path: &Path) -> Result<std::path::PathBuf, String> {
+    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    let normal = std::path::PathBuf::from(crate::strip_verbatim(&canonical.to_string_lossy()));
+    if normal.canonicalize().map_err(|e| e.to_string())? != canonical {
+        return Err("normalizing this Windows path would change its target".into());
+    }
+    Ok(normal)
 }
 
 /// The extended command endpoint refuses to inherit an elevated Windows token.

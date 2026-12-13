@@ -159,8 +159,9 @@ impl Panel for Conversation<'_> {
             }
         }
         if self.panels || self.live.typing.is_some() {
-            let mut f = proxtrace_screen::render::render(&self.live.view(), size, tick);
-            if self.live.host.lock().unwrap_or_else(|p| p.into_inner()).ticket().is_some() { f.set(0, " Proxtrace · EXÉCUTION PC ACTIVE (session, toujours demander)"); }
+            let view = self.live.view();
+            let mut f = proxtrace_screen::render::render(&view, size, tick);
+            if self.live.host.lock().unwrap_or_else(|p| p.into_inner()).ticket().is_some() { f.set(0, &format!(" Proxtrace · {} · {} · EXÉCUTION PC ACTIVE (session, demander)", safe(&view.state), safe(view.agent.as_deref().unwrap_or("aucun agent")))); }
             if f.height() > 0 { let last = f.height() - 1; let old = f.line(last).to_string(); f.set(last, &format!("Ctrl-X ARRÊT | {}", old)); }
             return f;
         }
