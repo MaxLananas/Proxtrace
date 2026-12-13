@@ -380,7 +380,9 @@ CI has produced bytes. A release published without a signed manifest is not one 
 > security posture is a contribution, and that sending somebody a program to run on trust is not what happens here. The
 > issue forms point a security report at the private channel instead of the tracker.
 
-> **The app carries no cloudflared.** The release is `proxtrace.exe`, `px-find.exe`, two licences and this README. The
+> **The app carries no cloudflared.** The release archive is the program, the seven `px-*.exe` tools, the agent's
+> client, `docs/`, `spec/`, `notes/`, the three policy pages and two licences — everything a person needs to read the
+> claims in this README without cloning anything. What it does *not* carry is `cloudflared`. The
 > helper is found in the order a person would look: `--helper`, then the one remembered in settings, then the one this
 > app installed, then a `cloudflared` already on your `PATH`. With none of those and a terminal attached, `serve` asks
 > once before downloading anything, and with no terminal it prints the instruction instead.
