@@ -3836,3 +3836,63 @@ O-21 established that a note telling an agent to act on a code the program never
 looking for a refusal that never comes, and fixed it for one document. There are two now, so `wire::codes::ALL` exists
 as the single list both are checked against: a code added to the module and not to the list fails the documents' tests,
 and a document naming a code that is not in the list fails the same way.
+
+## Part 58 — the documents, and the one thing they can do that a promise cannot (2.2.1)
+
+### D-209. A trust page is a list of claims that can be falsified, not an assurance
+
+The request was to document the program so people would trust it, and the temptation is obvious: a page that says it is
+safe, in a confident voice, with a heading. That page would be worth nothing, because every piece of malware on a
+machine arrived with a paragraph about how it was fine, and because a reader who believes an assurance has learned
+nothing they can check.
+
+So `docs/TRUST.md` is written the other way round. It says what runs, in five lines; what the program asks for and what
+it never asks for, each with the command that would catch it lying; and then ten claims a person can falsify in an
+afternoon with Process Monitor, `Get-NetTCPConnection` and the record file. It also says, in the same voice, that the
+tunnel plus PowerShell plus a screen capture is exactly what a remote-access trojan looks like, and that a heuristic
+guessing "malware" from that is a reasonable guess about an unsigned binary from one author. The answer it offers is not
+"add an exclusion"; it is "verify the hash, or run it in a VM".
+
+The section that matters most is the one naming the three genuinely dangerous capabilities — the shell, the screenshot,
+the fact that a tool is a program with your rights — and saying which file to delete for each. A document that will not
+tell a reader how to turn off the part that could hurt them is a brochure.
+
+### D-210. Documentation is an artifact, so it is checked like one
+
+A document is a claim about code, and a claim nobody checks is wrong within a year. This project already learned that
+the hard way (O-21: a note telling agents to act on `px1.jail.escape`, which no build has ever sent), and the lesson was
+in a test for one generated note. There are now ten documents, so the lesson is a test for all of them
+(`crates/app/tests/docs.rs`):
+
+- every link resolves;
+- every path a document names as code exists;
+- every tool that is built is described in `docs/TOOLS.md`;
+- every `px1.` code any document names is a string literal in the source — with the source scanned at test time rather
+  than a table copied into the test, because a table copied into a test drifts exactly like a table in a document;
+- the release-key fingerprint the documents quote is the one `proxtrace key` prints, read by running the binary.
+
+That last one is the shape worth keeping: the documents and the program are checked against each other, not against a
+transcription of each other.
+
+### D-211. What the documents deliberately say about themselves
+
+Three sentences were written into the set because leaving them out would have made the rest of it dishonest:
+
+1. **`spec/RED-TEAM.md` is a program, largely unimplemented**, and its coverage checker has been broken and out of CI for
+   long enough that nobody noticed. `docs/ADVERSARIAL-TESTING.md` says so, with the error message, and O-31 records what
+   reviving it would take. A security page that inherited that document's promise ("every artifact has an adversary")
+   without inheriting its implementation would be the most damaging page in the repository.
+2. **There has been no outside audit.** One author, no pentest, no professional review. That sentence is on the trust
+   page and on the security page, in bold, because it is the single most useful thing a reader can know.
+3. **The trademark is asserted by use and is not registered.** `TRADEMARK.md` says it in its first line, explains why
+   ™ and not ®, and separates the code licence (MIT/Apache-2.0, which grants everything) from the name (which it does
+   not). Registering a mark is a legal step with a fee and an attorney, and a repository cannot take it; pretending
+   otherwise in the document would be a lie with a paper trail.
+
+### D-212. One name rule for forks, and the reason it is not vanity
+
+`TRADEMARK.md` asks a modified build distributed to others to carry its own name while saying it is derived from
+Proxtrace. The reason is not ownership of a word: the entire project is an argument about what its guarantees are worth,
+and a modified build keeping the name is a build whose behaviour will be held against guarantees it does not keep. That
+is also why the nominative uses are spelled out generously — saying, describing, teaching, criticising, forking, and
+naming a dependency after what it talks to are all allowed without asking.

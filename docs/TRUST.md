@@ -109,7 +109,7 @@ the refusal names both fingerprints. Accepting a new key is a separate command w
 record.
 
 **(j) The source is the program.** `cargo build --workspace --release` from this repository produces the same program,
-from the same 97 files and 71 dependencies pinned in `Cargo.lock`. The release workflow is in the repository
+from the same 98 files and 71 dependencies pinned in `Cargo.lock`. The release workflow is in the repository
 (`.github/workflows/release.yml`) and it cannot sign anything: it does not hold the private half of the release key.
 
 ## 2. Verifying a download, in four commands
@@ -184,6 +184,6 @@ ran it in a VM or not at all than ran it on faith. What it does offer, for the p
 believe:
 
 - the six files to read, in order, are listed in [`SECURITY.md`](SECURITY.md) §6 — about 1 200 lines in total;
-- `cargo test --workspace` runs 621 tests, named after the things they refuse;
+- `cargo test --workspace` runs 626 tests, named after the things they refuse;
 - the ten-minute attack checklist is in [`ADVERSARIAL-TESTING.md`](ADVERSARIAL-TESTING.md) §4;
 - and if you find something that is wrong, privately is the right way to say so: `../SECURITY.md`.

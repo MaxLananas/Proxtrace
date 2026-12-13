@@ -52,7 +52,7 @@ LICENSE-MIT         the code is under MIT or Apache-2.0, at your choice
 LICENSE-APACHE
 ```
 
-About 33 000 lines of Rust in 97 files, and 621 tests. The split between `app` and everything else is deliberate:
+About 33 000 lines of Rust in 98 files, and 626 tests. The split between `app` and everything else is deliberate:
 the kernel can be tested without a filesystem, and the server without a socket.
 
 ## How it is built and released

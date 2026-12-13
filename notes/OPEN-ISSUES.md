@@ -1469,6 +1469,57 @@ and the one row that is a reversal, is in spec §8.2zs; this entry is the list o
 - **No tool has been through the red team.** `crates/tools` has its own tests, including the escapes, but `shot` and
   `pwsh` are the first tools whose authority is *outside* the folder and they deserve a pass in `spec/RED-TEAM.md`.
 
+## O-31. The red-team ledger does not run, and has not for a while — **not fixed**
+
+**Found** 2026-12-13, while writing `docs/ADVERSARIAL-TESTING.md`. The document that says what is tested is the one
+nobody reads until they need it, which is why this took a documentation pass to notice.
+
+**What is wrong.** Three things, in order of how much they matter.
+
+1. `spec/tools/coverage_check.py` cannot run. It parses `PROXTRACE-SPEC.md` looking for markers the spec no longer has
+   and stops at `section end not found: '**Universal limits'`. It has no inventory, so it checks nothing.
+2. It is not in `.github/workflows/ci.yml`, which is why (1) was never noticed. The ledger's promise — "adding a
+   config key, tool, cap, error code, endpoint or state without adding a ledger row is a CI failure by construction" —
+   is therefore not true, and has not been true for as long as the two have disagreed.
+3. The addresses and names in `spec/ledger/coverage.yaml` are from the pre-1.0 protocol (`/v1/session`, `hx0`), so even
+   a working checker would be checking an inventory that no longer exists.
+
+**What is true instead.** 626 tests, named after what they refuse, and a documentation set whose `px1.` codes are
+checked against the source by a test (`crates/app/tests/docs.rs`). What is not true is the mechanical claim that *every*
+artifact has an adversary.
+
+**What it needs before a line of code**
+
+- A decision on whether the ledger is revived against today's spec or retired in favour of the test-naming convention.
+  Reviving it means writing a parser that follows the spec's current shape, which is a maintained thing rather than a
+  one-off.
+- If it is revived, it goes in CI in the same commit, or it will drift again in exactly the same way.
+- Either way, `spec/RED-TEAM.md` needs the ids that were written against `/v1` corrected or marked `⊘`, because a
+  document full of test ids that no longer correspond to anything teaches the next reader that the ids are decorative.
+
+## O-32. The documentation, and what it cannot promise — **written in 2.2.1**
+
+**Asked** 2026-12-13: *"now document the whole app and repo. tools etc. trademark it. document the security and jail and
+red teaming and privacy. and how the app isnt malware and is safe to use. (we need to build trust)"*
+
+**What was written.** Eight documents in `docs/` (index, architecture, protocol, tools, security, jail, privacy,
+adversarial testing, trust), a root `SECURITY.md` for reporting, and `TRADEMARK.md` for the name. `README.md` points at
+all of them. Five of the checks a person would otherwise make by hand are made by a test: every link resolves, every
+path a document names exists, every tool that is built is described, every `px1.` code a document names is one the
+source contains, and the release-key fingerprint the documents quote is the one the binary prints.
+
+**What it cannot promise**
+
+- **Documentation is not verification.** `docs/TRUST.md` is written as claims a person can falsify rather than as
+  assurances, because a page that says "this is safe" is a page nobody should believe. The claims in it are the ones
+  that can be checked with Process Monitor, `Get-NetTCPConnection`, the record, and `cargo test`.
+- **No screenshots and no video.** The documents describe the window in words; the terminal UI is the one part of the
+  program that a reader cannot verify from the page. `ui/tui-mockup.html` is the design, and it is not the program.
+- **`spec/RED-TEAM.md` is not the red-team document** a reader might expect it to be: it is a program, largely
+  unimplemented, and O-31 above says so.
+- **The trademark is asserted, not registered.** `TRADEMARK.md` says that in its first sentence. Registration is a
+  legal step with a fee for the project owner, and no repository can take it.
+
 ## O-29. A workspace stayed open between runs — **fixed in 2.2.0**
 
 **Asked** 2026-12-13: *"when reopening a workspace in a new session always start unpaired. people wouldnt catch the f
