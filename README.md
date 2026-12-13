@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+  <img src="assets/logo-256.png" alt="Proxtrace" width="96" height="96" align="right">
+</picture>
+
 # Proxtrace
 
 **Lends your machine to an agent, and writes down every act before it happens.**
@@ -20,7 +25,6 @@ opens that one; nothing else about it needs typing.
 The commands are still there for a terminal, a script or a colleague's machine. `proxtrace --workspace DIR` draws the
 same window with the folder named up front: four tabs, the session on one of them, the pairing code on another.
 `proxtrace serve --workspace DIR` does the same work and prints one line per fact, for a machine with no terminal.
-`ui/tui-mockup.html` is the design the screen was drawn from.
 
 ```
 $ proxtrace

@@ -149,7 +149,7 @@ fn every_path_a_document_points_at_is_a_path_that_exists() {
     for document in documents() {
         for line in text_of(&document).lines() {
             for word in line.split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')' || c == ',') {
-                let names_a_path = ["crates/", "clients/", "spec/", "notes/", ".github/"]
+                let names_a_path = ["crates/", "clients/", "spec/", "notes/", ".github/", "assets/"]
                     .iter()
                     .any(|prefix| word.starts_with(prefix));
                 if !names_a_path || word.contains('*') || word.contains('…') {

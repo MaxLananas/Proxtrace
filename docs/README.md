@@ -49,7 +49,8 @@ crates/tunnel       cloudflared supervision, the address in its output, and hash
 clients             proxtrace_agent.py — the agent's side of the protocol, as a program
 spec               PROXTRACE-SPEC.md, RED-TEAM.md, the JSON/YAML schemas, the coverage ledger and checker
 notes              DECISION-RECORD.md, OPEN-ISSUES.md, and older working notes kept as they were
-ui                 tui-mockup.html, the page the window was designed on before it was drawn in a terminal
+assets             logo.svg, logo-256.png, proxtrace.ico, logo-small.svg and build_icon.py — the mark, from the font
+                     outlines it was set in to the eight icon frames the program carries
 docs               this folder
 .github/workflows  ci.yml (build on Windows, test on Linux) and release.yml (build, hash, publish)
 Cargo.toml         the workspace; rust-toolchain.toml pins 1.85.1
