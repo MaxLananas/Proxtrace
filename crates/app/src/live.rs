@@ -2631,7 +2631,9 @@ mod tests {
         assert!(host.lock().unwrap().ticket().is_none());
         ui.key(Key::Escape);
         send(&mut ui, "/recap");
-        ui.key(Key::Emergency);
+        send(&mut ui, "/setup");
+        send(&mut ui, "/stop"); // Typed emergency must bypass the wizard too.
+        assert!(host.lock().unwrap().grant().is_err());
         assert!(host.lock().unwrap().mission()["total_events"].as_u64().unwrap() > 0);
     }
 

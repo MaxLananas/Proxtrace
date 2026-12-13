@@ -232,11 +232,13 @@ impl Server {
         }
 
         let host_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/exec" {
+            // Never hold Host while taking Kernel: activation/execution use Kernel -> Host.
+            if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
             let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
             let generation = authority.ticket();
             let automatic = authority.rule() == proxtrace_core::access::Rule::Auto;
             match generation {
-                Some(generation) if self.kernel().state() == proxtrace_core::session::State::Admitted => {
+                Some(generation) => {
                     let spec = match host::Spec::parse(&parsed.body) {
                         Ok(spec) => spec,
                         Err(_) => return Err(plain(400, "Bad Request", codes::BAD_REQUEST, now_ms)),
@@ -248,8 +250,8 @@ impl Server {
         } else { None };
         let desktop_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/desktop" {
             let request = desktop::Request::parse(&parsed.body).map_err(|_| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
-            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
             if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
+            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
             let ticket = authority.ticket_for(request.capability).ok_or_else(|| plain(403, "Forbidden", codes::POLICY_DENIED, now_ms))?;
             let automatic = authority.rule_for(request.capability) == proxtrace_core::access::Rule::Auto;
             Some((ticket, request, automatic))

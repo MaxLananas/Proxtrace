@@ -234,8 +234,10 @@ impl Panel for Conversation<'_> {
             let (w, h) = (size.columns as usize, size.rows as usize);
             let mut f = Frame::new(w, h);
             if w < 48 || h < 12 { f.set(0, "Agrandir le terminal · Ctrl-X arrêt · Échap retour"); return f; }
-            let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner());
-            let status = host.status(); let mission = host.mission();
+            let (status, mission) = {
+                let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner());
+                (host.status(), host.mission())
+            }; // Release Host before view() inspects Kernel.
             let v = self.live.view();
             f.set(0, " PROXTRACE · POSTE DE CONTRÔLE · Ctrl-X ARRÊT");
             f.set(1, &authority_banner(&status));
