@@ -54,6 +54,8 @@ fn watch_at(name: &str, lines: u16, keys: &[&str], extra: &[&str]) -> (String, b
         command.push_str(argument);
     }
 
+    // An obsolete key sequence must fail in bounded time, not hang CI forever.
+    let command = format!("timeout 15s env {}", command);
     let mut child = Command::new("script")
         .arg("-qec")
         .arg(&command)
@@ -65,6 +67,11 @@ fn watch_at(name: &str, lines: u16, keys: &[&str], extra: &[&str]) -> (String, b
         .expect("script should start");
 
     let mut stdin = child.stdin.take().expect("stdin");
+    // These tests exercise the retained panels, not the conversation editor where
+    // numbers and q are ordinary text. Enter the panels explicitly first.
+    std::thread::sleep(Duration::from_millis(350));
+    let _ = stdin.write_all(b"/panels\r");
+    let _ = stdin.flush();
     for key in keys {
         std::thread::sleep(Duration::from_millis(350));
         let _ = stdin.write_all(key.as_bytes());
