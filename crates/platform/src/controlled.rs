@@ -49,6 +49,14 @@ fn reader(mut stream: impl Read + Send + 'static) -> Receiver<(String, bool)> {
 
 impl Controlled {
     pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> Result<Self, String> {
+        // cmd.exe parses its own argv[0]. Mixed '/' separators and verbatim
+        // prefixes can be interpreted as switches by that legacy parser.
+        #[cfg(windows)]
+        let program = crate::strip_verbatim(&program.canonicalize().map_err(|e| e.to_string())?.to_string_lossy());
+        #[cfg(windows)]
+        let cwd = Path::new(cwd).canonicalize().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let cwd = std::path::PathBuf::from(crate::strip_verbatim(&cwd.to_string_lossy()));
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Do not copy tokens from the server's environment into the child.
