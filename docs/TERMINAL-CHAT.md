@@ -1,4 +1,4 @@
-> **Mise à jour de validation** : voir [le rapport courant](ACCESS-VALIDATION.md). Un sous-ensemble de 49 tests Rust a depuis été compilé et exécuté ; le workspace complet reste bloqué par les dépendances Cargo absentes.
+> **Validation et exécution étendue** : le workspace est désormais compilé et testé en CI Linux et Windows. Voir [les résultats exacts](ACCESS-VALIDATION.md) et [l’accès PC optionnel](HOST-EXECUTION.md). Les anciens blocages locaux décrits lors de l’implémentation initiale ont été contournés par cette CI.
 
 # Interface conversationnelle native
 
@@ -50,9 +50,11 @@ Certaines suites existantes lancent des scripts Unix : la CI exécute les tests 
 | `/journal` | Ouvre le panneau Session et son historique d’audit |
 | `/panels` | Accès aux panneaux historiques Session/Policy/Tools/Settings |
 | `/clear` | Efface seulement la conversation affichée, pas l’audit, ni les messages en attente, ni l’historique de saisie |
+| `/access` | Permissions PC temporaires et avertissements ; sous-commandes décrites dans le guide d’exécution |
+| `/stop` | Révocation et fermeture d’urgence de la session, comme Ctrl-X |
 | `/quit` | Ferme la session et arrête le tunnel via le chemin de fermeture existant |
 
-Entrée envoie, ↑/↓ parcourent les 128 dernières saisies et restaurent le brouillon ; Tab complète un préfixe de commande non ambigu. ←/→ parcourent la conversation par cinq lignes ; Échap bascule entre conversation et panneaux. Ctrl-C ferme proprement. La saisie est une ligne éditable en fin de texte (retour arrière Unicode), limitée à 4096 octets UTF-8. Pas de sélection, curseur horizontal ou édition multiligne.
+Entrée envoie, ↑/↓ parcourent les 128 dernières saisies et restaurent le brouillon ; Tab complète un préfixe de commande non ambigu. ←/→ parcourent la conversation par cinq lignes ; Échap bascule entre conversation et panneaux. Ctrl-C ferme proprement. Ctrl-X révoque et ferme la session en urgence ; Ctrl-R révoque seulement la nouvelle permission d’exécution PC, même pendant une approbation. La saisie est une ligne éditable en fin de texte (retour arrière Unicode), limitée à 4096 octets UTF-8. Pas de sélection, curseur horizontal ou édition multiligne.
 
 Dans les panneaux, les raccourcis existants restent actifs : Tab/change d’onglet, flèches/navigation, Entrée/action sur la ligne, `q`/fermeture ; le pied de panneau décrit les actions contextuelles. Pendant une approbation, **la saisie du chat est suspendue** : `y` accepte, `n` refuse, `t` ouvre le motif du refus. Le brouillon n’est pas envoyé ni effacé. La saisie du motif utilise le panneau historique. Les temporisations et refus par défaut restent ceux du moteur.
 
@@ -60,7 +62,7 @@ La conversation garde au plus 1000 lignes logiques, repliées selon la largeur e
 
 ## Vrai transport distant, pas faux assistant
 
-Le protocole px1 original ne comportait **aucun** canal conversationnel. Cette extension additive fournit deux routes POST, derrière la même signature Ed25519, session, fenêtre temporelle et cache de nonces. `/px1/self` annonce `extensions: ["chat-v1"]`. Les anciens clients continuent de fonctionner sans modification, mais ne reçoivent aucun chat sans intégration.
+Le protocole px1 original ne comportait **aucun** canal conversationnel. Cette extension additive fournit deux routes POST, derrière la même signature Ed25519, session, fenêtre temporelle et cache de nonces. `/px1/self` annonce `chat-v1` dans sa liste `extensions`. Les anciens clients continuent de fonctionner sans modification, mais ne reçoivent aucun chat sans intégration.
 
 * `POST /px1/chat/poll`, corps `{"after":0}` : renvoie `result.messages`, liste de `{"id":1,"text":"…"}`. Aucun long poll. Le client conserve le dernier identifiant traité puis le transmet dans `after` à la requête suivante. Ce curseur confirme la lecture et libère la file. Répéter un curseur non expiré renvoie les mêmes messages non confirmés, mais **chaque requête doit porter un nouveau nonce et une nouvelle signature**. Un curseur supérieur au dernier identifiant ou inférieur au curseur déjà confirmé est refusé.
 * `POST /px1/chat/send`, corps `{"text":"Réponse de l’agent"}` : affiche un vrai message de l’agent dans le terminal au prochain tick. `result.received: true` confirme la mise en file locale, pas une lecture humaine. Les réponses ne sont pas dédupliquées en cas de nouvelle tentative après perte de la réponse HTTP.
@@ -92,6 +94,4 @@ Les files sont bornées à 128 messages dans chaque sens, à 4096 octets par mes
 
 Tests ajoutés : historique/brouillon/complétion, Unicode, neutralisation des contrôles, repli des lignes, commandes et `/clear` sans perte du journal, fermeture et petite taille ; boîte bornée/cursors/retry ; trajet terminal→file→requête signée→réponse distante→file locale, rejeu, altération, pause et contrôle terminal.
 
-Dans l’environnement d’édition, `cargo test --workspace` a été tenté mais **n’a pas pu démarrer** : `cargo` et `rustc` absents. Ces tests ne sont donc pas annoncés comme réussis. La compilation, les tests Rust, les interactions réelles avec un agent et le rendu Windows doivent encore être validés avec la chaîne du projet. Aucun test Windows n’a été effectué ici.
-
-Contrôles réellement exécutés et réussis : `git diff --check`, compilation syntaxique Python du client existant, et analyse syntaxique Tree-sitter des sept fichiers Rust concernés (aucune erreur de syntaxe détectée). Cette analyse ne vérifie ni les types Rust ni l’édition de liens et ne remplace pas `cargo build`/`cargo test`.
+Dans l’environnement local, Cargo reste bloqué par l’absence de cache de dépendances ; un sous-ensemble sans dépendances tierces compile et réussit avec `rustc`. La compilation complète, les tests Linux, les tests Windows sélectionnés et le packaging ont depuis été exécutés par GitHub Actions avec la chaîne épinglée. Voir [le rapport à jour](ACCESS-VALIDATION.md), qui distingue ces résultats automatisés des essais interactifs Windows, du bureau et d’UAC non effectués.

@@ -1,6 +1,6 @@
 # Exécution PC explicitement autorisée — host-exec-v1
 
-Cette tranche ajoute **l’exécution temporaire, contrôlée et toujours approuvée d’un programme au niveau du compte utilisateur**. Ce n’est ni un accès total, ni un système de permissions fichiers fines hors dossier, ni une sandbox Windows. Les routes fichiers existantes restent isolées dans le dossier partagé.
+Évolution de branche, non publiée comme nouvelle release. Cette tranche ajoute **l’exécution temporaire, contrôlée et toujours approuvée d’un programme au niveau du compte utilisateur**. Ce n’est ni un accès total, ni un système de permissions fichiers fines hors dossier, ni une sandbox Windows. Les routes fichiers existantes restent isolées dans le dossier partagé.
 
 ## Autoriser et révoquer depuis le terminal
 
@@ -72,7 +72,7 @@ Les erreurs de syntaxe retournent le code existant `px1.request.bad_request`. Ab
 
 Le processus est créé **suspendu**, rattaché à un Job Object avec kill-on-close, puis repris. Si le rattachement ou la reprise échoue, le lancement échoue fermé et le processus est supprimé. Limites fixes de cette tranche : 512 Mio par processus, 1 Gio pour le job, 32 processus et 50 % CPU. L’environnement est limité à des variables nécessaires au fonctionnement, sans copie générale des variables du serveur.
 
-À la fin, à l’annulation ou au délai, les descendants du job sont arrêtés. Cette API n’est donc **pas** un lanceur d’applications persistantes. Les tests Linux utilisent un groupe de processus ; cela ne garantit pas le confinement de programmes qui créent volontairement une autre session et ne remplace pas les mécanismes Windows.
+Le délai couvre l’exécution après création du processus ; il ne constitue pas une garantie de délai pour un appel système Windows de création ou une E/S système bloquée. Dans ces cas, la fermeture forcée du programme peut rester nécessaire. À la fin, à l’annulation ou au délai, les descendants du job sont arrêtés. Cette API n’est donc **pas** un lanceur d’applications persistantes. Les tests Linux utilisent un groupe de processus ; cela ne garantit pas le confinement de programmes qui créent volontairement une autre session et ne remplace pas les mécanismes Windows.
 
 Un programme peut déléguer à un processus préexistant, un service, un navigateur, une tâche planifiée ou déclencher une demande UAC normale. Ces effets peuvent sortir de l’arbre contrôlé et ne sont pas garantis annulables par Proxtrace. Une suppression, un envoi réseau ou une modification déjà effectuée ne sont pas annulés. Les mécanismes ne sont pas une barrière de sécurité contre du code arbitraire exécuté avec les droits du compte.
 

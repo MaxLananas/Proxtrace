@@ -1,8 +1,8 @@
 #requires -Version 7
 <#
-  Reproducible baseline validation on a real Windows host. No elevation, tunnel,
+  Reproducible workspace validation on a real Windows host. No elevation, tunnel,
   pairing credentials or live agent are needed. Fails immediately on any failed command.
-  This validates the existing chat branch, NOT an extended PC-access implementation.
+  Includes chat, explicit host authority, cancellation, output bounds and emergency revocation.
 
   From PowerShell 7, with Rust/MSVC + Visual Studio C++ build tools and Windows SDK:
     ./spec/tools/test-windows.ps1
@@ -59,7 +59,7 @@ try {
     $testExe = Join-Path $testDir 'std-tests.exe'
     Invoke-Checked -Program 'rustc' -Arguments @('--edition', '2021', '--test', 'spec/tools/std-tests.rs', '-D', 'warnings', '-o', $testExe)
     Invoke-Checked -Program $testExe -Arguments @('--test-threads=1')
-    Write-Host 'Baseline compilation and selected Windows tests passed. Interactive UI, UAC and desktop automation are NOT validated by this script.'
+    Write-Host 'Workspace compilation and selected Windows tests passed. Interactive UI, UAC and desktop automation are NOT validated by this script.'
 }
 finally {
     $env:RUSTFLAGS = $previousFlags

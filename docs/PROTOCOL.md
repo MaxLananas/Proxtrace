@@ -150,7 +150,7 @@ the agent first. The agent asks and the machine answers. When nothing is asking,
 
 ## Optional extension: chat-v1
 
-`GET /px1/self` advertises `extensions: ["chat-v1"]`. Existing clients need not use it.
+`GET /px1/self` advertises `chat-v1` in `extensions`. Existing clients need not use it.
 Authenticated, admitted sessions may `POST /px1/chat/poll` with `{"after":0}` to retrieve
 `result.messages: [{"id":1,"text":"…"}]`, then confirm the last handled id with the next cursor.
 `POST /px1/chat/send` with `{"text":"…"}` queues a real remote message for the terminal.

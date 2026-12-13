@@ -1,55 +1,81 @@
-# État de validation avant élargissement de l’accès PC
+# Accès PC : périmètre livré et résultats de validation
 
-## Prérequis : compilation de la version conversationnelle
+## Ce qui a été réalisé
 
-L’élargissement de l’accès n’est **pas implémenté ni activé** dans cette étape. La demande impose d’abord la compilation et les tests de la version précédente. Ce prérequis reste bloqué pour le workspace complet ; les tests partiels ci-dessous ne le remplacent pas.
+La version conversationnelle a désormais été compilée sur les runners **Linux et Windows**, avec la chaîne officielle **Rust 1.85.1** épinglée par le dépôt. Les erreurs de tests terminal découvertes par la CI ont été corrigées avant la validation finale.
 
-### Résultats effectivement obtenus dans le conteneur Linux
+La tranche d’accès étendu livrée est **host-exec-v1** : une permission d’exécution hors dossier, temporaire, désactivée par défaut, explicitement confirmée et suivie d’une approbation pour chaque programme. Elle ne modifie pas le jail des routes fichiers. Voir [le contrat, les commandes et les risques](HOST-EXECUTION.md).
 
-* Un compilateur et Cargo ont été obtenus par les archives miroir npm `@rusttonpm/{rustc,cargo,rust-std}-linux-x64`, version `0.92.20250925`. Ce n’est **pas** une installation officielle de la chaîne épinglée 1.85.1. Les outils et sorties sont locaux, sous `target/agent-validation`, sans dépendance de production ajoutée.
-* `rustc --version` : `rustc 1.92.0-nightly (caccb4d03 2025-09-24)`.
-* `cargo --version` : `cargo 1.92.0-nightly (966f94733 2025-09-16)`.
-* `cargo test --workspace --locked --offline` : **échec de résolution, code 101**, aucun test du workspace exécuté. Première dépendance absente : `ed25519-dalek`. Les dépôts de téléchargement Cargo ne font pas partie des hôtes autorisés dans cet environnement. Le verrou et les dépendances n’ont pas été remplacés par des versions arbitraires.
-* `rustc --edition 2021 --test spec/tools/std-tests.rs -D warnings -o target/agent-validation/std-tests`, puis exécution avec `--test-threads=1` : **49 tests réussis, 0 échec**. Ce sont les vrais modules de production sans dépendances tierces, pas une simulation du serveur : files du chat, approbations, états de session, variables d’environnement autorisées, calcul des cellules, frame, layout, hints, défilement et décodage des touches. Le module jail est également compilé ; ses tests d’intégration Cargo ne sont pas inclus dans ce résultat.
-* Un défaut réel du décodeur a été reproduit : un octet invalide précédant un caractère UTF-8 fragmenté faisait perdre ce caractère. Le test de régression échouait avant correction et réussit après ; le parseur ignore maintenant un octet invalide à la fois et conserve la séquence incomplète.
-* Le décodeur de touches a été isolé dans `crates/screen/src/input.rs` pour exécuter ses tests réels sans dépendances Cargo. Les exports historiques `drive::Key`, `drive::parse` et `proxtrace_screen::Key` sont conservés.
-* GitHub : l’API du fork ne liste aucun workflow ; `gh workflow run ci.yml --ref main` retourne **404**, sans lancer de job. L’API de permissions Actions retourne **403 Resource not accessible by integration**. Aucun push, commit, changement de permissions GitHub ou exécution CI n’a été effectué.
-* Aucun test Windows, navigateur, bureau ou UAC effectué.
+Cette tranche comprend :
 
-## Vérifications reproductibles sous Windows
+* `/access`, `/access request-execution`, `/access confirm-execution`, `/access revoke` ; aucune permission étendue mémorisée sur disque.
+* Programme, arguments, dossier, privilège initial et délai visibles dans une approbation prioritaire et défilable.
+* Exécution asynchrone, code de sortie, derniers 16 Kio de chaque flux, résultat final et indicateur de capture incomplète.
+* Délai de 100 à 300 000 ms, annulation distante, Ctrl-R pour révoquer et interrompre, Ctrl-X ou `/stop` pour révoquer et fermer toute la session.
+* Invalidation des anciennes approbations par génération de permission ; refus des sessions non admises, en pause ou révoquées.
+* Création suspendue puis rattachement à un Job Object Windows avant reprise ; limites de ressources fixes et kill-on-close.
+* Refus d’hériter d’un processus Proxtrace élevé ; aucun courtier administrateur, aucune persistance, aucun démarrage automatique ajouté.
+* Budget et intention d’audit avant effet ; résultats, arguments et sorties non copiés inutilement dans le journal. Un échec d’audit final est signalé par `audit_completion: false`.
 
-Installer Rust via rustup (profil MSVC) et Visual Studio C++ Build Tools avec Windows SDK ; PowerShell 7 pour le script. Depuis la racine du dépôt :
+## Vérifications effectivement réalisées
+
+Référence CI documentée : commit `0b3109c053bfc0c03b86ee4e0b235af1963c7812`, [exécution 49174312060](https://github.com/MaxLananas/Proxtrace/actions/runs/49174312060).
+
+| Vérification | Résultat |
+| --- | --- |
+| Linux, `RUSTFLAGS="-D warnings" cargo build --workspace --all-targets --locked` | Réussi |
+| Linux, `cargo test --workspace --locked` | **633 réussis, 0 échec, 1 ignoré**, totaux des 33 résumés de suites, doctests inclus |
+| Windows, compilation de tout le workspace et de tous les tests, avertissements interdits | Réussi |
+| Windows, `spec/tools/test-windows.ps1` | **223 exécutions de tests réussies, 0 échec** ; il s’agit d’exécutions, pas de 223 tests distincts, car le harness sans dépendances recouvre des tests Cargo |
+| Packaging, staging avec exécutables factices, vérification des liens et de l’archive | Réussi |
+| Harness local `rustc --edition 2021 --test spec/tools/std-tests.rs -D warnings` | **49 réussis, 0 échec** sous Linux |
+| Syntaxe Python du client et du rapporteur CI ; échappement des annotations CI | Réussi |
+| `git diff --check` | Réussi |
+
+Les 4 tests natifs du contrôleur exécutés sous Windows couvrent sortie et code réel, expiration du délai, annulation d’une commande en cours avec fermeture des pipes des descendants, et sortie bornée. Les tests serveur vérifient le refus par défaut, les générations de permission, l’approbation obligatoire et le trajet signé. Les tests de conversation couvrent le consentement en deux étapes, la révocation et la priorité de l’arrêt d’urgence sur une saisie.
+
+**Limite importante du runner Windows : son jeton est élevé**, ce que la CI publie explicitement. Le test de route distante y vérifie donc le refus d’exécuter avec ce jeton, tandis que les tests de bas niveau exécutent bien de vrais programmes Windows. Le trajet signé lançant effectivement une commande est testé sous Linux non privilégié. Le même trajet avec le binaire Windows et un jeton utilisateur non élevé reste à valider manuellement ; ne pas le présenter comme un essai Windows déjà effectué.
+
+Le test ignoré est le test existant du tunnel public réel, qui exige Internet et un véritable helper Cloudflare. Les tests utilisent des données et programmes synthétiques, pas un agent de production ni un PC personnel.
+
+## Défauts reproduits et corrigés
+
+1. **Entrée UTF-8 invalide puis accent fragmenté** : le décodeur perdait le caractère suivant. Test de régression reproduisant l’échec avant correction, puis réussite ; un octet invalide n’absorbe plus le caractère valide suivant.
+2. **Tests PTY bloqués** : ils envoyaient `q` dans la nouvelle zone de chat et ne drainaient pas la sortie pendant la frappe. Ils ouvrent désormais les panneaux explicitement, lisent les sorties en parallèle et imposent un délai. La CI Linux ne reste plus indéfiniment bloquée sur une interaction obsolète.
+3. **Interprétation du chemin par cmd.exe** : des séparateurs mixtes dans le chemin de lancement produisaient des erreurs de commande plutôt que les sorties attendues. Normalisation des chemins Windows, avec refus si elle changerait la cible ; les tests Windows de sortie et délai réussissent après correction.
+4. **Identité de groupe Linux** : la terminaison conserve le PID racine non réutilisable jusqu’au signal au groupe (`waitid` avec `WNOWAIT`), pour éviter de signaler un groupe dont l’identifiant aurait été recyclé. Les tests d’annulation et de délai réussissent.
+
+## Ce qui n’a pas été testé ou livré
+
+* **Pas testé manuellement** : un terminal Windows interactif réel, l’agent d’un service de production, le parcours signé Windows avec jeton non élevé, les chemins réseau/longs ou les comportements de tous les programmes tiers.
+* **Pas livré** : racines multiples avec droits fichiers séparés lecture/création/modification/suppression hors dossier ; gestion d’applications persistantes avec liste d’autorisation ; UI Automation, souris/clavier ou observation du bureau ; intégration navigateur/DOM ; courtier d’élévation UAC contrôlé.
+* **Pas prétendu** : annulation de tous les effets d’un programme, interdiction technique des effets réseau/fichiers depuis un shell autorisé, restauration universelle, compatibilité avec tous les sites ou toutes les applications.
+
+La fermeture d’un processus ou de son job ne répare pas une suppression ou un envoi réseau déjà réalisé. Les effets délégués à un processus préexistant, un service, une tâche planifiée, un navigateur ou une élévation UAC normale peuvent échapper à l’arbre contrôlé. Les opérations qui restent bloquées dans un appel système peuvent aussi nécessiter une fermeture forcée. Voir le guide d’exécution pour ces limites.
+
+## Compiler et tester sous Windows
+
+Pré requis : Rust via rustup avec MSVC, outils C++ Visual Studio, Windows SDK ; PowerShell 7 pour le script. Depuis la racine :
 
 ```powershell
 ./spec/tools/test-windows.ps1
+cargo build --workspace --release --locked
+.\target\release\proxtrace.exe --workspace "C:\projets\exemple"
 ```
 
-Le script respecte `rust-toolchain.toml`, compile tout le workspace et tous les tests avec les avertissements interdits, puis exécute les tests du noyau, de l’écran, du transport chat et de l’intégration conversationnelle. Il s’arrête au premier échec et n’installe ni service ni persistance. **Le script est préparé, pas exécuté sous Windows dans cet environnement.**
+La CI documentée compile le profil développement et tous les targets/tests ; la commande release ci-dessus est l’instruction de distribution, pas une affirmation que le profil release a été exécuté par cette CI. La suite complète contient des fixtures shell Unix : elle est exécutée sur Linux, tandis que le script Windows compile tous les tests puis exécute la sélection compatible Windows. Il s’arrête au premier échec.
 
-Sur Linux avec la chaîne officielle et l’accès au registre Cargo :
+Vérification manuelle complémentaire, **sur un compte non élevé**, avec un dossier de test et sans secrets :
 
-```sh
-cargo build --workspace --all-targets --locked
-cargo test --workspace --locked
-```
+1. Appairer le client Python de référence selon la procédure habituelle. `/access confirm-execution` seul doit refuser.
+2. Demander puis confirmer l’accès. Vérifier la bannière de permission temporaire et la commande exacte lors de l’approbation.
+3. Refuser une commande bénigne : aucun lancement ; puis accepter l’exemple `echo Bonjour` du guide et vérifier code/sortie via `/px1/host/status`.
+4. Lancer une attente de 30 secondes avec un délai de 500 ms : attendre `timed_out: true`. Répéter avec un délai plus long, puis Ctrl-R : attendre `cancelled: true` et le refus du lancement suivant sans nouveau consentement.
+5. Pendant une approbation puis pendant une opération, tester Ctrl-X : fermeture, tunnel arrêté, session révoquée. Les anciens messages signés et les anciennes approbations ne doivent donner accès à aucune nouvelle opération.
+6. Vérifier qu’une route fichier existante visant hors du dossier reste refusée, même avec l’exécution étendue autorisée. Ce sont deux autorités distinctes.
 
-Le harness sans dépendances est aussi exécutable avec `rustc --edition 2021 --test spec/tools/std-tests.rs -D warnings -o std-tests`, puis `./std-tests` (ou `std-tests.exe` sous Windows). Utiliser de préférence `target/validation` pour l’exécutable. Ce harness n’établit **pas** que le binaire Proxtrace complet compile.
+Pour l’agent : intégrer les requêtes signées `host-exec-v1`, gérer attente/refus d’approbation, polling d’état, identifiant de job et annulation. Une connexion Arena ou Claude Code seule n’ajoute pas cette intégration.
 
-## Analyse des limites et des niveaux demandés
+## Historique du blocage local
 
-| Domaine | Réalité actuelle / travail nécessaire |
-| --- | --- |
-| Fichiers du dossier partagé | Routes intégrées contrôlées par le jail, le noyau, les permissions et l’audit existants. Mode par défaut conservé. |
-| Commandes et PowerShell existants | Programmes externes approuvés et politiques par outil. **Pas une sandbox OS** : les commandes ou le code du projet peuvent agir avec les droits du compte Windows au-delà du dossier. Le contrôle du `cwd` n’isole pas le processus. |
-| Fichiers hors dossier avec droits séparés lecture/création/modification/suppression | Non ajouté. Nécessite des opérations dédiées à racines explicitement accordées, des vérifications de chemins par handles et une création atomique exclusive distincte du remplacement. Ne pas élargir simplement le jail de toutes les routes existantes. |
-| Exécution étendue contrôlée | Non ajoutée. Nécessite une autorité de session distincte des permissions enregistrées, une approbation montrant programme/arguments/cwd/privilège, un contrôleur de processus annulable hors du verrou du serveur, des sorties bornées et l’audit avant effet. Un interpréteur libre implique tous les effets du compte ; des cases « suppression interdite » ne peuvent pas le restreindre à elles seules. |
-| Arrêt d’urgence universel | Non ajouté. La fermeture actuelle arrête le tunnel ; ne pas la présenter comme une garantie d’annulation de toutes les opérations ni des effets d’un programme externe. Les descendants Windows doivent être placés dans un Job Object de façon sûre, sans fenêtre d’exécution avant rattachement, et l’annulation doit rester accessible pendant les attentes et appels serveur. Les actions déjà réalisées ne sont pas annulées. |
-| Bureau / applications | Non ajouté. Windows UI Automation est un candidat pour les applications accessibles ; observation écran et saisie visuelle exigent une couche supplémentaire, permissions séparées et tests Windows réels. Les bureaux sécurisés et fenêtres protégées restent hors périmètre. |
-| Navigateur | Non ajouté. Une intégration dédiée à un profil de navigateur isolé (par exemple via un protocole d’automatisation standard) serait nécessaire ; ne pas exposer une session ou un port de débogage personnel. Cookies, authentification, CAPTCHA et sites anti-automatisation nécessitent des limites explicites. |
-| Administration | Non ajoutée. Élévation visible par UAC uniquement ; un processus élevé ne doit pas devenir un serveur général distant permanent. Les composants de contrôle doivent connaître leur vrai niveau de privilège. Aucun contournement UAC prévu. |
-
-Une permission « exécution arbitraire » n’est pas indépendante des permissions fichiers, navigateur ou lancement d’applications : un programme peut réaliser ces actions lui-même. Aucun profil ne doit être vendu comme un « accès total », et le profil dossier ne doit pas être décrit comme une sandbox Windows lorsqu’un shell ou du code de projet est autorisé.
-
-## Pour débloquer la suite
-
-Il faut d’abord un environnement qui résout les dépendances du `Cargo.lock` et compile la branche : soit un cache Cargo complet fourni à l’environnement, soit une CI GitHub activée et utilisable sur cette branche, soit l’exécution du script Windows ci-dessus avec transmission des résultats. Ne pas fournir de secrets ni de clés privées. Après validation et correction de la base, une tranche cohérente pourra introduire une autorité temporaire d’exécution, l’annulation, sa révocation et les tests de refus avant d’aborder UI Automation ou UAC.
+Le conteneur ne possédait initialement ni Cargo ni rustc. Des outils miroir npm ont permis les 49 tests locaux sans dépendances, avec `rustc 1.92.0-nightly (caccb4d03 2025-09-24)`. Cargo local reste incapable de résoudre les dépendances absentes en mode hors ligne (`ed25519-dalek`, code 101). Il n’a pas été affirmé que le workspace y avait compilé. Avec l’autorisation de publication, seule la branche `arena/b552d913-proxtrace` a été publiée ; les Actions du fork ont alors été enregistrées et ont permis les validations officielles ci-dessus. Aucun secret ou clé privée n’a été demandé.
