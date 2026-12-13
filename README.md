@@ -1,3 +1,5 @@
+> **Suite des capacités agent** : navigateur conservé entre plusieurs tours dans un job révocable, observation/action UIA dans un worker borné, export volontaire du carnet. [Guide actuel et limites](docs/NEXT-STAGE.md). Le courtier UAC reste non livré.
+
 > **Poste de contrôle agent Windows (évolution de branche)** : `/setup` guide les accès, `/dashboard` montre la session et `/recap` distingue les états vérifiés des effets inconnus. Mode `full` automatique explicitement confirmé, bureau DPI/fenêtres/focus et missions navigateur Playwright optionnelles. Aucun administrateur implicite. [Essayer le produit et connaître ses limites](docs/PRODUCT-LAB.md).
 
 > **Interface terminal conversationnelle** : l’ouverture interactive dispose d’une saisie, de commandes `/help`, `/status`, `/permissions`, `/journal`, et d’un transport de messages signé optionnel `chat-v1`. Aucun modèle ni lien automatique vers un service d’agent n’est intégré. Voir [utilisation, raccourcis et limites](docs/TERMINAL-CHAT.md).

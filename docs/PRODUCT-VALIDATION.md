@@ -1,3 +1,5 @@
+> Suite ultérieure : [NEXT-STAGE.md](NEXT-STAGE.md) ajoute le navigateur multi-tours, les workers UIA isolés et l’export volontaire. Voir [NEXT-STAGE-VALIDATION.md](NEXT-STAGE-VALIDATION.md) pour la validation de cette suite. Les limites de la tranche antérieure ci-dessous restent historiques.
+
 # Validation de l’évolution produit
 
 ## Références réellement exécutées

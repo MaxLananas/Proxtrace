@@ -1,3 +1,5 @@
+> Suite ultérieure : [NEXT-STAGE.md](NEXT-STAGE.md) ajoute le navigateur multi-tours, les workers UIA isolés et l’export volontaire. Voir [NEXT-STAGE-VALIDATION.md](NEXT-STAGE-VALIDATION.md) pour la validation de cette suite. Les limites de la tranche antérieure ci-dessous restent historiques.
+
 # Proxtrace : poste de contrôle d’un agent Windows
 
 Évolution de branche, pas encore une release publiée. Le produit reste un terminal natif léger ; Node/Playwright est une **intégration optionnelle**, pas une dépendance du binaire Rust.

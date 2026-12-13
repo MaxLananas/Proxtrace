@@ -30,6 +30,8 @@ try {
         $phase = 'properties'
         $passwordValue = $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsPasswordProperty)
         $password = ($passwordValue -is [bool]) -and ($passwordValue -eq $true)
+        $enabledValue = $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsEnabledProperty)
+        $enabled = $null; if ($enabledValue -is [bool]) { $enabled = $enabledValue }
         $role = $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
         $class = [string]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::ClassNameProperty)
         # Legacy providers may expose an edit's contents as its Name while IsPassword is false.
@@ -41,7 +43,7 @@ try {
             if ($name.Length -gt 80) { $name = $name.Substring(0,80) }
         }
         if ($mode -eq 'invoke' -and (($element.GetRuntimeId() -join ',') -eq $target)) {
-            if ($redacted -or -not [bool]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsEnabledProperty)) { throw 'protected or disabled element' }
+            if ($redacted -or $enabled -ne $true) { throw 'protected or disabled element' }
             $phase = 'invoke-pattern'
             $pattern = $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
             if ($null -eq $pattern) { throw 'invoke unsupported' }
@@ -52,7 +54,7 @@ try {
         }
         $phase = 'patterns'
         $patterns = @($element.GetSupportedPatterns() | Select-Object -First 6 | ForEach-Object { $_.ProgrammaticName })
-        $elements.Add([ordered]@{name=$name; role=$role.ProgrammaticName; class=$class.Substring(0,[Math]::Min($class.Length,80)); depth=$depth; password=$password; redacted=$redacted; enabled=[bool]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsEnabledProperty); offscreen=[bool]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsOffscreenProperty); runtime_id=@($element.GetRuntimeId()); patterns=$patterns})
+        $elements.Add([ordered]@{name=$name; role=$role.ProgrammaticName; class=$class.Substring(0,[Math]::Min($class.Length,80)); depth=$depth; password=$password; password_property_supported=($passwordValue -is [bool]); redacted=$redacted; enabled=$enabled; offscreen=[bool]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsOffscreenProperty); runtime_id=@($element.GetRuntimeId()); patterns=$patterns})
         if ($depth -ge 6) { $limited = $true; continue }
         $phase = 'walk'
         $child = $walker.GetFirstChild($element)

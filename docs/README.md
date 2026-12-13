@@ -6,6 +6,7 @@ repository — where a document and the code disagree, the code is right and the
 
 | document | who it is for | what it answers |
 | --- | --- | --- |
+| [`NEXT-STAGE.md`](NEXT-STAGE.md) | agent Windows et utilisateur | navigateur multi-tours révocable, UIA isolée, export et pack de validation standard |
 | [`PRODUCT-LAB.md`](PRODUCT-LAB.md) | Windows user and integrator | setup, dashboard, evidence ledger, desktop and isolated browser missions |
 | [`PRODUCT-VALIDATION.md`](PRODUCT-VALIDATION.md) | reviewer | actual tests and missing interactive validation |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | somebody deciding whether to trust the shape of it | what the program is made of, what happens to a request, where every file on disk comes from |
