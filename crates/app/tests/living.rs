@@ -101,7 +101,7 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     for tab in ["Session", "Policy", "Tools", "Settings"] {
         assert!(text.contains(tab), "the {} tab was not drawn:\n{}", tab, text);
     }
-    assert!(text.contains("Q quit"), "the keys were not drawn:\n{}", text);
+    assert!(text.contains("/help"), "the conversation help shortcut was not drawn:\n{}", text);
 
     // And each tab has a body of its own, drawn when its key was pressed. Policy and Settings are drawn as vertical
     // sections, so the three names down the left are there even for the rows the body is not showing.

@@ -54,7 +54,7 @@ jobs:
           timeout 10m cargo test --workspace --locked > target/linux-tests.log 2>&1
           status=$?
           tail -n 100 target/linux-tests.log
-          python3 -c 'import pathlib,sys; s=pathlib.Path("target/linux-tests.log").read_text(errors="replace"); fail=int(sys.argv[1]); s=s[-25000:] if fail else "\n".join(x for x in s.splitlines() if "test result:" in x); s=s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"); print("::"+("error" if fail else "notice")+" title=Linux Rust tests::"+s)' "$status"
+          python3 spec/tools/ci-summary.py target/linux-tests.log "$status"
           exit "$status"
 
   windows:
