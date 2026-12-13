@@ -364,7 +364,7 @@ def main(argv):
         return show(status, text)
 
     if args.verb == "host":
-        args.method = "GET" if args.action == "status" else "POST"
+        args.method = "GET" if args.action in ("status", "mission") else "POST"
         args.path = "/px1/host/" + args.action
         args.body = b""
         if args.action == "exec":
