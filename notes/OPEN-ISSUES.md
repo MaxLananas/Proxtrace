@@ -1788,9 +1788,30 @@ group header was read out of the wrong bytes; and the verdict was a single sente
 saying what it saw. The checker now prints every resource type in the file with its entry count and byte size, then
 each group's frames and the icon ids they name. Built again from the same source it prints eight frames, 16 through 256,
 and exits zero, so the mark was in the executable the first time. `v2.2.7` stays where it is — it has no release and no
-assets, and re-pointing a pushed tag is the one thing that makes a tag worthless. The work went out as **2.2.8**.
+assets, and re-pointing a pushed tag is the one thing that makes a tag worthless. The work went out as **2.2.8**, or it did not: see O-39.
 
 **Why the cube is geometry and not type.** It is not a character in any font, it has to sit on the T's foot with its own
 right vertex past the letters, and it is the only part of the mark that has to be dropped at small sizes. Everything
 about it is a decision about the icon rather than about a letterform, so it lives in the same vector pass and nowhere
 else.
+
+## O-39. A version bump without the lock file passed every check and failed the release — **fixed in 2.2.9**
+
+**Found** 2026-12-13, one tag after O-38. Bumping `Cargo.toml` to 2.2.8 left `Cargo.lock` modified, and the commit was
+made by path — `git add Cargo.toml notes/OPEN-ISSUES.md` — so the lock change stayed behind in the working tree. Every
+job on `main` was green, because `ci.yml` built and tested without `--locked`, and the release was red within a minute
+of its first step:
+
+```
+error: the lock file Cargo.lock needs to be updated but --locked was passed to prevent this
+```
+
+**Fixed** in two places, because there are two mistakes. `ci.yml` now builds and tests with `--locked`, in both jobs, so
+a version bump that forgets the lock fails on the branch instead of on a tag. And this is the reason *why* it now
+passes `--locked`, written where the next person editing the workflow will read it. The commit discipline did not
+change: stage by path, and a version bump stages two paths.
+
+**Cost** two tags. `v2.2.7` failed on a checker that was wrong about a binary that was right, `v2.2.8` failed on a lock
+file, and neither published anything. Both tags remain where they were pushed. **2.2.9** is the first release with the
+ouroboros closed: the check that a build is checkable, and the lock that a build is buildable.
+
