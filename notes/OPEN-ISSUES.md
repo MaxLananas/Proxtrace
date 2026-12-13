@@ -1429,7 +1429,7 @@ honest state is on the screen.
 
 ---
 
-## O-27. The tool pack — six new programs in 2.1.0
+## O-27. The tool pack — six new programs in 2.1.0 (released again as 2.1.1)
 
 **Asked for** 2026-12-13: *"do edit and run.* and powershell. make a screenshot tool. make apull and push tool."*
 
@@ -1468,3 +1468,9 @@ and the one row that is a reversal, is in spec §8.2zs; this entry is the list o
   rather than a code change.
 - **No tool has been through the red team.** `crates/tools` has its own tests, including the escapes, but `shot` and
   `pwsh` are the first tools whose authority is *outside* the folder and they deserve a pass in `spec/RED-TEAM.md`.
+
+**2.1.1 exists for one line.** The `process` and `shell` modules' test imports were `use super::*` above tests that are
+all `#[cfg(unix)]`, so on Windows the import was unused and `-D warnings` made it an error: the Linux job was green and
+the Windows job failed. The shipped binaries were unaffected — a test-only import cannot change a build — so 2.1.0's
+artifacts were correct and 2.1.1 is that fix with nothing else in it. It is recorded here because "the release is green"
+is one of the promises, and a tag whose check is red is a tag that gets explained once rather than noticed later.

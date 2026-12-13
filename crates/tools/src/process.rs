@@ -161,6 +161,9 @@ fn tail(path: &Path) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    // Every test in here runs a real program, so they are unix only; on windows the module is empty and the import
+    // would be an unused one, which this workspace treats as an error.
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
