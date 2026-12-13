@@ -32,9 +32,9 @@ async function observe(page) {
 
 export async function run(plan, launchOptions = {}) {
   validate(plan);
-  // Fail closed if Playwright cannot use its normal sandbox on Linux. Tests in a
+  // Fail closed if Playwright cannot use its normal browser sandbox. Tests in a
   // root-only container may explicitly supply chromiumSandbox:false; the CLI never does.
-  const browser = await chromium.launch({ headless: true, chromiumSandbox: process.platform === 'linux', ...launchOptions });
+  const browser = await chromium.launch({ headless: plan.visible !== true, chromiumSandbox: true, ...launchOptions });
   let context;
   try {
   context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' });
