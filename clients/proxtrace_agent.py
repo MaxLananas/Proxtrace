@@ -270,7 +270,10 @@ def main(argv):
     host.add_argument("--address", required=True)
     host.add_argument("--key", required=True)
     host.add_argument("--session")
-    host.add_argument("action", choices=["status", "exec", "cancel", "mission"])
+    host.add_argument("action", choices=["status", "exec", "cancel", "mission", "input"])
+    host.add_argument("--interactive", action="store_true", help="explicitly open bounded line input for this job")
+    host.add_argument("--job", type=int)
+    host.add_argument("--input-json", help="one JSON object for a running interactive worker; never automatically retried")
     host.add_argument("--wait", action="store_true", help="poll this job until completion; detect replacement")
     host.add_argument("--program", help="absolute path on the remote host")
     host.add_argument("--cwd", help="absolute working directory on the remote host")
@@ -317,6 +320,7 @@ def main(argv):
         if len(compact.encode()) > 4096:
             parser.error("plan exceeds the host per-argument limit of 4096 bytes")
         args.verb, args.action, args.program = "host", "exec", args.node
+        args.interactive = False
         args.args_json = json.dumps([args.script, compact])
         args.explain = "Run an isolated temporary browser mission; inspect its assertions and result, not just the exit status."
 
@@ -377,8 +381,40 @@ def main(argv):
             if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
                 parser.error("--args-json must be a JSON array of strings")
             args.body = json.dumps({"program": args.program, "cwd": args.cwd, "args": arguments,
-                                    "timeout_ms": args.timeout_ms, "privilege": "user", "explain": args.explain}).encode()
+                                    "timeout_ms": args.timeout_ms, "privilege": "user", "explain": args.explain, "interactive": args.interactive}).encode()
+        if args.action == "input":
+            if not args.job or not args.input_json:
+                parser.error("host input requires --job and --input-json")
+            try:
+                message = json.loads(args.input_json)
+            except ValueError:
+                parser.error("--input-json must be JSON")
+            args.body = json.dumps({"job": args.job, "text": json.dumps(message, separators=(",", ":"))}).encode()
+            if args.wait and (not isinstance(message, dict) or not isinstance(message.get("id"), int)):
+                parser.error("--wait for worker input requires an integer correlation id")
         status, text = ask(args)
+        if args.action == "input" and args.wait and status == 202:
+            args.method, args.path, args.body = "GET", "/px1/host/status", b""
+            deadline = time.monotonic() + args.timeout_ms / 1000 + 10
+            while time.monotonic() < deadline:
+                status, text = ask(args)
+                if status != 200:
+                    return show(status, text)
+                job = json.loads(text).get("result", {}).get("job") or {}
+                if job.get("id") != args.job:
+                    sys.exit("interactive job changed; no response verified")
+                for line in job.get("stdout", "").splitlines():
+                    try:
+                        reply = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(reply, dict) and reply.get("id") == message["id"]:
+                        show(200, json.dumps(reply))
+                        return 0 if reply.get("ok") is True else 1
+                if job.get("state") == "finished":
+                    sys.exit("worker finished without the requested response; inspect status, never blindly replay the input")
+                time.sleep(0.25)
+            sys.exit("response timeout; input may have taken effect; inspect status before any retry")
         if args.action == "exec" and args.wait and status == 200:
             job_id = json.loads(text)["result"]["job"]
             args.method, args.path, args.body = "GET", "/px1/host/status", b""
