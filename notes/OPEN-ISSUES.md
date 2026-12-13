@@ -586,3 +586,105 @@ Two things to settle when it is built:
 Five changes, no new capability, no new endpoint. Tests to change: the launcher's footer test for item 2, the Session
 pane tests for items 3, 4 and 5, and a new one for the settings footer being gone. The rail, the policy page and
 everything from 1.8.6 stay as they are.
+
+---
+
+## O-10. Nine more things about the window, and two that collide
+
+**Reported by** the owner, 2026-12-13, from screenshots of 1.8.7 on Windows. Not built.
+
+### Policy tab
+
+1. **Delete the verdict.** The two lines above `WHAT MAY BE DONE` — *"This agent may read, write, delete and env here,
+   and nothing else. / 8 of 10 tools run without asking, 2 wait for you, 0 are refused."* — go entirely. Added in
+   1.8.6 as the answer to *"what can this agent do"* in English; the owner has seen it and does not want it. The page
+   under it says the same thing five rows at a time, which is the form it is being asked to take.
+2. **Empty sections must be reachable.** `[` and `]` currently *skip* a section with no rows (`jump_section` steps over
+   it, which 1.8.5 did so a key would not look broken). They should land on `Paths` and `Kept out` even when both are
+   empty, so the whole page can be walked with the two keys. Note the consequence: the rail keeps its `(empty)` label,
+   and the cursor landing on a heading with nothing under it has to be obviously a place rather than a fault — probably
+   the empty line (`no path has its own permission, …`) is what the cursor sits on.
+
+### Tools tab
+
+3. **The rows are all the same blue, so the cursor is invisible.** `render::tools` draws every name in `ACCENT`, so the
+   selected row is indistinguishable from the other eleven — unlike the Session tab, where the cursor row is lit and the
+   rest are not. Fix: name in `ACCENT` only when the cursor is on it, `DIM` or plain otherwise, exactly as the feed does.
+4. **`Enter` on a tool should stop opening its detail, and no row should need selecting.**
+5. **These two collide, and the collision is `a` and `x`.** If nothing is selected, `a` ("approve this program") and `x`
+   ("take it off the list") have no target — and approval is by hash, per file, which is the whole ceremony behind the
+   Tools tab in the first place. So the coherent reading is: **do (3), do (4)'s removal of the Enter-expand, and keep a
+   cursor**, because a cursor that is visible is the only way two keys can name one row.
+   **The consequence needs deciding:** the expanded detail is currently the only place the full hash of a program is
+   written down. If `Enter` no longer opens it, the hash has nowhere to be seen. Options: put the hash on the row when
+   the cursor is on it (it is 64 characters and will not fit beside a summary), put it in the detail line under the list
+   the way `Limits:` already sits there, or move it to `proxtrace tools` on the command line and say so on the tab.
+   Recommendation: the third, with the tab saying *"hashes are in proxtrace tools"* — a hash is something a person
+   compares against a download page, not something they read in a window.
+
+### Settings tab
+
+6. **Changing a switch must not be announced in the key guide.** *"privacy is full. it applies to the next line written,
+   not to the ones already there."* goes from the hint line; the value changing on the row is the message. (Same
+   complaint as O-9 items 3 and 4, and the same answer: the hint box is for things that would not otherwise be visible.)
+   Whether the row keeps a short note of its own is a separate question and the answer is yes — `full` alone does not say
+   what `full` means.
+7. **A cut-off detail should marquee rather than ellipsis.** The right-hand note on each settings row is `cells::fit`,
+   which ends in `…`; it should slide like the feed's detail does, under the same `motion` setting. Two rows in the
+   screenshot are cut (`what the record is allowed …`, `an agent asking may make on…`), and the second one is cut in the
+   middle of a word.
+8. **The export line should not explain itself.** *"it holds no secrets, so it is safe to keep or share."* stays out of
+   the hint; the path is the message. (The claim is also not quite true in the way it reads — the export holds the
+   record, which names paths in this folder — so it is not a sentence worth keeping anywhere.)
+
+### Counting
+
+Nine items, one collision, one consequence to decide (the hash). No capability changes. Tests: the verdict's absence,
+the jump onto an empty section, the cursor's colour, `a`/`x` still acting on a row, the settings hint staying empty, the
+marquee, and the export line.
+
+---
+
+## O-11. Remove the lend feature completely
+
+**Asked for** by the owner, 2026-12-13: *"remove the lend feature completely"*. Not built.
+
+This is not a UI change and it is not one commit. Lending is the one way a path outside the workspace has ever been
+reachable, and it is load-bearing in more places than the tab that shows it:
+
+| where | what goes |
+|---|---|
+| `Cap::Lend` in `proxtrace-core` | the capability itself |
+| `ENFORCED` in `settings.rs` | the `lend` row on the Policy tab |
+| `crates/app/src/lend.rs` | `--lend NAME=PATH`, its parsing and its refusals |
+| `Jail` | lent roots, `@name` addressing, `is_lent`, `LentReadOnly` |
+| `Kernel::admit_path` | the refusal of a tool's path into a lent folder |
+| `/px1/self` | the `lent` list, which is now always empty |
+| Policy tab | the `lend` row, the `nothing is lent` note under `UNASKED` |
+| docs | spec 8.2b, `notes/LENT.md`, D-... in the decision record |
+
+### Consequences to decide before the first line is deleted
+
+1. **A policy file that says `lend: allow`.** Every folder opened with lending on has one. Options: refuse to load (a
+   working setup stops working on an upgrade), ignore the key silently (the file now says something untrue), or ignore
+   it *and say so once* in the record and on the tab. Recommendation: the third — load the file, drop the key, and write
+   one line saying it was dropped because lending is gone.
+2. **`--lend NAME=PATH` on the command line.** This one must refuse out loud, not be ignored: a person who typed it
+   believes a folder was lent, and silence would leave them believing it. *"lending was removed in 1.8.9; nothing is
+   lent"* and a non-zero exit.
+3. **What the deletion does to the jail.** With one kind of root the jail gets simpler — `is_lent`, `LentReadOnly`, the
+   `@name` prefix and the "a tool may not touch a lent folder" clause all go. That is the good part of this change and
+   it should be taken in full: no dead branch kept "in case".
+4. **What the docs have to stop claiming.** Anything that says a folder can be lent: the README's feature list, spec
+   8.2b, and the sentence in the handoff note if it mentions it. A removal that leaves the prose behind is a program
+   that lies about itself.
+5. **Version and release note.** A feature being taken away is the first line of the release notes, not a footnote:
+   *"lending is gone; a folder outside the workspace can no longer be reached at all."*
+
+### The one thing that gets harder
+
+Nothing in the protocol reaches outside the workspace after this, so "one folder, and nowhere else" becomes true with no
+qualification and no second code path — which is what the whole design wanted, and why the owner is right that the
+feature was always the odd one out. What it costs: somebody who was lending a `Downloads` folder to an agent has no
+replacement, and `Pictures`-style work now means opening that folder as the workspace instead. That is worth one line in
+the release note too.
