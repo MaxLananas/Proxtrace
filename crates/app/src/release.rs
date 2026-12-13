@@ -124,13 +124,22 @@ pub fn fetch_latest(expect: Option<&str>) -> Result<Fetched, String> {
 /// The download and the hash check, given a release that has already been described. Separate from the socket that
 /// describes it so a test can serve a release of its own and see the file arrive, match, or be refused.
 pub fn fetch_one(latest: &Latest, expect: Option<&str>) -> Result<Fetched, String> {
+    fetch_one_reporting(latest, expect, &mut |_, _| {})
+}
+
+/// The same fetch, saying how far it has got, for the window that draws a bar while it waits.
+pub fn fetch_one_reporting(
+    latest: &Latest,
+    expect: Option<&str>,
+    told: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Fetched, String> {
     let Some(exe_url) = latest.exe_url.clone() else {
         return Err(format!(
             "release {} has no {} attached, so there is nothing to download. this is the case for releases made before 1.1.0.",
             latest.tag, EXE_ASSET
         ));
     };
-    let bytes = crate::source::read(&exe_url)?;
+    let bytes = crate::source::read_reporting(&exe_url, told)?;
     let hash = sha256_hex(&bytes);
     println!("read: {} bytes from {}", bytes.len(), exe_url);
     println!("sha256: {}", hash);

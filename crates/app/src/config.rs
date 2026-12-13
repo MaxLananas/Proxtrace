@@ -11,9 +11,10 @@
 //! 1. **The YAML is the file.** If it is there, it is read and nothing else is looked at.
 //! 2. **The JSON is read when the YAML is absent**, and the moment it is read it is converted: the YAML is written, and
 //!    the old file is renamed to `<name>.json.migrated` rather than deleted.
-//! 3. **The renamed file stays for one release.** A settings file that vanishes on an upgrade is the kind of thing
-//!    people do not forgive, and this file is also the only copy of what somebody had set. 1.11.0 deletes it, once
-//!    every machine has had a release in which to run the conversion.
+//! 3. **The renamed file stays for one release, and then goes.** A settings file that vanishes on an upgrade is the
+//!    kind of thing people do not forgive, and this file is also the only copy of what somebody had set. It is deleted
+//!    by the first read that finds a YAML that parses — 1.12.0, one release after the conversion arrived, which is the
+//!    deadline the decision record set and the reason it was written down.
 //! 4. **The conversion is said once**, on the line a person reads and as one entry in the record — never silently,
 //!    because a program that moves somebody's files without saying so is worse than one that keeps the wrong format.
 //!
@@ -57,6 +58,10 @@ pub fn read(now: &Path, before: &Path) -> Result<Option<Value>, String> {
     if now.exists() {
         let text = std::fs::read_to_string(now).map_err(|e| format!("{} cannot be read: {}", now.display(), e))?;
         let value = parse_yaml(&text).map_err(|e| format!("{} is not readable: {}", now.display(), e))?;
+        // 1.12.0, as promised when the format changed: a machine has now had a full release in which to be converted,
+        // so the JSON kept beside the YAML goes. Only once the YAML is known to parse — a copy is a copy, but the day
+        // this runs it should be the last thing that could need it.
+        let _ = std::fs::remove_file(kept_beside(before));
         return Ok(Some(value));
     }
     if !before.exists() {
@@ -160,6 +165,24 @@ mod tests {
             "the same conversion was said twice, so the line is not once-per-file"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O-23, the deadline the decision record set: the copy kept for one release goes, once the YAML is there and
+    /// parses. A machine that has converted has no reason to carry the old file for ever.
+    #[test]
+    fn the_kept_copy_goes_once_the_yaml_is_there() {
+        let dir = a_dir("cleanup");
+        let before = dir.join("settings.json");
+        std::fs::write(&before, r#"{"schema":1}"#).unwrap();
+        let now = dir.join("settings.yaml");
+        read(&now, &before).unwrap().expect("the old file was not read");
+        let kept = kept_beside(&before);
+        assert!(kept.exists(), "the copy should be kept for one release");
+        // Second read: the YAML is there, so the copy has served its purpose.
+        read(&now, &before).unwrap();
+        assert!(!kept.exists(), "the copy outlived the release that promised to delete it");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = take_conversions();
     }
 
     #[test]

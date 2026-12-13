@@ -146,6 +146,11 @@ is reported as less safe rather than applied quietly.
 on the settings tab, `--sound on|off` on the command line. Off means the code still appears on the screen and in the
 record, and the line says the sound is off rather than pretending it made one.
 
+**The two long waits show a bar, and the update asks before it restarts anything.** Cloudflare's helper and the program
+itself download with a percentage — or with bytes and no percentage when the server has not said how heavy the file is,
+which is not the same thing as 0%. When a new version has been put in place the window asks one question: `y` closes it
+and opens the new one, any other key keeps working and the new version opens next time.
+
 **Every file a person edits is YAML.** `settings.yaml`, `opened.yaml`, and a `policy.yaml` and `paired.yaml` per folder.
 A machine that has been running an older build has JSON in those places, and the upgrade reads it, writes the YAML, and
 renames the old file to `.migrated` rather than deleting it — one line on the way past, and one entry in the record.

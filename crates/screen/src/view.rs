@@ -252,6 +252,10 @@ pub struct View {
     /// on the section's own empty line instead, and `None` means it is on an ordinary row as usual.
     pub section_cursor: Option<usize>,
 
+    /// Something with a length to it that is happening right now: a download, in practice. Drawn on the line above
+    /// the keys, where a held request is drawn, because both mean "this is not finished and the keys are not the
+    /// point until it is". `None` is the ordinary case.
+    pub busy: Option<String>,
     /// One line of last word: what just happened, or what a key would do here.
     pub hint: String,
     /// False when motion is turned off, which stops the marquee dead.
@@ -290,6 +294,7 @@ impl Default for View {
             tab: Tab::Session,
             selected: 0,
             section_cursor: None,
+            busy: None,
             hint: String::new(),
             motion: true,
             session_open: false,

@@ -1019,6 +1019,38 @@ a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
 key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
 used for grants and patterns, and a path is the one thing nobody types reliably.
 
+### 8.2zv A wait is a place, and the update asks a smaller question (1.12.0)
+
+**Two waits get a bar.** 55 MB of tunnel helper, and the program itself. Both were a sentence on the line above the keys,
+which is the line a keystroke lands on and the line that ages out after six seconds. They are drawn in a slot of their
+own now (`View.busy`, `rows - 2`), with the held request outranking them, and they do not age.
+
+`cells::bar(got, total, width)` draws full blocks, a half block at the moving edge, and a percentage — **or, when the
+server did not promise a size, bytes and no percentage at all**, because `41%` of an unknown whole is invented.
+`cells::humans` gives `512 B`, `1.5 KB`, `55 MB`.
+
+| where | what it says |
+|---|---|
+| launcher, `h` | `fetching Cloudflare's release for this platform  ███████░░░░  62%  34 MB of 55 MB` |
+| window, `h` on Settings | the same, on the line above the keys |
+| launcher, `u` then `y` | `downloading 1.12.0  ███████░░  62%  1.1 MB of 1.8 MB` |
+
+**The update no longer freezes the window.** `Upkeep::start_install` downloads on a thread — curl to a `.part` file that
+the window watches grow, via `source::read_reporting`, whose `promised_length` supplies the denominator. A stalled
+download is a bar that stops, which is a different thing from a program that has hung.
+
+**After the swap the panel asks the smaller question:** *`y` closes this window and opens it; any other key keeps
+working and it starts next time*. `y` starts the new program at the same path and ends the window, so two windows are
+never open on one session. A launch that fails does not close the window that still works.
+
+**And one line goes away:** the end of a sectioned list no longer says *"no section that way"* (`[` / `]` at the first
+or last page). The rail already shows four sections with the last one lit. O-20's rule — a no-op speaks, because silence
+is indistinguishable from a dead key — is sharpened rather than broken: **a no-op speaks when the frame is identical
+afterwards**, and here the rail is the answer.
+
+**The `.migrated` copies from the YAML migration are deleted** by the first read that finds a YAML that parses: one
+release later, as the decision record promised.
+
 ### 8.2zx The note names codes the program sends (1.11.0)
 
 The handoff note — the paragraph a person hands an agent — promised that a refused path answers `px1.jail.escape`. No
@@ -1051,7 +1083,8 @@ questioned) and `yaml-rust2` (a parser without the serde layer).
 
 The rename is deliberate. A `settings.json` left beside a live `settings.yaml` looks friendlier and is a trap: it is
 inert, so a person edits it, watches nothing happen, and concludes the program is broken. `.migrated` cannot be mistaken
-for live, and nothing is thrown away. **1.12.0 deletes it**, once every machine has had a release in which to convert.
+for live, and nothing is thrown away. **1.12.0 deletes it**, as promised when the format changed: the first read that
+finds a YAML that parses removes the `.migrated` copy beside it, one release after the conversion arrived.
 
 The conversion is said **once**: one line on stdout (`config: settings.json was read and written as settings.yaml; the
 old file is kept as settings.json.migrated`) and one entry in the record, `config.migrated`, written through the chain

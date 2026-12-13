@@ -167,6 +167,8 @@ pub struct Live {
     /// The id of the last ask that was announced, so a question is printed once rather than once per frame.
     announced_ask: u64,
     fetching: Option<std::sync::mpsc::Receiver<Progress>>,
+    /// How far the helper download has got, drawn as a bar on the line above the keys. `None` unless one is running.
+    helper_bar: Option<(u64, Option<u64>)>,
     /// Lines for the printed mode. The screen ignores them: it has the same facts, arranged.
     pub output: Vec<String>,
     pub done: bool,
@@ -234,6 +236,7 @@ impl Live {
             perms,
             announced_ask: 0,
             fetching: None,
+            helper_bar: None,
             earlier: 0,
             output: Vec::new(),
             done: false,
@@ -1061,6 +1064,7 @@ impl Live {
             return;
         }
         self.fetching = Some(fetch::spawn(self.app_dir.clone()));
+        self.helper_bar = Some((0, None));
         self.hint.set("fetching, about 55 MB");
     }
 
@@ -1069,13 +1073,18 @@ impl Live {
         let mut finished = false;
         while let Ok(progress) = receiver.try_recv() {
             match progress {
+                // The bar rather than the line at the bottom: 55 MB takes a minute on a slow line, and a percentage
+                // that is redrawn every frame is the one thing a person watches while they wait.
+                Progress::Got { got, total } => self.helper_bar = Some((got, total)),
                 Progress::Reading { .. } | Progress::Read { .. } => {}
                 Progress::Installed { version, .. } => {
+                    self.helper_bar = None;
                     self.helper = fetch::status(&self.app_dir);
                     self.hint.set(format!("helper installed: {}", version));
                     finished = true;
                 }
                 Progress::Failed(reason) => {
+                    self.helper_bar = None;
                     self.hint.set(format!("not fetched: {}", reason));
                     finished = true;
                 }
@@ -1142,8 +1151,9 @@ impl Live {
         } else {
             None
         };
+        // O-22: nothing to say. The rail already shows which page is lit and that this is the last one; a sentence
+        // confirming that a key at the end of a list did not wrap is the window talking to itself.
         let Some(target) = target else {
-            self.hint.set("no section that way");
             return;
         };
         // Remember where the cursor was on the page being left, so coming back is a round trip (O-13).
@@ -1477,6 +1487,14 @@ impl Screen for Live {
                 Some(typing) => typing.line(),
                 None => self.hint.text().to_string(),
             },
+            busy: self.helper_bar.map(|(got, total)| {
+                format!(
+                    "cloudflared  {}  {} of {}",
+                    proxtrace_screen::cells::bar(got, total, 24),
+                    proxtrace_screen::cells::humans(got),
+                    total.map(proxtrace_screen::cells::humans).unwrap_or_else(|| "?".to_string())
+                )
+            }),
             motion: self.settings.motion,
             session_open: self.session_open,
             session_note: if self.earlier == 0 {
@@ -1987,9 +2005,9 @@ mod tests {
         assert_eq!(live.view().active_section(), Some(3));
         assert_eq!(live.section_cursor, None, "a section with rows should leave the cursor on a row");
         assert_eq!(live.selected, sections[3].first);
-        // And at the last section, the same key says so rather than doing nothing.
+        // At the last section the same key does nothing, and says nothing: the rail shows where the end is.
         live.key(Key::Character(']'));
-        assert!(live.hint.text().contains("no section that way"), "{}", live.hint.text());
+        assert!(live.hint.text().is_empty(), "the end of the sections was narrated: {}", live.hint.text());
 
         // `[` comes back through the empty ones and stops at the first section rather than wrapping to the last.
         for _ in 0..3 {
@@ -1999,7 +2017,7 @@ mod tests {
         assert_eq!(live.section_cursor, None);
         assert_eq!(live.selected, 0);
         live.key(Key::Character('['));
-        assert!(live.hint.text().contains("no section that way"), "{}", live.hint.text());
+        assert!(live.hint.text().is_empty(), "the first section was announced: {}", live.hint.text());
 
         // O-13 (1.10.0): one section per page, so the arrows stay on the page. A parked cursor has no rows and the
         // arrows leave it parked; the cursor stops at the last row of its own section rather than crossing into one

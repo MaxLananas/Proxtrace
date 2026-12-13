@@ -3593,3 +3593,47 @@ cannot.
 
 The constant is deleted rather than used, because making a dead name true by starting to send it would have been the
 wrong direction: it was the *description* that was wrong, not the behaviour.
+
+## Part 53 — waiting, and what a window says while it waits (1.12.0)
+
+### D-190. A wait is a place, not a hint
+
+Two waits in this program are long enough to look like a hang: a 55 MB tunnel helper, and the program itself. Both used
+to be a sentence on the line above the keys — *"fetching, about 55 MB"* — which is the same line a keystroke lands on,
+the same line that ages out after six seconds, and the same line that says what just happened. A sentence in that place
+is a promise that something is happening, with no evidence.
+
+So a wait gets a bar, and the bar gets a slot of its own (`View.busy`). Three rules fell out of building it:
+
+1. **A bar without a denominator is a bar that lies.** Cloudflare's release arrives through a redirect chain that does
+   not always say the size. When there is no total the bar fills by nothing and shows bytes — `41 MB` — because `41%`
+   of an unknown whole is a number somebody made up.
+2. **It does not age.** The hint line is a moment by design: six seconds and the keys come back. A download is not a
+   moment, and a bar that vanishes while the work continues teaches people to distrust the bar.
+3. **The ask outranks it.** An agent held is a person who must answer; a download can wait one frame. Two things on
+   one line, one precedence, decided rather than discovered.
+
+The download itself moved off the window's thread for the same reason. A frozen window and a working download look
+identical to the person watching, and only one of them is acceptable.
+
+### D-191. After the swap, ask the smaller question
+
+The old flow ended with *"installed. close and open the window to run it"* — an instruction to go and do something the
+program could do. The new one asks **`y` closes this window and opens it; any other key keeps working**, because at
+that point the program on disk is already the new one and the only open question is whether to interrupt what the
+person is doing.
+
+`y` starts the new program and ends this window, so there are never two windows open on one session — the whole promise
+of the app is that a session ends when its window does. Every other key keeps the running program, says so, and the new
+version opens next time, which is what would have happened anyway. A launch that fails does not close the window that
+still works: the installed copy is on disk either way, and a program that quits on the strength of a failed `spawn` has
+left the person with nothing.
+
+### D-192. A no-op speaks when the screen is unchanged, and not when the answer is already drawn
+
+O-20 said a key that does nothing must say why, because silence is indistinguishable from a dead key. O-22 found the
+edge of that rule: `]` on the last section said *"no section that way"* under a rail that shows four sections with the
+last one lit — the answer was already on the screen, at the place the person is looking.
+
+The rule survives, sharpened: **a no-op speaks when the frame is identical afterwards.** Here it is not identical; the
+rail is the evidence. That distinction is what was missing from the version of the rule that produced the sentence.

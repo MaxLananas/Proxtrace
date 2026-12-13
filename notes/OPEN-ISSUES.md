@@ -724,7 +724,8 @@ was actually built, and where it differs from the plan:
   of them appears in an export.
 - **The old file is renamed, not left in place.** `settings.json` sitting beside a live `settings.yaml` is inert and
   therefore a trap: edit it, nothing happens, conclude the program is broken. It becomes `settings.json.migrated`,
-  which keeps the promise (nothing disappears on an upgrade) without the lie. 1.12.0 deletes it.
+  which keeps the promise (nothing disappears on an upgrade) without the lie. **1.12.0 deletes it**, as promised: the first read that finds a YAML that parses removes the
+  `.migrated` copy beside it.
 - **The conversion happens at load, not at first save.** A person who upgrades has the new file before they have
   touched anything, and the sentence is not conditional on a save that may never happen.
 - **One line, two places.** `config: settings.json was read and written as settings.yaml; the old file is kept as
@@ -1275,3 +1276,106 @@ anything at all.
 
 One sentence, one deleted constant, one `ALL`, one test. No wire change: the codes were already what they were; only the
 description was wrong.
+
+---
+
+## O-22. The end of a section said so — **fixed in 1.12.0**
+
+**Asked for** 2026-12-13, from the Settings tab of 1.11.0: *"remove the 'theres no section that way' thing."*
+
+`[` and `]` at the first or last section answered `no section that way` on the line above the keys. It was written as
+part of O-20's rule — a no-op speaks, because silence at a keypress is indistinguishable from a dead key — but this is
+the case where the rule is wrong, and the screenshot is why: the rail on the left already shows four sections with the
+current one lit and a marker on it. A person pressing `]` on the fourth page is looking at the answer.
+
+The two cases are not the same and the difference is worth keeping straight:
+
+| the key | what the frame shows | what the line says |
+|---|---|---|
+| `]` on the last section | the rail: four sections, the last lit | **nothing** |
+| `Enter` on a row with no row | nothing at all changes | `not a switch` |
+
+A no-op speaks when the screen is **identical** afterwards. Here it is not identical: the eye is on a rail that says
+"that is the end" in the only way a rail can. Deleted, and the test now asserts the silence.
+
+---
+
+## O-23. A bar for the two long waits, and a question after the update — **built in 1.12.0**
+
+**Asked for** 2026-12-13: *"when getting the cloudflared tunnel btw use a loading bar with percentage"* and *"when
+notified of an update. show progress of the app downloading. after give an option if the user wants to launch the new
+one and close the old one or not."*
+
+### The bar
+
+`cells::bar(got, total, width)` — full blocks, a half block at the moving edge, and a percentage. **A missing total is
+not a zero:** Cloudflare's release comes through a redirect chain that does not always say how heavy the file is, so
+when there is no denominator the bar fills by nothing and says the bytes (`41 MB`) instead of inventing a percentage.
+`sizes` are `512 B`, `1.5 KB`, `55 MB` — one decimal where it means something, never `55.0 MB`.
+
+It is drawn in three places:
+
+| where | what it says |
+|---|---|
+| launcher, `h` | `fetching Cloudflare's release for this platform  ███████░░░░░░  62%  34 MB of 55 MB` |
+| window, `h` on Settings | the same, on the line above the keys |
+| launcher, `u` then `y` | `downloading 1.12.0  ███████░░  62%  1.1 MB of 1.8 MB` |
+
+The window's bar needed a home, so `View.busy` exists: one line at `rows - 2`, the same slot a held request uses, with
+the ask outranking it (an agent stopped is a person who must answer; a download can wait for a frame). Not the hint
+line, because a hint ages out after six seconds and a download that takes a minute is not a moment — a bar that
+disappears while the download is still running is worse than no bar.
+
+### The download no longer freezes the window
+
+`Upkeep::install` ran on the window's own thread, so the panel stopped dead for the length of a download. It is now
+`start_install`, which spawns: `release::fetch_one_reporting` → `source::read_reporting` → curl to a `.part` file, and
+the window watches that file grow. A stalled download is a bar that stops, which is a different thing from a program
+that has hung.
+
+### The question afterwards
+
+When the swap is done the panel asks **`y` closes this window and opens it; any other key keeps working and it starts
+next time**. `y` starts the new program (same path — the old one was renamed to `.previous`) and ends the window, so two
+windows are never open on one session. Any other key keeps the running program, says so, and the new version is what
+opens next time. A launch that fails does not close the window that still works.
+
+### Counting
+
+`cells::bar`, `cells::humans`, `source::read_reporting`, `source::promised_length`, `release::fetch_one_reporting`,
+`fetch::Progress::Got`, `View.busy`, `Upkeep::{start_install, poll_download, launch_installed, waiting,
+forget_the_launch}`, three tests on the bar, two on the upkeep, one on the launcher's answer.
+
+---
+
+## O-24. The release key — **not built; this is what it needs**
+
+**Asked** 2026-12-13, looking at the Settings tab: *"when will we do the release key?"* The row says *none in this
+build*, and that is accurate: `trust::release_key()` answers `None` in every build that is not the development one.
+
+What that means today, in order of how much it costs:
+
+1. **Updates are checked by hash, not by signature.** `proxtrace update` fetches the newest release, compares the file
+   against the `.sha256` published beside it, and says so plainly when there is none: *"nothing signed this. the address
+   and the transfer were checked and the file was not."* That is the honest state of it.
+2. **`--from` with a signed manifest is refused**, because checking a signature needs a key and this build carries
+   none. The code path exists and is tested from the development key; the key a release would trust does not.
+3. **The row is not a to-do the program can do alone.** A release key is a keypair whose private half lives wherever
+   releases are built and whose public half is compiled in. That is a decision about custody — this project's whole
+   argument is that its dependencies and its trust path have been read — and it is not a thing to generate in an
+   afternoon and paste into a CI variable.
+
+What it would take, as three pieces of work:
+
+- **A keypair, and a sentence about where the private half lives.** If it lives on the machine that builds the release,
+  then the machine that builds the release can sign anything, which is the same as no signature against somebody who
+  has the machine. It wants to be offline, or on a token.
+- **A signed manifest per release** (`latest.json` + `latest.json.sig`), published beside the `.exe`, with the version,
+  the hash, the platform and the date — so the version an agent's machine updates to is the version the publisher
+  meant, and not merely whatever answered at that address.
+- **Pinned continuity** (`keys::compare`) is already written and tested: the first update a machine takes pins the key,
+  and a later update signed by a different key is refused with a sentence rather than accepted. That mechanism is
+  waiting for the key it protects.
+
+Until then the Settings row should keep saying *none in this build*: it is true, and a row that said "coming soon"
+would be the first lie on that screen.

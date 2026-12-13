@@ -196,10 +196,23 @@ impl Launcher {
             Mode::Choose => match key {
                 // The question about replacing the program is answered first and alone: `y` does nothing unless
                 // something was asked, and any other key drops the question rather than leaving it armed.
+                // The question about starting the new version comes first: while it is waiting for an answer, `y`
+                // means "yes, start it", and every other key means "not now, I am working".
+                Key::Character('y') if self.upkeep.waiting() => {
+                    let (said, closing) = self.upkeep.launch_installed();
+                    self.hint.set(said);
+                    if closing {
+                        self.upkeep.forget_the_launch();
+                        self.choose(Choice::Quit);
+                    }
+                }
+                _ if self.upkeep.waiting() => {
+                    self.upkeep.forget_the_launch();
+                    self.hint.set("kept working. the new version starts the next time this window opens.");
+                }
                 Key::Character('y') if self.upkeep.asked() => {
-                    let (said, _what_happened) = self.upkeep.install(&self.app_dir);
-                    // The panel's own line says the rest — installed, or why not — for as long as it is true, which
-                    // is longer than a hint lives.
+                    // The download runs on its own thread; the line above the keys is its progress bar until it ends.
+                    let said = self.upkeep.start_install(&self.app_dir);
                     self.hint.set(said);
                 }
                 Key::Character('u') => {
@@ -339,6 +352,7 @@ impl Launcher {
         let mut finished = false;
         while let Ok(progress) = receiver.try_recv() {
             match &progress {
+                Progress::Got { .. } => self.progress = Some(progress),
                 Progress::Reading { .. } => self.progress = Some(progress),
                 Progress::Read { .. } => self.progress = Some(progress),
                 Progress::Installed { version, blake3, bytes } => {
@@ -367,6 +381,13 @@ impl Launcher {
         // is allowed to be yellow: a warning that shares a colour with a normal row is not a warning.
         if let Some(progress) = &self.progress {
             let said = match progress {
+                // The bar, with a percentage when the server said how heavy the file is, and the bytes when it did not.
+                Progress::Got { got, total } => format!(
+                    "fetching Cloudflare's release for this platform  {}  {} of {}",
+                    proxtrace_screen::cells::bar(*got, *total, 28),
+                    proxtrace_screen::cells::humans(*got),
+                    total.map(proxtrace_screen::cells::humans).unwrap_or_else(|| "?".to_string())
+                ),
                 Progress::Reading { source } => format!("fetching Cloudflare's release for this platform from {} …", fit_text(source, 90)),
                 Progress::Read { bytes, blake3 } => {
                     format!("read {} bytes, blake3 {}. placing it …", bytes, &blake3[..blake3.len().min(16)])
@@ -688,6 +709,14 @@ impl Panel for Launcher {
             self.hint.text().to_string()
         } else {
             match self.mode {
+                // The question about the new version outranks the update offer, and a download outranks both: the only
+                // key that does anything while it runs is `q`, and saying so is the honest guide.
+                Mode::Choose if self.upkeep.downloading.is_some() => {
+                    "downloading   Q quit".to_string()
+                }
+                Mode::Choose if self.upkeep.waiting() => {
+                    "Y start it and close this window   any other key keeps working".to_string()
+                }
                 Mode::Choose if update.is_some() => {
                     "Up Down choose   Enter open   O pick a folder   N new folder   S settings   U update   Q quit"
                         .to_string()
@@ -936,6 +965,28 @@ mod tests {
         assert!(!launcher.upkeep.asked(), "the question stayed armed after another key");
         assert!(launcher.upkeep.available.is_some(), "the offer was thrown away with the question");
         assert!(launcher.hint.text().contains("nothing was installed"), "{}", launcher.hint.text());
+    }
+
+    /// O-23. After the download lands, the panel asks a different question — start it now, or keep working — and any
+    /// key that is not `y` is "keep working", which must not leave the question armed or close the window.
+    #[test]
+    fn the_new_version_is_offered_a_launch_and_any_other_key_keeps_working() {
+        let app = a_dir("update-launch");
+        let mut launcher = launcher_with(&app);
+        launcher.upkeep.took_news(Ok(a_release("v99.0.0")));
+        // Pretend the download finished: this is the state the window is in one tick after the thread says so.
+        launcher.upkeep.downloading = None;
+        launcher.upkeep.waiting_to_launch = Some("99.0.0".to_string());
+        let all = (0..24).map(|row| launcher.frame(Size::new(120, 24), 0).line(row).to_string()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("99.0.0 is installed"), "the offer to start it was not drawn:\n{}", all);
+        assert!(all.contains("Y start it and close this window"), "the key was not named:\n{}", all);
+
+        launcher.key(Key::Character('s'));
+        assert!(!launcher.upkeep.waiting(), "the question stayed armed after another key");
+        assert!(launcher.hint.text().contains("kept working"), "{}", launcher.hint.text());
+        assert!(!launcher.done(), "the window closed on a key that meant keep working");
+        let after = launcher.upkeep.line().unwrap_or_default();
+        assert!(!after.contains("is installed"), "the question about starting it was still on the panel: {}", after);
     }
 
     #[test]

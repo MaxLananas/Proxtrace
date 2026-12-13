@@ -16,6 +16,9 @@ use std::sync::mpsc::{channel, Receiver};
 /// What happened, in the order it happened. The window shows the last one and turns the second into a status.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
+    /// How far a download has got. `total` is `None` when the server did not promise a size, which is the honest
+    /// answer and not a zero.
+    Got { got: u64, total: Option<u64> },
     Reading { source: String },
     Read { bytes: usize, blake3: String },
     Installed { version: String, blake3: String, bytes: usize },
@@ -83,7 +86,9 @@ pub fn spawn(app_dir: PathBuf) -> Receiver<Progress> {
     std::thread::spawn(move || {
         let source = crate::install::official_source();
         let _ = sender.send(Progress::Reading { source: source.clone() });
-        let bytes = match crate::source::read(&source) {
+        let bytes = match crate::source::read_reporting(&source, &mut |got, total| {
+            let _ = sender.send(Progress::Got { got, total });
+        }) {
             Ok(bytes) => bytes,
             Err(reason) => {
                 let _ = sender.send(Progress::Failed(reason));

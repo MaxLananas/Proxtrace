@@ -20,8 +20,24 @@ pub struct Upkeep {
     pub note: String,
     /// The version a person has been asked about and has not answered.
     pub asking: Option<String>,
+    /// The version that is on disk and has not been started yet, waiting for the person to say whether to start it.
+    pub waiting_to_launch: Option<String>,
+    /// Where the program it replaced is, for the sentence that says nothing was thrown away.
+    pub previous: String,
+    /// A download in progress: the version, and how far it has got.
+    pub downloading: Option<String>,
+    pub got: u64,
+    pub total: Option<u64>,
+    download: Option<Receiver<Download>>,
+    installed: Option<String>,
     started: bool,
     news: Option<Receiver<Result<Latest, String>>>,
+}
+
+/// What the download thread says. Bytes while it runs, and one ending.
+enum Download {
+    Got(u64, Option<u64>),
+    Done(Result<(String, String), String>),
 }
 
 impl Default for Upkeep {
@@ -36,6 +52,13 @@ impl Upkeep {
             available: None,
             note: "not checked yet".to_string(),
             asking: None,
+            waiting_to_launch: None,
+            previous: String::new(),
+            downloading: None,
+            got: 0,
+            total: None,
+            download: None,
+            installed: None,
             started: false,
             news: None,
         }
@@ -63,8 +86,46 @@ impl Upkeep {
         self.news = Some(receiver);
     }
 
+    /// Take whatever the download thread has said. Called every tick; the download is on its own thread so the
+    /// window keeps drawing a bar rather than freezing at 0%.
+    pub fn poll_download(&mut self) -> Option<String> {
+        let receiver = self.download.as_ref()?;
+        let mut ended = None;
+        while let Ok(said) = receiver.try_recv() {
+            match said {
+                Download::Got(got, total) => {
+                    self.got = got;
+                    if total.is_some() {
+                        self.total = total;
+                    }
+                }
+                Download::Done(outcome) => ended = Some(outcome),
+            }
+        }
+        let outcome = ended?;
+        self.download = None;
+        self.downloading = None;
+        match outcome {
+            Ok((version, previous)) => {
+                self.installed = Some(version.clone());
+                self.waiting_to_launch = Some(version.clone());
+                self.previous = previous.clone();
+                self.available = None;
+                self.note = format!("{} is on disk, waiting to be started", version);
+                Some(format!("{} is installed. start it now, or keep working and start it next time.", version))
+            }
+            Err(reason) => {
+                self.note = format!("nothing was replaced: {}", reason);
+                Some(format!("nothing was replaced: {}", reason))
+            }
+        }
+    }
+
     /// The answer, once. Returns what should be said out loud, which is nothing at all for the two quiet outcomes.
     pub fn poll(&mut self) -> Option<String> {
+        if let Some(said) = self.poll_download() {
+            return Some(said);
+        }
         let receiver = self.news.as_ref()?;
         match receiver.try_recv() {
             Ok(found) => {
@@ -109,6 +170,23 @@ impl Upkeep {
 
     /// What the panel draws, if anything: one line, and only when there is something a person can do.
     pub fn line(&self) -> Option<String> {
+        // Once it is on disk the only question left is whether to start it now, and the answer decides whether this
+        // window ends. A person who is in the middle of something says no and keeps working.
+        if let Some(version) = &self.waiting_to_launch {
+            return Some(format!(
+                "{} is installed. y closes this window and opens it; any other key keeps working and it starts next time",
+                version
+            ));
+        }
+        if let Some(version) = &self.downloading {
+            return Some(format!(
+                "downloading {}  {}  {} of {}",
+                version,
+                proxtrace_screen::cells::bar(self.got, self.total, 24),
+                proxtrace_screen::cells::humans(self.got),
+                self.total.map(proxtrace_screen::cells::humans).unwrap_or_else(|| "?".to_string())
+            ));
+        }
         if let Some(version) = &self.asking {
             return Some(format!(
                 "install {}? y replaces this program, and any other key leaves it alone",
@@ -138,61 +216,120 @@ impl Upkeep {
         self.asking = None;
     }
 
-    /// `y`: fetch, check the hash, and swap the program for the new one.
+    /// `y`: fetch, check the hash, and swap the program for the new one — on a thread, so the bar moves.
     ///
-    /// The download and the swap happen on the window's own thread, which stops the panel for a few seconds — the same
-    /// thing the helper fetch does, and cheaper than a second thread that could replace the program out from under a
-    /// frame being drawn.
-    pub fn install(&mut self, app_dir: &Path) -> (String, Option<String>) {
+    /// The window used to stop dead for the length of a download, which on a slow line is the difference between "it is
+    /// doing something" and "it has hung". Everything slow about this is in the thread; the window only ever reads a
+    /// number.
+    pub fn start_install(&mut self, _app_dir: &Path) -> String {
         self.asking = None;
         let Some(latest) = self.available.clone() else {
-            return ("there was nothing to install".to_string(), None);
+            return "there was nothing to install".to_string();
         };
         if !cfg!(windows) {
             // Every release this project makes is a Windows program; taking one here would replace the build with
             // something that cannot run.
-            return (
-                format!("{} is a windows program and this build is for {}", latest.version(), std::env::consts::OS),
-                None,
-            );
+            return format!("{} is a windows program and this build is for {}", latest.version(), std::env::consts::OS);
         }
-        let outcome = (|| -> Result<String, String> {
-            let fetched = crate::release::fetch_latest(None)?;
-            if !crate::update::newer(&fetched.version, crate::VERSION) {
-                return Err(format!("{} is not newer than {}", fetched.version, crate::VERSION));
-            }
-            let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
-            let previous = crate::update::swap(&exe, &fetched.bytes)?;
-            crate::ledger(
-                app_dir,
-                "update.done",
-                &format!(
-                    "{} replaced {} from the window, old one at {}",
-                    fetched.version,
-                    crate::VERSION,
-                    previous.display()
-                ),
-            )?;
-            Ok(format!(
-                "{} is installed. close this window and open it again; the old program is at {}",
-                fetched.version,
-                previous.display()
-            ))
-        })();
-        match outcome {
-            Ok(line) => {
-                self.note = format!("{} is installed, waiting to be opened", latest.version());
-                self.available = None;
-                ("installed. close and open the window to run it".to_string(), Some(line))
-            }
-            Err(reason) => (format!("nothing was replaced: {}", reason), Some(format!("update: nothing was replaced: {}", reason))),
+        let version = latest.version().to_string();
+        let (sender, receiver) = std::sync::mpsc::channel::<Download>();
+        std::thread::spawn(move || {
+            let outcome = (|| -> Result<(String, String), String> {
+                let fetched = crate::release::fetch_one_reporting(&latest, None, &mut |got, total| {
+                    let _ = sender.send(Download::Got(got, total));
+                })?;
+                if !crate::update::newer(&fetched.version, crate::VERSION) {
+                    return Err(format!("{} is not newer than {}", fetched.version, crate::VERSION));
+                }
+                let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {}", e))?;
+                let previous = crate::update::swap(&exe, &fetched.bytes)?;
+                Ok((fetched.version, previous.display().to_string()))
+            })();
+            let _ = sender.send(Download::Done(outcome));
+        });
+        self.download = Some(receiver);
+        self.downloading = Some(version.clone());
+        self.got = 0;
+        self.total = None;
+        format!("downloading {}. the window keeps drawing.", version)
+    }
+
+    /// `y` on the question about starting it: the program on disk is the new one, so running it is the same path.
+    ///
+    /// Returns whether the window should end, because a launch that leaves two windows open is not a launch.
+    pub fn launch_installed(&mut self) -> (String, bool) {
+        if self.waiting_to_launch.is_none() {
+            return ("nothing is waiting to be started".to_string(), false);
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => return (format!("this program cannot find itself: {}", e), false),
+        };
+        match std::process::Command::new(&exe).spawn() {
+            Ok(_) => (format!("{} is starting. this window is closing.", exe.display()), true),
+            // Starting it failed, which is not a reason to close the window that still works: the new version is on
+            // disk and will be started next time either way.
+            Err(e) => (format!("it is installed, but it would not start: {}. it starts next time.", e), false),
         }
     }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting_to_launch.is_some()
+    }
+
+    pub fn forget_the_launch(&mut self) {
+        if self.waiting_to_launch.take().is_some() {
+            self.note = "installed. it starts next time".to_string();
+        }
+    }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O-23. The bar, and the question that follows it: a download says how far it has got, and once the program on
+    /// disk is the new one the only thing left to ask is whether to start it now.
+    #[test]
+    fn a_download_draws_a_bar_and_then_asks_about_starting_it() {
+        let mut upkeep = Upkeep::new();
+        upkeep.downloading = Some("9.0.0".to_string());
+        upkeep.got = 512 * 1024;
+        upkeep.total = Some(1024 * 1024);
+        let line = upkeep.line().expect("a download in progress drew nothing");
+        assert!(line.contains("downloading 9.0.0"), "{}", line);
+        assert!(line.contains("50%"), "the bar has no percentage in it: {}", line);
+        assert!(line.contains("512 KB of 1 MB"), "{}", line);
+
+        // And when it lands, the question is not "install it" any more, it is "start it".
+        upkeep.downloading = None;
+        upkeep.waiting_to_launch = Some("9.0.0".to_string());
+        let asked = upkeep.line().expect("nothing was asked after a finished download");
+        assert!(asked.contains("is installed"), "{}", asked);
+        assert!(asked.contains("y closes this window"), "the key was not named: {}", asked);
+        assert!(upkeep.waiting(), "the window does not think it is waiting for an answer");
+        upkeep.forget_the_launch();
+        assert!(!upkeep.waiting(), "the question stayed armed after it was answered");
+        assert!(upkeep.line().is_none(), "the line kept offering something that was let go: {:?}", upkeep.line());
+    }
+
+    /// A download that fails replaces nothing and says so once, and the offer stays on the panel rather than vanishing.
+    #[test]
+    fn a_download_that_fails_says_so_and_leaves_the_offer_alone() {
+        let mut upkeep = Upkeep::new();
+        upkeep.took_news(Ok(a_release("9.0.0")));
+        upkeep.downloading = Some("9.0.0".to_string());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        upkeep.download = Some(receiver);
+        sender.send(Download::Got(1024, Some(2048))).unwrap();
+        sender.send(Download::Done(Err("the file did not match the hash published beside it".to_string()))).unwrap();
+        let said = upkeep.poll().expect("a failed download said nothing");
+        assert!(said.contains("nothing was replaced"), "{}", said);
+        assert!(upkeep.downloading.is_none(), "the bar is still up after a failure");
+        assert!(!upkeep.waiting(), "a failure asked whether to start something");
+        assert!(upkeep.available.is_some(), "the offer was thrown away by a failed download");
+    }
 
     fn a_release(version: &str) -> Latest {
         crate::release::parse(&format!(

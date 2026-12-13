@@ -201,3 +201,96 @@ mod tests {
         assert_eq!(width(&cut), 10);
     }
 }
+
+/// A bar of `width` cells for a proportion that is between nothing and done, with the percentage beside it.
+///
+/// Two things this is for: a download with a size the server promised, and a download without one — Cloudflare's
+/// release is fetched from a redirect chain that does not always say how heavy the file is, and a bar that reads
+/// `37%` when nobody knows the denominator is a lie. So a total that is missing draws a bar that fills by a tenth and
+/// says the bytes instead of a percentage.
+///
+/// The bar is drawn in full blocks with a half block at the moving edge, because a bar that jumps a whole cell at a
+/// time looks like it is stuttering when it is working perfectly.
+pub fn bar(got: u64, total: Option<u64>, width: usize) -> String {
+    let width = width.max(4);
+    match total.filter(|total| *total > 0) {
+        Some(total) => {
+            let share = (got as f64 / total as f64).clamp(0.0, 1.0);
+            let cells = share * width as f64;
+            let full = cells.floor() as usize;
+            let mut out = String::new();
+            for cell in 0..width {
+                if cell < full {
+                    out.push('\u{2588}');
+                } else if cell == full && cells - full as f64 >= 0.5 {
+                    out.push('\u{258c}');
+                } else {
+                    out.push('\u{2591}');
+                }
+            }
+            format!("{} {:>3}%", out, (share * 100.0).round() as u64)
+        }
+        None => format!("{} {:>6}", "\u{2591}".repeat(width), humans(got)),
+    }
+}
+
+/// Bytes as a person reads them: `512 B`, `48 KB`, `55 MB`. One decimal only where it helps, because `55.3 MB` is
+/// what a download dialogue says and `55.28 MB` is what a log says.
+pub fn humans(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        return format!("{} {}", bytes, UNITS[0]);
+    }
+    // One decimal where it says something, none where it does not: `55 MB` and `56.3 KB`, never `55.0 MB`.
+    let shown = if value >= 100.0 { format!("{:.0}", value) } else { format!("{:.1}", value) };
+    format!("{} {}", shown.trim_end_matches(".0"), UNITS[unit])
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    /// O-23. The two halves of a bar that has to be honest: a promised size gives a percentage, and no promised size
+    /// gives bytes and an empty bar rather than a made-up denominator.
+    #[test]
+    fn a_bar_counts_cells_when_it_knows_the_size_and_bytes_when_it_does_not() {
+        let half = bar(55, Some(110), 10);
+        assert!(half.ends_with(" 50%"), "{}", half);
+        assert_eq!(half.chars().filter(|c| *c == '\u{2588}').count(), 5, "{}", half);
+
+        let done = bar(110, Some(110), 10);
+        assert!(done.ends_with("100%"), "{}", done);
+        assert_eq!(done.chars().filter(|c| *c == '\u{2588}').count(), 10, "{}", done);
+
+        // A server that never said how heavy the file is gets no percentage at all: 41 MB of an unknown total is not
+        // 41% of anything.
+        let unknown = bar(41 * 1024 * 1024, None, 10);
+        assert!(!unknown.contains('%'), "{}", unknown);
+        assert!(unknown.contains("41 MB"), "{}", unknown);
+        assert_eq!(unknown.chars().filter(|c| *c == '\u{2591}').count(), 10, "{}", unknown);
+    }
+
+    /// A download that reports more than the server promised must not overflow the bar or the percentage.
+    #[test]
+    fn a_bar_does_not_run_past_its_own_end() {
+        let over = bar(200, Some(110), 8);
+        assert!(over.ends_with("100%"), "{}", over);
+        assert_eq!(over.chars().filter(|c| *c == '\u{2588}').count(), 8, "{}", over);
+        // And a zero-length file is a division by nothing, so it is treated as "no size promised".
+        assert!(!bar(0, Some(0), 8).contains('%'));
+    }
+
+    #[test]
+    fn sizes_are_the_ones_a_download_dialogue_uses() {
+        assert_eq!(humans(512), "512 B");
+        assert_eq!(humans(1536), "1.5 KB");
+        assert_eq!(humans(57_671_680), "55 MB");
+        assert_eq!(humans(57_671_680 / 1000), "56.3 KB");
+    }
+}

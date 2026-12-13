@@ -55,6 +55,11 @@ pub fn render(view: &View, size: Size, tick: u64) -> Frame {
             RESET
         );
         footer_line(&mut frame, rows - 2, &line);
+    } else if let Some(busy) = &view.busy {
+        // Something with a length to it: a download. The same line as the ask, and for the same reason — it is not
+        // finished, and the keys are not the point until it is. An ask outranks it, because an agent held is a person
+        // who has to answer, while a download can wait for the frame.
+        footer_line(&mut frame, rows - 2, &format!("{}{}{}", DIM, fit(busy, columns), RESET));
     }
     footer(&mut frame, view, shape, rows - 1);
     frame

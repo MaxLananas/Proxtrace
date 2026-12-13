@@ -28,8 +28,26 @@ const MAX_REDIRECTS: u8 = 3;
 
 /// Read the bytes at `from`, which is a path, a file address, an http address, or an https address.
 pub fn read(from: &str) -> Result<Vec<u8>, String> {
+    read_reporting(from, &mut |_, _| {})
+}
+
+/// The same read, saying how far it has got.
+///
+/// `told` is called with the bytes so far and the size the server promised, if it promised one. Drawn as a bar by the
+/// callers that have somewhere to put it: 55 MB of tunnel helper with no sign of movement is indistinguishable from a
+/// program that has hung, which is the complaint this answers.
+pub fn read_reporting(from: &str, told: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
     if from.starts_with("https://") {
-        return get_https(from);
+        return get_https_reporting(from, told);
+    }
+    let bytes = read_plain(from)?;
+    told(bytes.len() as u64, Some(bytes.len() as u64));
+    Ok(bytes)
+}
+
+fn read_plain(from: &str) -> Result<Vec<u8>, String> {
+    if from.starts_with("http://") {
+        return get(from);
     }
     if from.starts_with("http://") {
         return get(from);
@@ -97,7 +115,37 @@ pub fn curl_args(path: &std::path::Path, url: &str) -> Vec<String> {
     ]
 }
 
-fn get_https(url: &str) -> Result<Vec<u8>, String> {
+/// What the server says the file weighs, asked for before the file itself. One request, and it is where the
+/// denominator of a percentage comes from: without it the bar can only say how much has arrived, never how much is left.
+fn promised_length(url: &str) -> Option<u64> {
+    let output = std::process::Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--head",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--max-time",
+            "30",
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    // A redirect chain answers with several headers; the last content-length is the file being asked for.
+    text.lines()
+        .filter_map(|line| line.strip_prefix("content-length:"))
+        .filter_map(|value| value.trim().parse::<u64>().ok())
+        .next_back()
+}
+
+fn get_https_reporting(url: &str, told: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+    let total = promised_length(url);
     let path = std::env::temp_dir().join(format!(
         "proxtrace-download-{}-{}.part",
         std::process::id(),
@@ -106,32 +154,44 @@ fn get_https(url: &str) -> Result<Vec<u8>, String> {
             .map(|d| d.as_millis())
             .unwrap_or(0)
     ));
-    let outcome = std::process::Command::new("curl").args(curl_args(&path, url)).output();
-    let result = match outcome {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
-            "{} is an https address and there is no curl on this machine to fetch it. open it in your browser, save the file, and give proxtrace the path instead. the file is checked the same way either way.",
-            url
-        )),
-        Err(e) => Err(format!("{} could not be fetched: {}", url, e)),
-        Ok(output) if !output.status.success() => {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let said = said.trim();
-            if said.is_empty() {
-                Err(format!("{} could not be fetched: curl exited with {}", url, output.status))
-            } else {
-                Err(format!("{} could not be fetched: {}", url, said))
-            }
+    let mut child = match std::process::Command::new("curl").args(curl_args(&path, url)).spawn() {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "{} is an https address and there is no curl on this machine to fetch it. open it in your browser, save the file, and give proxtrace the path instead. the file is checked the same way either way.",
+                url
+            ))
         }
-        Ok(_) => match std::fs::read(&path) {
-            Ok(bytes) if bytes.len() > MAX_BYTES => {
-                Err(format!("{} is larger than the {} bytes this app will read", url, MAX_BYTES))
-            }
-            Ok(bytes) => Ok(bytes),
-            Err(e) => Err(format!("{} was fetched and then could not be read back: {}", url, e)),
-        },
+        Err(e) => return Err(format!("{} could not be fetched: {}", url, e)),
     };
-    // The downloaded copy is deleted whether it was used or not: a file this app fetched is not a file it should
-    // leave lying in a temporary folder for anything else to pick up.
+    // The loop is the progress: curl writes to the file, this watches the file grow. It also means a download that
+    // stalls is visible as a bar that stops, rather than as a window that stops.
+    loop {
+        match std::fs::metadata(&path) {
+            Ok(meta) => told(meta.len(), total),
+            Err(_) => told(0, total),
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(80)),
+            Err(_) => break,
+        }
+    }
+    let status = child.wait().map_err(|e| format!("{} could not be fetched: {}", url, e))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{} could not be fetched: curl exited with {}", url, status));
+    }
+    let result = match std::fs::read(&path) {
+        Ok(bytes) if bytes.len() > MAX_BYTES => {
+            Err(format!("{} is larger than the {} bytes this app will read", url, MAX_BYTES))
+        }
+        Ok(bytes) => {
+            told(bytes.len() as u64, Some(bytes.len() as u64));
+            Ok(bytes)
+        }
+        Err(e) => Err(format!("{} was fetched and then could not be read back: {}", url, e)),
+    };
     let _ = std::fs::remove_file(&path);
     result
 }
