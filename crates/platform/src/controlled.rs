@@ -224,4 +224,35 @@ mod tests {
         let result = Controlled::spawn(&program, &args, &std::env::temp_dir()).unwrap().wait(&AtomicBool::new(true), Duration::from_secs(30));
         assert!(result.cancelled);
     }
+    #[test]
+    fn controlled_cancels_a_running_tree_without_leaving_output_pipes_open() {
+        #[cfg(windows)] let script = "ping -n 30 127.0.0.1 >nul";
+        #[cfg(not(windows))] let script = "sleep 30";
+        let (program, args) = shell(script);
+        let process = Controlled::spawn(&program, &args, &std::env::temp_dir()).unwrap();
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_flag = flag.clone();
+        let signal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            worker_flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let result = process.wait(&flag, Duration::from_secs(10));
+        signal.join().unwrap();
+        assert!(result.cancelled, "{:?}", result);
+        assert!(!result.truncated, "descendant retained an output pipe: {:?}", result);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn controlled_output_is_bounded_while_draining_the_pipe() {
+        #[cfg(windows)] let script = "for /L %i in (1,1,4000) do @echo payload-row";
+        #[cfg(not(windows))] let script = "printf '%20000s' x";
+        let (program, args) = shell(script);
+        let result = Controlled::spawn(&program, &args, &std::env::temp_dir()).unwrap().wait(&AtomicBool::new(false), Duration::from_secs(10));
+        assert_eq!(result.code, Some(0), "{:?}", result);
+        assert!(result.truncated);
+        assert_eq!(result.stdout.len(), OUTPUT_BYTES);
+    }
+
 }

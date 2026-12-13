@@ -2558,4 +2558,25 @@ mod tests {
         assert_eq!(live.kernel.lock().unwrap().state(), proxtrace_core::session::State::Revoked);
     }
 
+    #[test]
+    fn conversation_access_requires_warning_confirmation_and_is_revocable() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("host-confirm");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let host = live.host.clone();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        let send = |ui: &mut crate::conversation::Conversation<'_>, text: &str| {
+            for c in text.chars() { ui.key(Key::Character(c)); }
+            ui.key(Key::Enter);
+        };
+        send(&mut ui, "/access confirm-execution");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access request-execution");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access confirm-execution");
+        assert_eq!(host.lock().unwrap().ticket().is_some(), !proxtrace_platform::controlled::elevated().unwrap());
+        ui.key(Key::RevokeHost);
+        assert!(host.lock().unwrap().ticket().is_none());
+    }
+
 }

@@ -40,6 +40,8 @@ try {
     # rustup honors rust-toolchain.toml. Do not substitute a different toolchain silently.
     Invoke-Checked -Program 'rustup' -Arguments @('show', 'active-toolchain')
     Invoke-Checked -Program 'rustc' -Arguments @('--version', '--verbose')
+    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    Write-Host "::notice title=Windows execution context::Elevated runner token=$elevated. Host endpoint refuses elevated tokens; native controlled-process tests still exercise Windows processes."
     Invoke-Checked -Program 'cargo' -Arguments @('--version')
     $env:RUSTFLAGS = (($previousFlags, '-D warnings') | Where-Object { $_ }) -join ' '
     Invoke-Checked -Program 'cargo' -Arguments @('build', '--workspace', '--all-targets', '--locked')

@@ -57,10 +57,10 @@ Retourne l’autorisation de session, la portée et le dernier job. Pendant l’
 
 ```json
 {"id":1,"state":"finished","code":0,"cancelled":false,"timed_out":false,
- "stdout":"Bonjour\r\n","stderr":"","truncated":false}
+ "stdout":"Bonjour\r\n","stderr":"","truncated":false,"audit_completion":true}
 ```
 
-Les résultats sont volatils, disponibles jusqu’au prochain lancement ou à la fermeture. L’intégration doit vérifier l’identifiant et récupérer le résultat avant de démarrer l’opération suivante. Pas de streaming : les derniers 16 Kio de chaque flux sont renvoyés à la fin. UTF-8 avec remplacement des octets invalides ; un programme Windows qui émet une autre page de code peut produire des caractères de remplacement. Les sorties ne sont pas copiées dans le journal de sécurité ni automatiquement dans le chat.
+Les résultats sont volatils, disponibles jusqu’au prochain lancement ou à la fermeture. L’intégration doit vérifier l’identifiant et récupérer le résultat avant de démarrer l’opération suivante. Pas de streaming : les derniers 16 Kio de chaque flux sont renvoyés à la fin. UTF-8 avec remplacement des octets invalides ; un programme Windows qui émet une autre page de code peut produire des caractères de remplacement. Les sorties ne sont pas copiées dans le journal de sécurité ni automatiquement dans le chat. `audit_completion: false` signale que l’enregistrement final a échoué ; l’intention avait déjà été enregistrée avant le lancement. Une fin d’opération ne peut pas être annulée rétroactivement en cas de panne du journal.
 
 ### POST /px1/host/cancel
 
