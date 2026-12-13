@@ -34,7 +34,9 @@ fn reader(mut stream: impl Read + Send + 'static) -> Receiver<(String, bool)> {
         let mut buffer = [0; 4096];
         loop {
             match stream.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => { cut = true; break; }
                 Ok(n) => for byte in &buffer[..n] {
                     if tail.len() == OUTPUT_BYTES { tail.pop_front(); cut = true; }
                     tail.push_back(*byte);
@@ -165,7 +167,8 @@ pub fn elevated() -> Result<bool, String> {
         if ok == 0 { return Err("cannot inspect token elevation".into()); }
         Ok(value.TokenIsElevated != 0)
     }
-    #[cfg(not(windows))] { Ok(false) }
+    #[cfg(unix)] unsafe { Ok(libc::geteuid() == 0) }
+    #[cfg(not(any(windows, unix)))] { Err("unsupported privilege inspection".into()) }
 }
 
 #[cfg(windows)]

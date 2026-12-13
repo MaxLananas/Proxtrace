@@ -1627,6 +1627,7 @@ fn host_always_asks_and_signed_command_returns_real_output() {
             let status = body_of(&server.handle(&raw, NOW));
             if status["result"]["job"]["state"] == "finished" {
                 assert_eq!(status["result"]["job"]["code"], 7);
+                assert_eq!(status["result"]["job"]["audit_completion"], true);
                 assert!(status["result"]["job"]["stdout"].as_str().unwrap().contains("host-ok"));
                 break;
             }
