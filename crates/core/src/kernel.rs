@@ -1010,6 +1010,16 @@ impl Kernel {
     ///
     /// The refusal is written to the log as well as returned, because "the agent kept asking for something it may
     /// not have" is exactly the shape of event somebody reads the log to find.
+    /// One line in the record about the program rather than about a request: what a session is being run under, and
+    /// what changed in the files it was configured from.
+    ///
+    /// It goes through the chain like everything else, so the record still verifies end to end and a line cannot be
+    /// slipped in beside it. Called at startup, before the server is listening, which is when there is nothing else to
+    /// be doing and the order of the record is still the order of events.
+    pub fn note(&mut self, at_ms: u64, kind: &str, detail: &str) -> Result<(), KernelError> {
+        self.chain.begin(at_ms, kind, detail).map(|_| ()).map_err(KernelError::Audit)
+    }
+
     pub fn begin_tool_call(&mut self, at_ms: u64, tool: &str, command: &str, cap: Cap) -> Result<(), KernelError> {
         self.gate()?;
         self.spend()?;

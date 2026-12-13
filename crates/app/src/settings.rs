@@ -303,24 +303,33 @@ pub fn exists(app_dir: &Path) -> bool {
 }
 
 pub fn settings_path(app_dir: &Path) -> PathBuf {
+    app_dir.join("settings.yaml")
+}
+
+/// Where this build's predecessor kept the same file. Read only when the YAML is absent, and renamed the moment it is
+/// read (O-12, `config`), so an upgrade never loses a machine's switches and never leaves a second file that looks live.
+pub fn settings_path_before(app_dir: &Path) -> PathBuf {
     app_dir.join("settings.json")
 }
 
 /// Where one folder's policy lives. The name is derived from the folder's own path, so two folders never share a
 /// policy and a policy never has to name the folder it belongs to.
 pub fn policy_path(app_dir: &Path, workspace: &str) -> PathBuf {
+    crate::paths::workspace_dir(app_dir, workspace).join("policy.yaml")
+}
+
+/// The JSON this build's predecessor wrote for the same folder, read only when the YAML is absent.
+pub fn policy_path_before(app_dir: &Path, workspace: &str) -> PathBuf {
     crate::paths::workspace_dir(app_dir, workspace).join("policy.json")
 }
 
 pub fn load_settings(app_dir: &Path) -> Result<Settings, String> {
     let path = settings_path(app_dir);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
-        Err(e) => return Err(format!("{} cannot be read: {}", path.display(), e)),
+    // O-12: YAML, and an old JSON file is read and converted rather than refused (`config::read` says how).
+    let value = match crate::config::read(&path, &settings_path_before(app_dir))? {
+        Some(value) => value,
+        None => return Ok(Settings::default()),
     };
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
     check_keys(&value, &["schema", "port", "helper", "privacy", "motion", "sound", "tools", "limits", "pairing"], "settings")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!("{} is a version this build does not read", path.display()));
@@ -364,29 +373,32 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<(), String> 
         "tools": settings.tools,
         "limits": limits_value(&settings.limits),
     });
-    write_json(&settings_path(app_dir), &value)
+    crate::config::write(&settings_path(app_dir), &value)
 }
 
 /// Forget everything this machine keeps about a folder: its policy file. Used when the folder itself is deleted, so a
 /// later folder with the same name does not inherit rules somebody set for something else.
 pub fn forget_policy(app_dir: &Path, workspace: &str) -> Result<(), String> {
-    let path = policy_path(app_dir, workspace);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{} could not be removed: {}", path.display(), e)),
+    // Every name this folder's policy could be under, including the two a migration leaves behind: a folder that is
+    // deleted and opened again must not inherit rules somebody set for something else.
+    let mut paths = vec![policy_path(app_dir, workspace), policy_path_before(app_dir, workspace)];
+    paths.push(crate::config::kept_beside(&policy_path_before(app_dir, workspace)));
+    for path in paths {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{} could not be removed: {}", path.display(), e)),
+        }
     }
+    Ok(())
 }
 
 pub fn load_policy(app_dir: &Path, workspace: &str) -> Result<Option<WorkspacePolicy>, String> {
     let path = policy_path(app_dir, workspace);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{} cannot be read: {}", path.display(), e)),
+    let value = match crate::config::read(&path, &policy_path_before(app_dir, workspace))? {
+        Some(value) => value,
+        None => return Ok(None),
     };
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {}", path.display(), e))?;
     // `lend` is still an accepted key and is no longer a field: 1.9.0 removed lending, and a policy file written by an
     // earlier build is somebody's working setup, so it loads. What it said about lending is dropped (see below), and
     // the file is rewritten without it — a file that keeps saying something untrue about itself is worse than one that
@@ -427,7 +439,7 @@ pub fn save_policy(app_dir: &Path, workspace: &str, policy: &WorkspacePolicy) ->
         })).collect::<Vec<_>>(),
         "tools": policy.tools,
     });
-    write_json(&policy_path(app_dir, workspace), &value)
+    crate::config::write(&policy_path(app_dir, workspace), &value)
 }
 
 fn policy_from_value(value: &serde_json::Value) -> Result<WorkspacePolicy, String> {
@@ -486,14 +498,6 @@ fn policy_from_value(value: &serde_json::Value) -> Result<WorkspacePolicy, Strin
     Ok(WorkspacePolicy { allow: list("allow")?, ignore: list("ignore")?, grants, tools, notice: None })
 }
 
-fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {}", parent.display(), e))?;
-    }
-    let text = serde_json::to_string_pretty(value).map_err(|e| format!("could not write {}: {}", path.display(), e))?;
-    std::fs::write(path, text).map_err(|e| format!("could not write {}: {}", path.display(), e))
-}
-
 /// An unknown key is a refusal, not a shrug. The file was written by something that knows more than this build, and
 /// guessing which half to keep is how a restriction disappears.
 fn check_keys(value: &serde_json::Value, known: &[&str], what: &str) -> Result<(), String> {
@@ -518,7 +522,6 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
             "motion": settings.motion,
             "sound": settings.sound,
             "pairing": settings.pairing.as_str(),
-        "pairing": settings.pairing.as_str(),
             "tools": settings.tools,
             "limits": limits_value(&settings.limits),
         },
@@ -535,7 +538,13 @@ pub fn export(settings: &Settings, policy: Option<&WorkspacePolicy>) -> String {
             "tools": policy.tools,
         });
     }
-    serde_json::to_string_pretty(&value).unwrap_or_default()
+    // An export is a file a person may paste into a chat or keep in a drawer, so it is YAML with a sentence at the top
+    // saying what it is — the sentence survives being read and copied, which is the whole reason for the format (O-12).
+    match serde_norway::to_string(&value) {
+        Ok(body) => format!("{}{}", crate::config::SAYS, body),
+        // A value this program built cannot fail to serialise; if it somehow does, the JSON is at least readable.
+        Err(_) => serde_json::to_string_pretty(&value).unwrap_or_default(),
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -555,8 +564,13 @@ pub fn import(
     current: &Settings,
     current_policy: Option<&WorkspacePolicy>,
 ) -> Result<Imported, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("this file is not readable: {}", e))?;
+    // YAML, and JSON because every export written before 1.11.0 is JSON and a file somebody saved last year still has
+    // to import. YAML is tried first: it is a superset of what these files contain, so a JSON document parses as YAML
+    // too, and the JSON branch is only reached by a file that is neither.
+    let value: serde_json::Value = match serde_norway::from_str::<serde_json::Value>(text) {
+        Ok(value) => value,
+        Err(_) => serde_json::from_str(text).map_err(|e| format!("this file is not readable: {}", e))?,
+    };
     check_keys(&value, &["schema", "scope", "app_version", "settings", "policy"], "import")?;
     if value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) != SCHEMA as u64 {
         return Err(format!(
@@ -870,8 +884,10 @@ mod tests {
     fn the_limits_come_back_out_of_an_export() {
         let settings = Settings::default();
         let text = export(&settings, None);
-        assert!(text.contains("\"limits\""), "{}", text);
-        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        // O-12: an export is YAML and says what it is at the top, and a person may still paste it somewhere.
+        assert!(text.starts_with("# proxtrace."), "{}", text);
+        assert!(text.contains("limits:"), "{}", text);
+        let parsed: serde_json::Value = serde_norway::from_str(&text).unwrap();
         assert_eq!(parsed["settings"]["limits"]["memory_mb"], 1_024);
     }
 

@@ -154,7 +154,18 @@ pub fn unregister() -> bool {
 /// test can read it.
 pub fn will_delete(app_dir: &Path, exe: &Path) -> Vec<(String, u64)> {
     let mut out = Vec::new();
-    for name in ["settings.json", "tools.json", "paired.json"] {
+    // Every configuration name this build and its predecessor used, including the json a migration kept: the question
+    // asks what will go, so a file that is really there may not be left out of the list.
+    for name in [
+        "settings.yaml",
+        "settings.json",
+        "settings.json.migrated",
+        "opened.yaml",
+        "opened.json",
+        "opened.json.migrated",
+        "tools.json",
+        "keys.json",
+    ] {
         let path = app_dir.join(name);
         if let Ok(meta) = std::fs::metadata(&path) {
             out.push((name.to_string(), meta.len()));

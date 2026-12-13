@@ -77,12 +77,16 @@ pub fn session_dirs(app_dir: &Path) -> Vec<PathBuf> {
 /// The one record that survives a restart. It holds a name and a public key, never a secret, so it is safe to read
 /// and boring to steal. It is kept per workspace, because being admitted to one folder says nothing about another.
 pub fn paired_path(app_dir: &Path, workspace: &str) -> PathBuf {
+    workspace_dir(app_dir, workspace).join("paired.yaml")
+}
+
+/// The JSON an earlier build wrote for the same folder. Read when the YAML is absent, then converted in place (O-12).
+pub fn paired_path_before(app_dir: &Path, workspace: &str) -> PathBuf {
     workspace_dir(app_dir, workspace).join("paired.json")
 }
 
 pub fn load_paired(app_dir: &Path, workspace: &str) -> Option<(String, [u8; 32])> {
-    let text = std::fs::read_to_string(paired_path(app_dir, workspace)).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let value = crate::config::read(&paired_path(app_dir, workspace), &paired_path_before(app_dir, workspace)).ok()??;
     let name = value.get("name")?.as_str()?.to_string();
     let bytes = proxtrace_core::auth::b64_decode(value.get("public")?.as_str()?)?;
     if bytes.len() != 32 {
@@ -99,18 +103,29 @@ pub fn save_paired(app_dir: &Path, workspace: &str, name: &str, public: &[u8; 32
         ensure(parent)?;
     }
     let value = serde_json::json!({ "name": name, "public": proxtrace_core::auth::b64_encode(public) });
-    std::fs::write(&path, value.to_string()).map_err(|e| format!("could not remember the pairing: {}", e))
+    crate::config::write(&path, &value).map_err(|e| format!("could not remember the pairing: {}", e))
 }
 
 /// Forget one workspace's admitted agent, or every workspace's when no folder is named.
 pub fn forget_paired(app_dir: &Path, workspace: Option<&str>) -> Result<usize, String> {
+    // Every name a pairing could be under: the YAML, the JSON an earlier build wrote, and the JSON a migration kept.
+    let names = |dir: &Path| -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for name in ["paired.yaml", "paired.json", "paired.json.migrated"] {
+            let path = dir.join(name);
+            if path.exists() {
+                found.push(path);
+            }
+        }
+        found
+    };
     let paths: Vec<PathBuf> = match workspace {
-        Some(workspace) => vec![paired_path(app_dir, workspace)],
+        Some(workspace) => names(&workspace_dir(app_dir, workspace)),
         None => {
             let mut found = Vec::new();
             if let Ok(entries) = std::fs::read_dir(app_dir.join("workspaces")) {
                 for entry in entries.flatten() {
-                    found.push(entry.path().join("paired.json"));
+                    found.extend(names(&entry.path()));
                 }
             }
             found

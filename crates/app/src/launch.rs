@@ -22,7 +22,10 @@ use std::sync::mpsc::Receiver;
 
 /// The list of folders this machine has opened, and which was open last. Small enough to be read and repaired by hand,
 /// which is the point of a file this app keeps about itself.
-const LIST: &str = "opened.json";
+/// The folder list, since 1.11.0 in YAML. `LIST_BEFORE` is what an earlier build wrote: read when the YAML is absent
+/// and converted on the spot (O-12).
+const LIST: &str = "opened.yaml";
+const LIST_BEFORE: &str = "opened.json";
 
 /// The word somebody has to type before a folder and everything in it is deleted. Short, because it is typed by a
 /// person who meant to, and unmistakable, because it is the only destructive thing this screen can do.
@@ -732,10 +735,9 @@ impl Panel for Launcher {
 /// The list of folders, read from the app's own folder. A file that cannot be read is not a reason to refuse to start:
 /// the worst case is a list that starts empty.
 pub fn read_history(app_dir: &Path) -> History {
-    let Ok(text) = std::fs::read_to_string(app_dir.join(LIST)) else {
-        return History::default();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    // A file that cannot be read is not a reason to refuse to start: the worst case is a list that starts empty, which
+    // is why every failure here is a default rather than a sentence.
+    let Ok(Some(value)) = crate::config::read(&app_dir.join(LIST), &app_dir.join(LIST_BEFORE)) else {
         return History::default();
     };
     let last = value.get("last").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -773,7 +775,7 @@ pub fn write_history(app_dir: &Path, history: &History) -> Result<(), String> {
             "at_ms": entry.at_ms,
         })).collect::<Vec<_>>(),
     });
-    std::fs::write(app_dir.join(LIST), format!("{}\n", value)).map_err(|e| format!("{}", e))
+    crate::config::write(&app_dir.join(LIST), &value)
 }
 
 /// Put a folder on the list and say it was opened just now, which is what makes it first next time. Called for every

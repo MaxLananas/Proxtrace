@@ -146,6 +146,12 @@ is reported as less safe rather than applied quietly.
 on the settings tab, `--sound on|off` on the command line. Off means the code still appears on the screen and in the
 record, and the line says the sound is off rather than pretending it made one.
 
+**Every file a person edits is YAML.** `settings.yaml`, `opened.yaml`, and a `policy.yaml` and `paired.yaml` per folder.
+A machine that has been running an older build has JSON in those places, and the upgrade reads it, writes the YAML, and
+renames the old file to `.migrated` rather than deleting it — one line on the way past, and one entry in the record.
+The record itself stays one JSON object per line, because a chain that has to survive a crash cannot be a format where
+one entry is fifty lines. Exports are YAML with a comment at the top, and an old JSON export still imports.
+
 **The window reads like a title, and the keys come back.** Labels are capitalised where a person reads them — `Read`,
 `Allowed`, `Ready`, `Create a new folder` — while the names the wire, the audit record and the command line use stay
 exactly as they were, because those are not for reading. The line at the bottom of the window is a hint for six

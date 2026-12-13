@@ -18,6 +18,7 @@
 //! it did, and a workspace can be deleted without losing what makes the app work.
 
 mod approval;
+mod config;
 mod feed;
 mod fetch;
 mod handoff;
@@ -302,6 +303,12 @@ fn launcher() -> i32 {
 }
 
 fn finish(outcome: Result<(), String>) -> i32 {
+    // O-12: a configuration file that had to be converted is said once, on the line a person reads. The session paths
+    // drain this list themselves (into the record, before anything is served), so this is the command line's share —
+    // `proxtrace settings` after an upgrade says what it did to the file rather than changing it in silence.
+    for said in config::take_conversions() {
+        println!("config: {}", said);
+    }
     match outcome {
         Ok(()) => 0,
         Err(reason) => {
@@ -493,6 +500,10 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
         }
     };
 
+    // O-12: a configuration file that was converted from json is said once. Kept until the record exists, because the
+    // line belongs in both places and the record is built a few lines below.
+    let converted = config::take_conversions();
+
     // A session id is derived from this run rather than reused, so a recorded signature from yesterday cannot be
     // replayed into today's session even if its timestamp were still inside the window.
     let mut boot_nonce = [0u8; 32];
@@ -522,13 +533,18 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     // The folder's own policy is the whole of it: there is no ignore file inside the workspace any more, because the
     // agent can write there and a list the agent can edit is not a list.
     let ignoring = policy.ignore.clone();
-    let kernel = Kernel::new(
+    let mut kernel = Kernel::new(
         Jail::new(&root_text, cfg!(windows)).with_ignores(ignoring.clone()),
         policy.to_kernel(),
         chain,
         Box::new(ThisMachine),
         500,
     );
+    // The same sentence, in the record, before anything is served: a session should not be able to begin without the
+    // record saying which files it was configured from.
+    for said in &converted {
+        let _ = kernel.note(now_ms(), "config.migrated", said);
+    }
 
     // Tools come up before the server does, so an agent never sees a manifest for something that cannot run. And
     // they come up only if a person has approved that exact file: the command line says which tool is wanted, the

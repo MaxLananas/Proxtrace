@@ -3499,7 +3499,7 @@ rewritten around `expect`, the server's two folder tests become one plus the "a 
 `auto`" test), the window batch adds six, and the picker adds none because it is the same function it always was. 502 →
 509, and the tools count went 12 → 10.
 
-## Part 49a — the rule that was written as the only rule (1.10.1)
+## Part 49a — the rule that was written as the only rule (1.11.0)
 
 ### D-186. A paged tab is not every tab
 
@@ -3515,7 +3515,7 @@ test that catches it is three lines and was written after the report rather than
 "nothing to do" have to be distinguishable.
 
 
-## Part 50 — the window stops talking about what it can see (1.10.1)
+## Part 50 — the window stops talking about what it can see (1.11.0)
 
 ### D-187. A line that only reports the visible has nothing to say, however short
 
@@ -3540,3 +3540,36 @@ in this section`, `outside this workspace`. Lowercase, no full stop, no sentence
 The same rule has a rendering half. Keys are named **once**, in the footer, where they are always in the same place; a
 body never repeats them. Facts that are not keys — `Limits:` on Tools, `▾ 5 more lines` on Policy — are untouched, since
 they say things the frame cannot.
+
+## Part 51 — the files a person edits become YAML (1.11.0)
+
+### D-188. A format change is a promise to the files that already exist
+
+Four files change format and the record does not. `settings`, `opened`, `policy` and `paired` become YAML; the audit
+chain stays one JSON object per line, because YAML has no line: one entry can span fifty, and a crash mid-write would
+leave something that cannot be told from a valid entry, which is the one property the record exists to have.
+
+The crate is `serde_norway` — a maintained continuation of the archived `serde_yaml` API, rather than `serde_yml`
+(provenance publicly questioned) or `yaml-rust2` (no serde layer). In a program whose argument is that its dependencies
+have been read, choosing a parser is a trust decision and not a convenience.
+
+The part that needed deciding was not the format but the upgrade. Three options were on the table:
+
+1. **Refuse a JSON file** and tell the person to convert it by hand. Honest, and it stops a working setup dead on the
+   one morning they wanted to get some work done.
+2. **Read the JSON, write the YAML, leave both files there.** Friendly, and a trap: the old file is inert, so somebody
+   edits the one with the familiar name, watches nothing happen, and concludes the program is broken.
+3. **Read it, write the YAML, and rename the old file to `.migrated`.** Nothing disappears; nothing pretends to be
+   live; the name says what happened.
+
+The third. The rename is the only unfriendly-looking part and the only honest one: a file that cannot be mistaken for
+the live file is worth more than a file that merely still exists.
+
+The conversion happens **at load, not at first save**, and is said **once** — on the line a person reads and as one
+`config.migrated` entry in the record, written through the chain (`Kernel::note`) before the server listens, so the
+record still verifies end to end. A program that moves somebody's files in silence is worse than one that keeps the
+wrong format; and a program that says it twice is a program nobody believes the third time.
+
+Deleting the `.migrated` file is scheduled for 1.12.0 — one full release in which every machine that upgrades has had
+the chance to convert. That deadline is written here rather than remembered because the whole migration is worthless if
+the leftovers stay forever.

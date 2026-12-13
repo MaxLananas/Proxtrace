@@ -683,7 +683,9 @@ impl Live {
     /// write the workspace cannot read or change it.
     fn export(&mut self) {
         let text = settings::export(&self.settings, Some(&self.policy));
-        let name = format!("export-{}.json", proxtrace_server::now_ms());
+        // YAML, like every other file a person may read (O-12): an export is the one of them most likely to be pasted
+        // somewhere, and a comment at the top survives that.
+        let name = format!("export-{}.yaml", proxtrace_server::now_ms());
         let path = self.app_dir.join(&name);
         match std::fs::write(&path, text) {
             Ok(()) => {
@@ -1558,7 +1560,7 @@ impl Screen for Live {
             // Inside a page the arrows stop at the page's edges; on a tab that is one list — Session, Tools — there
             // are no pages, and the arrows are the plain list they always were. 1.10.0 shipped the first half of that
             // and forgot the second: `active_page()` answers `None` when the tab has no sections, so both arrows did
-            // nothing at all on Session and Tools (O-19, fixed in 1.10.1).
+            // nothing at all on Session and Tools (O-19, fixed in 1.11.0).
             Key::Up => match self.active_page() {
                 Some((first, _)) => {
                     if self.selected > first {
@@ -2087,7 +2089,7 @@ mod tests {
         assert!(!all.contains("open the folder this program is in"), "the false guide line is still drawn:\n{}", all);
     }
 
-    /// O-19 (1.10.1). The arrows are a plain list on the two tabs that have no sections. 1.10.0 made them page-clamped
+    /// O-19 (1.11.0). The arrows are a plain list on the two tabs that have no sections. 1.10.0 made them page-clamped
     /// and `active_page()` answers `None` when a tab has no sections — so on Session and Tools both arrows did nothing,
     /// which on Tools meant `a` and `x` had no reachable target at all.
     #[test]

@@ -712,7 +712,30 @@ the release note too.
 
 ---
 
-## O-12. Everything that is configuration should be YAML, not JSON
+## O-12. Everything that is configuration should be YAML, not JSON — **built in 1.11.0**
+
+**Built in 1.11.0**, as the two decisions below recommended: `serde_norway`, and an old file read-converted-kept. What
+was actually built, and where it differs from the plan:
+
+- **Four files, not six.** `settings.yaml`, `opened.yaml`, `workspaces/<hash16>/policy.yaml`,
+  `workspaces/<hash16>/paired.yaml`. The `tools/*.json` row in the table below was wrong: a tool describes itself over
+  the wire when it starts (`describe`), so there is no manifest on disk to convert. `keys.json`, `tools.json` and
+  `helper/installed.json` stay JSON — they are bookkeeping rather than configuration, nothing a person edits, and none
+  of them appears in an export.
+- **The old file is renamed, not left in place.** `settings.json` sitting beside a live `settings.yaml` is inert and
+  therefore a trap: edit it, nothing happens, conclude the program is broken. It becomes `settings.json.migrated`,
+  which keeps the promise (nothing disappears on an upgrade) without the lie. 1.12.0 deletes it.
+- **The conversion happens at load, not at first save.** A person who upgrades has the new file before they have
+  touched anything, and the sentence is not conditional on a save that may never happen.
+- **One line, two places.** `config: settings.json was read and written as settings.yaml; the old file is kept as
+  settings.json.migrated` on stdout, and the same sentence as a `config.migrated` entry in the record, written through
+  the chain (`Kernel::note`) before anything is served so the record still verifies. Tested in
+  `foundation.rs::a_note_about_a_converted_file_is_a_line_every_later_link_can_be_checked_against`.
+- **Export is YAML with a comment at the top**; import accepts YAML and JSON, because every export in existence is
+  JSON. A second bug fell out of the rewrite: `export` inserted `"pairing"` twice into the same object.
+- **The record did not move.** `session.jsonl`, one object per line, and the reason is in the paragraph below.
+
+The note as it was written before the work follows.
 
 **Asked for** by the owner, 2026-12-13: *"replace everything config with yaml rather than json. check the rawnotes dump
 ive mentioned it there."* The rawnotes say it plainly: *"always use yaml. unless json is required."* Not built, and this
@@ -1115,7 +1138,7 @@ What is left typed, and why:
 
 ---
 
-## O-19. The arrow keys did nothing on Session and Tools — **fixed in 1.10.1**
+## O-19. The arrow keys did nothing on Session and Tools — **fixed in 1.11.0**
 
 **Reported by** the owner, 2026-12-13, minutes after 1.10.0: *"weird why cant i use arrow keys up and down in sessions and
 tools? note this"*. Not weird at all — **1.10.0 broke it**, and this entry is the record of how.
@@ -1149,12 +1172,14 @@ end — the kind of test that only gets written when somebody notices the key do
 
 ### Counting
 
-One handler, two `match` arms, one test. 1.10.1, a patch: nothing new, nothing removed, and no file format touched.
+One handler, two `match` arms, one test. Nothing new, nothing removed, and no file format touched: it was written as a
+patch on its own (1.10.1) and then rode an hour behind the YAML migration into 1.11.0, which is why the release number is
+a minor one. 1.10.1 was never published.
 
 
 ---
 
-## O-20. Two key guides stacked on each other, and a window that talks — **v1.10.1**
+## O-20. Two key guides stacked on each other, and a window that talks — **built in 1.11.0**
 
 **Asked for** 2026-12-13: *"remove `p privacy m motion s sound` … and keep the rest … please de ai ify the app. you can
 tell that i hate this footer stuff. so figure something out. note this"*. Two things, one after the other.
@@ -1205,4 +1230,4 @@ indistinguishable from a dead key, which is O-19 all over again. And the ask lin
 
 One render block deleted, one doc comment grown, sixty-eight text edits, four tests (`the_settings_body_draws_its_rows_and_then_stops`, `what_happened_in_front_of_you_is_not_announced`, `a_hint_is_a_fragment_and_not_a_paragraph`, and
 the three existing tests that asserted the old wording, which now assert the silence instead). Nothing on the wire, no
-file format, no key changed. 1.10.1.
+file format, no key changed. 1.11.0.

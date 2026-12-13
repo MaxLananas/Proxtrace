@@ -302,3 +302,47 @@ fn a_paused_session_does_nothing_at_all() {
     assert_eq!(kernel.read(1, "notes.txt").unwrap_err(), KernelError::Paused);
     assert_eq!(log.count("platform:read"), 0);
 }
+
+/// O-12. A configuration file that had to be converted is one line in the record, and the record still verifies.
+///
+/// This is the property worth a test rather than the sentence itself: a note written straight to the file would be a
+/// line the chain does not know about, and every later link would fail its own check.
+#[test]
+fn a_note_about_a_converted_file_is_a_line_every_later_link_can_be_checked_against() {
+    struct Lines(Arc<Mutex<Vec<String>>>);
+    impl Sink for Lines {
+        fn append(&mut self, line: &str) -> Result<(), String> {
+            self.0.lock().unwrap().push(line.to_string());
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let chain = Chain::new(Box::new(Lines(written.clone())));
+    let files = Arc::new(Mutex::new(BTreeMap::new()));
+    files.lock().unwrap().insert(format!("{}\\notes.txt", ROOT), b"x".to_vec());
+    let mut kernel = Kernel::new(
+        Jail::new(ROOT, true),
+        Policy::first_session(),
+        chain,
+        Box::new(FakeFs { log: Log::default(), files }),
+        500,
+    );
+    kernel.set_state(State::Admitted);
+    kernel
+        .note(1_000_000, "config.migrated", "settings.json was read and written as settings.yaml")
+        .expect("the note was refused");
+    kernel.read(1_000_001, "notes.txt").unwrap();
+
+    let lines = written.lock().unwrap().clone();
+    // One line for the note, and it comes first: the record says what the session was configured from before it says
+    // what the session did. (A read is two lines — the intent and the outcome — which is why this is not `len == 2`.)
+    assert!(lines.len() >= 2, "{:?}", lines);
+    assert!(lines[0].contains("config.migrated"), "the note is not the first line: {:?}", lines);
+    assert!(lines[0].contains("settings.yaml"), "{:?}", lines);
+    assert!(lines[1].contains("read.intent"), "{:?}", lines);
+    // The chain verifies with the note in it, which is the only reason to write it through the chain at all.
+    proxtrace_core::audit::verify(&lines).expect("the record does not verify with a note in it");
+}

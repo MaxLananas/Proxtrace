@@ -22,7 +22,7 @@ is half-built.
 | §8.3 "first-run gate: a human clicks" | Built, without a click: `proxtrace tool PATH --trust` is the gate, the screen shows what is waiting, and a rebuilt tool needs approving again because the hash changed. |
 | §10 strikes, bans, pause, kill on an IP timeline | A per-session operation budget that refuses rather than counts, and the kill switch: closing the window stops the tunnel and the session with it. An IP is not an identity and a strike counter implies it is. |
 | §11 a TUI with mouse, command palette, approval modals | Four tabs, eight keys, no mouse, no modal. Approval is a thing you do from the command line before the app starts, not a question it asks you while an agent is waiting. |
-| §12 `proxtrace.yaml` with precedence chains | `settings.json` for the machine and `workspaces/<hash>/policy.json` for one folder, both exportable and importable, with a whole-file refusal on any key the build does not know (`crates/app/src/settings.rs`). |
+| §12 `proxtrace.yaml` with precedence chains | `settings.yaml` for the machine and `workspaces/<hash>/policy.yaml` for one folder, both exportable and importable, with a whole-file refusal on any key the build does not know (`crates/app/src/settings.rs`). |
 | §15 distribution with a signed update channel | The build carries no key for downloads, so installs and updates are refused with a reason rather than half-trusted. See D-46 in the decision record: a key whose other half is a laptop is not a trust root. |
 | §9.1 downloading and pinning the tunnel helper | The executable carries no helper: it looks for `--helper`, then a remembered path, then the one it installed, then a `cloudflared` on `PATH`, and offers once to fetch one only when a terminal is attached. Built, one command: `proxtrace helper add` fetches Cloudflare's own release for this platform over https through `curl`, prints the hash, installs it, and records it. `--expect` makes the hash a condition and `--pin` makes it a signature; a pin needs a build that carries a key, and none does yet. |
 
@@ -897,7 +897,7 @@ Two questions, one answer each: how much of the machine a tool may take, and how
 be defaults nobody set — every spawn passed `JobLimits::default()`, which is permissive, so the numbers existed in the
 code and were never enforced. They are enforced now.
 
-**Limits belong to the machine**, in `settings.json`, because an agent working in three folders at once is still one
+**Limits belong to the machine**, in `settings.yaml`, because an agent working in three folders at once is still one
 computer's memory, and a ceiling that a folder could raise is not a ceiling:
 
 | Setting | Default | What it stops |
@@ -1019,7 +1019,44 @@ a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
 key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
 used for grants and patterns, and a path is the one thing nobody types reliably.
 
-### 8.2zz The bottom line says what to type, or why nothing happened (1.10.1)
+### 8.2zy Everything a person edits is YAML (1.11.0)
+
+**Four files change format, and the record does not.** `settings.yaml`, `opened.yaml`, `workspaces/<hash16>/policy.yaml`
+and `workspaces/<hash16>/paired.yaml`. The record (`audit/<hash16>/session.jsonl`) stays JSON, one object per line,
+because it is an append-only chain and YAML has no such thing as a line: one entry may span fifty, and a crash
+mid-write would leave something indistinguishable from a valid entry.
+
+**The crate is `serde_norway`**, a maintained continuation of the archived `serde_yaml` API rather than a rename of it.
+This program's dependency list is a supply-chain decision, and the alternatives were `serde_yml` (provenance publicly
+questioned) and `yaml-rust2` (a parser without the serde layer).
+
+**A file that is already there is read, converted, and kept.** In order:
+
+| the file on disk | what happens |
+|---|---|
+| `settings.yaml` | read; nothing else is looked at |
+| only `settings.json` | read as JSON, written as YAML at load time, old file **renamed** `settings.json.migrated` |
+| neither | defaults, as before |
+
+The rename is deliberate. A `settings.json` left beside a live `settings.yaml` looks friendlier and is a trap: it is
+inert, so a person edits it, watches nothing happen, and concludes the program is broken. `.migrated` cannot be mistaken
+for live, and nothing is thrown away. **1.12.0 deletes it**, once every machine has had a release in which to convert.
+
+The conversion is said **once**: one line on stdout (`config: settings.json was read and written as settings.yaml; the
+old file is kept as settings.json.migrated`) and one entry in the record, `config.migrated`, written through the chain
+before anything is served so the record still verifies.
+
+**Exports are YAML too**, with a two-line comment at the top saying what the file is — a comment survives being pasted
+into a chat, which is the point. The importer accepts YAML **and** JSON: every export written before 1.11.0 is JSON and
+a file somebody saved last year still has to import. YAML is tried first because these documents are a subset of it, so
+the JSON branch is only reached by a file that is neither.
+
+**What deliberately does not change:** `keys.json`, `tools.json` and `helper/installed.json` are bookkeeping rather than
+configuration — nothing a person edits, nothing in the export, and every one of them is read by a program that cannot
+say a sentence about a parse error. Tool manifests are not files at all: a tool describes itself over the wire when it
+starts (`describe`), so there is no `tools/*.json` on disk to convert.
+
+### 8.2zz The bottom line says what to type, or why nothing happened (1.11.0)
 
 **Keys are named once.** The Settings body drew a per-section guide under its last row (`p privacy   m motion   s
 sound`) one row above a footer that already named the same keys. It is gone; a tab's body draws its rows and stops, and
@@ -1248,7 +1285,7 @@ should have been per *folder*, and the policy, which was already right:
 
 | what | was | is |
 | --- | --- | --- |
-| remembered agent | `paired.json` | `workspaces/<hash16>/paired.json` |
+| remembered agent | `paired.yaml` | `workspaces/<hash16>/paired.yaml` |
 | session record | `audit/session.jsonl` | `audit/<hash16>/session.jsonl` |
 | journal | `journal/` | gone |
 
@@ -1566,7 +1603,7 @@ one field measurably reduces wasted ops.
 ### 9.1 Acquisition
 
 1. Look for a helper in four places, in the order a person would: the path given with `--helper`, the path
-   remembered in `settings.json`, the file this app installed under its own folder, and a `cloudflared` already
+   remembered in `settings.yaml`, the file this app installed under its own folder, and a `cloudflared` already
    on the user's `PATH`. The line that names it says which of the four it was. A file with the right name that
    cannot be executed is skipped, not used.
 2. If none is found **and a terminal is attached**, ask once before fetching anything: Cloudflare's own release
@@ -1717,7 +1754,7 @@ exiting, because a person changing folder should not have to start the program a
 
 Four rules hold this together:
 
-1. **One list, one road.** Every session records its folder in `opened.json` in the app folder, whether it was chosen
+1. **One list, one road.** Every session records its folder in `opened.yaml` in the app folder, whether it was chosen
    in the window or named with `--workspace`. The window and the flags cannot disagree about which folders exist.
 2. **Nothing is guessed.** The window opens only a folder that was picked, creates only a folder whose name was typed,
    and refuses a name containing a path separator, so a box labelled "name" can never write outside the folder it

@@ -874,9 +874,13 @@ fn the_policy_file(app_dir: &Path) -> PathBuf {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(&spaces).expect("the app wrote no policy folder") {
         let entry = entry.unwrap();
-        let candidate = entry.path().join("policy.json");
-        if candidate.is_file() {
-            found.push(candidate);
+        // YAML since 1.11.0 (O-12). The JSON is accepted here too, so a test that fails does so on what it is
+        // testing rather than on a file name.
+        for name in ["policy.yaml", "policy.json"] {
+            let candidate = entry.path().join(name);
+            if candidate.is_file() {
+                found.push(candidate);
+            }
         }
     }
     assert_eq!(found.len(), 1, "expected one policy file, found {:?}", found);
@@ -914,7 +918,8 @@ fn lending_is_gone_and_says_so_rather_than_doing_nothing() {
     assert_eq!(summary.code, 0, "{}", summary.everything());
     assert!(!summary.said("lent:"), "{}", summary.out);
     let policy = std::fs::read_to_string(the_policy_file(&app)).unwrap();
-    assert!(!policy.contains("\"lend\""), "{}", policy);
+    // The key, not the word: the temp folder this test uses is called `lend-gone`, and the workspace path is in the file.
+    assert!(!policy.contains("lend:") && !policy.contains("- lend"), "{}", policy);
 }
 
 /// A policy file written before 1.9.0 loads, is rewritten without the lend, and the command line says why once.
@@ -930,8 +935,10 @@ fn a_policy_file_that_asks_for_lending_is_loaded_without_it_and_the_reason_is_pr
     let first = run(&app, &["policy", "--workspace", &workspace]);
     assert_eq!(first.code, 0, "{}", first.everything());
     let file = the_policy_file(&app);
+    // The file is YAML now; JSON is a subset of it, so this test still writes it as JSON by hand and the app reads it
+    // as YAML, which is exactly the compatibility the migration promises.
     let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        serde_norway::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     value["allow"] = serde_json::json!(["read", "write", "lend"]);
     value["lend"] = serde_json::json!(["/somewhere/papers"]);
     std::fs::write(&file, serde_json::to_string_pretty(&value).unwrap()).unwrap();
@@ -943,7 +950,7 @@ fn a_policy_file_that_asks_for_lending_is_loaded_without_it_and_the_reason_is_pr
 
     // The file was rewritten, so the next run has nothing to say and nothing to drop.
     let after = std::fs::read_to_string(&file).unwrap();
-    assert!(!after.contains("\"lend\""), "{}", after);
+    assert!(!after.contains("lend:") && !after.contains("- lend"), "{}", after);
     let again = run(&app, &["policy", "--workspace", &workspace]);
     assert_eq!(again.code, 0, "{}", again.everything());
     assert!(!again.said("lending was removed"), "{}", again.everything());
@@ -1005,4 +1012,52 @@ fn a_key_change_is_not_accepted_by_a_command_that_only_reads() {
     let nonsense = run(&app, &["key", "trust", "hello", "--yes"]);
     assert_ne!(nonsense.code, 0, "{}", nonsense.everything());
     assert!(nonsense.said("is not a fingerprint"), "{}", nonsense.everything());
+}
+
+/// O-12. A machine that has been running an earlier build has `settings.json`, and the upgrade must not lose it.
+///
+/// The whole promise in one test: the old file is read, the new file is written, the old one is still on disk under a
+/// name that cannot be mistaken for the live one, the conversion is said once, and the second run says nothing.
+#[test]
+fn an_old_json_settings_file_is_converted_rather_than_refused_or_lost() {
+    let dir = scratch("config-upgrade");
+    let app = dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("settings.json"),
+        r#"{"schema":1,"privacy":"full","motion":false,"sound":true,"pairing":"manual","port":0,"helper":null,"tools":[],"limits":{"memory_mb":512,"job_memory_mb":2048,"cpu_percent":50,"processes":32,"seconds":30}}"#,
+    )
+    .unwrap();
+
+    let first = run(&app, &["settings"]);
+    assert_eq!(first.code, 0, "{}", first.everything());
+    // What the person had is still what the person has.
+    assert!(first.said("privacy: full"), "the old setting was not applied:\n{}", first.everything());
+    assert!(first.said("motion: off"), "{}", first.everything());
+
+    let yaml = app.join("settings.yaml");
+    let kept = app.join("settings.json.migrated");
+    assert!(yaml.exists(), "the yaml was not written");
+    assert!(!app.join("settings.json").exists(), "the old file is still under the name that looks live");
+    assert!(kept.exists(), "the old file was thrown away rather than kept");
+    let text = std::fs::read_to_string(&yaml).unwrap();
+    assert!(text.starts_with("# proxtrace."), "the new file does not say what it is:\n{}", text);
+    assert!(text.contains("privacy: full"), "{}", text);
+    // And it says so, once, in the place a person reads.
+    assert!(first.said("settings.json was read and written as settings.yaml"), "{}", first.everything());
+
+    // The second run reads the yaml and has nothing to say about any of it.
+    let second = run(&app, &["settings"]);
+    assert_eq!(second.code, 0, "{}", second.everything());
+    assert!(second.said("privacy: full"), "{}", second.everything());
+    assert!(!second.said("was read and written as"), "the conversion was said twice:\n{}", second.everything());
+
+    // A folder's policy behaves the same way: written as yaml, old json kept beside it.
+    let workspace = dir.join("work");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = workspace.to_string_lossy().to_string();
+    let made = run(&app, &["policy", "--workspace", &workspace]);
+    assert_eq!(made.code, 0, "{}", made.everything());
+    let policy = the_policy_file(&app);
+    assert_eq!(policy.extension().and_then(|e| e.to_str()), Some("yaml"), "{:?}", policy);
 }

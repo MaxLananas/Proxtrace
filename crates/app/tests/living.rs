@@ -218,7 +218,7 @@ fn the_policy_command_says_what_a_folder_allows_and_refuses_what_it_cannot_enfor
     assert!(text.contains("could be rewritten by the agent"), "{}", text);
     assert!(!inside.exists(), "the refused export left a file behind");
 
-    let outside = base.join("policy-export.json");
+    let outside = base.join("policy-export.yaml");
     let (text, ok) = read(&[
         "policy",
         "--workspace",
@@ -228,8 +228,13 @@ fn the_policy_command_says_what_a_folder_allows_and_refuses_what_it_cannot_enfor
     ]);
     assert!(ok, "{}", text);
     let written = std::fs::read_to_string(&outside).unwrap();
-    assert!(written.contains("\"schema\""), "the export is not the document it claims:\n{}", written);
-    assert!(written.contains("\"ignore\""), "the export left out the ignore list:\n{}", written);
+    // O-12: YAML, opening with the sentence that says what the file is. The keys are the same ones.
+    assert!(written.starts_with("# proxtrace."), "the export does not say what it is:\n{}", written);
+    assert!(written.contains("schema:"), "the export is not the document it claims:\n{}", written);
+    assert!(written.contains("ignore:"), "the export left out the ignore list:\n{}", written);
+    // And it imports back, which is the only property an export has to have.
+    let (text, ok) = read(&["settings", "--import", &outside.to_string_lossy()]);
+    assert!(ok, "the yaml export would not import:\n{}", text);
 }
 
 #[test]
@@ -335,8 +340,10 @@ fn settings_are_written_once_and_read_back_by_the_next_run() {
     assert!(text.contains("privacy: full"), "the setting did not survive the run:\n{}", text);
     assert!(text.contains("motion: off"), "the setting did not survive the run:\n{}", text);
 
-    let stored = std::fs::read_to_string(base.join("settings.json")).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&stored).expect("settings should be json");
+    // O-12: the file a person opens is YAML, and it says so at the top.
+    let stored = std::fs::read_to_string(base.join("settings.yaml")).unwrap();
+    assert!(stored.starts_with("# proxtrace."), "the settings file does not say what it is:\n{}", stored);
+    let parsed: serde_json::Value = serde_norway::from_str(&stored).expect("settings should be yaml");
     assert_eq!(parsed["privacy"], "full");
     assert_eq!(parsed["motion"], false);
 }
@@ -379,11 +386,11 @@ fn an_import_naming_something_the_app_does_not_know_is_refused_whole() {
 fn a_settings_file_the_app_cannot_read_is_said_out_loud_rather_than_ignored() {
     let base = home("broken");
     let app = base.to_string_lossy().to_string();
-    std::fs::write(base.join("settings.json"), "{not json at all").unwrap();
+    std::fs::write(base.join("settings.yaml"), "port: [not closed\n").unwrap();
     let out = Command::new(proxtrace()).arg("settings").env("PROXTRACE_APP_DIR", &app).output().expect("runs");
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(!out.status.success(), "a broken settings file was accepted");
-    assert!(text.contains("settings.json"), "the refusal did not say which file:\n{}", text);
+    assert!(text.contains("settings.yaml"), "the refusal did not say which file:\n{}", text);
 }
 
 /// Start `serve`, read what it says for a moment, and stop it. The printed mode is a server, so it does not end on
