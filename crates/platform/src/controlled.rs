@@ -1,9 +1,9 @@
 //! Session-controlled child processes. Not an OS sandbox.
 use crate::{limits::JobLimits, ChildGuard};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver}};
 use std::time::{Duration, Instant};
 
 pub const OUTPUT_BYTES: usize = 16 * 1024;
@@ -18,15 +18,20 @@ pub struct Outcome {
     pub truncated: bool,
 }
 
+#[derive(Default, Clone)]
+pub struct Progress { pub stdout: String, pub stderr: String, pub truncated: bool }
+pub type LiveOutput = Arc<Mutex<Progress>>;
 pub struct Controlled {
     child: Child,
+    input: Option<mpsc::SyncSender<Vec<u8>>>,
+    progress: LiveOutput,
     finished: bool,
     guard: ChildGuard,
     stdout: Receiver<(String, bool)>,
     stderr: Receiver<(String, bool)>,
 }
 
-fn reader(mut stream: impl Read + Send + 'static) -> Receiver<(String, bool)> {
+fn reader(mut stream: impl Read + Send + 'static, progress: LiveOutput, is_error: bool) -> Receiver<(String, bool)> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         let mut tail = std::collections::VecDeque::with_capacity(OUTPUT_BYTES);
@@ -42,6 +47,10 @@ fn reader(mut stream: impl Read + Send + 'static) -> Receiver<(String, bool)> {
                     tail.push_back(*byte);
                 },
             }
+            let bytes: Vec<u8> = tail.iter().copied().collect();
+            let mut view = progress.lock().unwrap_or_else(|p| p.into_inner());
+            if is_error { view.stderr = String::from_utf8_lossy(&bytes).into_owned(); } else { view.stdout = String::from_utf8_lossy(&bytes).into_owned(); }
+            view.truncated |= cut;
         }
         let bytes: Vec<u8> = tail.into_iter().collect();
         let _ = send.send((String::from_utf8_lossy(&bytes).into_owned(), cut));
@@ -50,7 +59,10 @@ fn reader(mut stream: impl Read + Send + 'static) -> Receiver<(String, bool)> {
 }
 
 impl Controlled {
-    pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> Result<Self, String> {
+    pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> Result<Self, String> { Self::spawn_mode(program, args, cwd, false) }
+    pub fn input(&self) -> Option<mpsc::SyncSender<Vec<u8>>> { self.input.clone() }
+    pub fn progress(&self) -> LiveOutput { self.progress.clone() }
+    pub fn spawn_mode(program: &Path, args: &[String], cwd: &Path, interactive: bool) -> Result<Self, String> {
         // cmd.exe parses its own argv[0]. Mixed '/' separators and verbatim
         // prefixes can be interpreted as switches by that legacy parser.
         #[cfg(windows)]
@@ -58,7 +70,7 @@ impl Controlled {
         #[cfg(windows)]
         let cwd = normal_command_path(cwd)?;
         let mut command = Command::new(program);
-        command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(args).current_dir(cwd).stdin(if interactive { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Do not copy tokens from the server's environment into the child.
         command.env_clear();
         for key in ["PATH", "SystemRoot", "SYSTEMROOT", "ComSpec", "COMSPEC", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE", "LANG"] {
@@ -82,9 +94,15 @@ impl Controlled {
         if let Err(error) = resume(&child) {
             guard.kill(); let _ = child.kill(); let _ = child.wait(); return Err(error);
         }
-        let stdout = reader(child.stdout.take().ok_or("stdout unavailable")?);
-        let stderr = reader(child.stderr.take().ok_or("stderr unavailable")?);
-        Ok(Self { child, finished: false, guard, stdout, stderr })
+        let input = child.stdin.take().map(|mut stream| {
+            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(2);
+            std::thread::spawn(move || { while let Ok(bytes) = rx.recv() { if stream.write_all(&bytes).and_then(|_| stream.flush()).is_err() { break; } } });
+            tx
+        });
+        let progress = LiveOutput::default();
+        let stdout = reader(child.stdout.take().ok_or("stdout unavailable")?, progress.clone(), false);
+        let stderr = reader(child.stderr.take().ok_or("stderr unavailable")?, progress.clone(), true);
+        Ok(Self { child, input, progress, finished: false, guard, stdout, stderr })
     }
 
     fn kill(&mut self) {
@@ -204,6 +222,21 @@ mod tests {
     fn shell(script: &str) -> (std::path::PathBuf, Vec<String>) {
         #[cfg(windows)] { (Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe"), vec!["/D".into(), "/C".into(), script.into()]) }
         #[cfg(not(windows))] { ("/bin/sh".into(), vec!["-c".into(), script.into()]) }
+    }
+    #[test]
+    fn controlled_interactive_input_and_live_output_are_real_and_bounded() {
+        #[cfg(windows)]
+        let (program, args) = (Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe"), vec!["-NoProfile".into(), "-Command".into(), "[Console]::WriteLine('ready');$s=[Console]::ReadLine();[Console]::WriteLine('rx:'+$s)".into()]);
+        #[cfg(not(windows))]
+        let (program, args) = shell("echo ready; read line; printf 'rx:%s' \"$line\"");
+        let child = Controlled::spawn_mode(&program, &args, &std::env::temp_dir(), true).unwrap();
+        let progress = child.progress();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !progress.lock().unwrap().stdout.contains("ready") { assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(20)); }
+        child.input().unwrap().try_send(b"hello\n".to_vec()).unwrap();
+        let result = child.wait(&AtomicBool::new(false), Duration::from_secs(10));
+        assert_eq!(result.code, Some(0)); assert!(result.stdout.contains("rx:hello"));
+        assert!(progress.lock().unwrap().stdout.len() <= OUTPUT_BYTES);
     }
     #[test]
     fn controlled_output_and_exit_code() {

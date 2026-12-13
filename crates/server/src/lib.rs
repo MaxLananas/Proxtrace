@@ -60,6 +60,7 @@ pub struct Prechecked {
     id: String,
     host_ticket: Option<(u64, host::Spec, bool)>,
     desktop_ticket: Option<(u64, desktop::Request, bool)>,
+    input_ticket: Option<(u64, u64, String, bool)>,
 }
 
 pub struct Server {
@@ -256,12 +257,29 @@ impl Server {
             let automatic = authority.rule_for(request.capability) == proxtrace_core::access::Rule::Auto;
             Some((ticket, request, automatic))
         } else { None };
-        Ok(Prechecked { parsed, id, host_ticket, desktop_ticket })
+        let input_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/input" {
+            if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
+            let value: Value = serde_json::from_slice(&parsed.body).map_err(|_| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let job = value.get("job").and_then(Value::as_u64).ok_or_else(|| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let text = value.get("text").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 8192 && !s.contains(['\n', '\r', '\0'])).ok_or_else(|| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let host = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            let ticket = host.ticket().ok_or_else(|| plain(403, "Forbidden", codes::POLICY_DENIED, now_ms))?;
+            Some((ticket, job, text.to_owned(), host.rule() == proxtrace_core::access::Rule::Auto))
+        } else { None };
+        Ok(Prechecked { parsed, id, host_ticket, desktop_ticket, input_ticket })
     }
 
     /// The second half: do the thing. It trusts the request, because it was checked in [`Server::precheck`] and the
     /// gate has already been asked about it.
     pub fn answer(&mut self, checked: Prechecked, now_ms: u64) -> Response {
+        if let Some((ticket, job, text, _)) = checked.input_ticket {
+            let mut kernel = self.kernel();
+            if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            return match self.host.lock().unwrap_or_else(|p| p.into_inner()).send_input(ticket, job, &text) {
+                Ok(()) => json_response(202, "Accepted", ok(&checked.id, now_ms, json!({"job":job,"state":"queued","application_effect_verified":false}))),
+                Err(reason) => permission_refusal("host.input", &reason, "inspect job id, interactive flag and lease; never blindly retry a state-changing request", now_ms, &checked.id),
+            };
+        }
         if let Some((ticket, spec, _)) = checked.host_ticket {
             let mut kernel = self.kernel();
             if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
@@ -1145,6 +1163,12 @@ pub fn gate(
     let path = checked.parsed.target.split('?').next().unwrap_or("");
     if checked.parsed.method != "POST" {
         return None;
+    }
+    if path == "/px1/host/input" {
+        let Some((_, _, _, automatic)) = checked.input_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        if *automatic { return None; }
+        let answer = desk.raise_with("host.input", "Envoyer une ligne privée au processus interactif ; effet non vérifié", None, now_ms);
+        return if answer.is_accept() { None } else { Some(permission_refusal("host.input", "interactive input denied", "check exec rule", now_ms, &checked.id)) };
     }
     if path == "/px1/host/desktop" {
         let Some((_, request, automatic)) = checked.desktop_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };

@@ -14,6 +14,7 @@ pub struct Spec {
     pub args: Vec<String>,
     pub timeout_ms: u64,
     pub explain: String,
+    pub interactive: bool,
 }
 impl Spec {
     pub fn parse(body: &[u8]) -> Result<Self, &'static str> {
@@ -46,7 +47,8 @@ impl Spec {
         if args.iter().map(String::len).sum::<usize>() > 16 * 1024 { return Err("arguments too long"); }
         let timeout_ms = v.get("timeout_ms").and_then(Value::as_u64).ok_or("timeout_ms required")?;
         if !(100..=300_000).contains(&timeout_ms) { return Err("timeout must be 100..300000 ms"); }
-        Ok(Self { program, cwd, args, timeout_ms, explain })
+        let interactive = match v.get("interactive") { None => false, Some(v) => v.as_bool().ok_or("interactive must be boolean")? };
+        Ok(Self { program, cwd, args, timeout_ms, explain, interactive })
     }
     pub fn summary(&self) -> String {
         format!("EXÉCUTION HORS DOSSIER — programme {} ; arguments {} ; dossier {} ; processus initial non élevé (UAC non géré) ; délai {} ms", self.program.display(), json!(self.args), self.cwd.display(), self.timeout_ms)
@@ -55,6 +57,9 @@ impl Spec {
 
 struct Job {
     id: u64,
+    epoch: u64,
+    input: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    progress: controlled::LiveOutput,
     cancel: Arc<AtomicBool>,
     result: Arc<Mutex<Option<(Outcome, bool)>>>,
 }
@@ -112,7 +117,9 @@ impl Host {
         if self.ticket() != Some(ticket) { return Err("permission revoked or changed during approval".into()); }
         if self.job.as_ref().is_some_and(Job::running) { return Err("one command is already running".into()); }
         if controlled::elevated()? { return Err("Proxtrace is elevated: relaunch it without administrator privileges; UAC execution is not implemented".into()); }
-        let process = Controlled::spawn(&spec.program, &spec.args, &spec.cwd)?;
+        let process = Controlled::spawn_mode(&spec.program, &spec.args, &spec.cwd, spec.interactive)?;
+        let input = process.input();
+        let progress = process.progress();
         self.next += 1;
         let id = self.next;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -130,14 +137,27 @@ impl Host {
             mission.lock().unwrap_or_else(|p| p.into_inner()).record("command", &format!("finished code={:?} cancelled={} timeout={} audit={}", outcome.code, outcome.cancelled, outcome.timed_out, audit_ok), true, Some(id));
             *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some((outcome, audit_ok));
         });
-        self.job = Some(Job { id, cancel, result });
+        self.job = Some(Job { id, epoch: ticket, input, progress, cancel, result });
         Ok(id)
+    }
+    pub fn send_input(&self, ticket: u64, id: u64, text: &str) -> Result<(), String> {
+        if self.ticket() != Some(ticket) { return Err("execution lease revoked or expired".into()); }
+        if text.is_empty() || text.len() > 8192 || text.contains(['\n', '\r', '\0']) { return Err("one line of 1..8192 bytes required".into()); }
+        let job = self.job.as_ref().filter(|j| j.id == id && j.epoch == ticket && j.running() && !j.cancel.load(Ordering::SeqCst)).ok_or("job changed, finished or cancelled")?;
+        let input = job.input.as_ref().ok_or("job was not explicitly started interactive")?;
+        let mut bytes = text.as_bytes().to_vec(); bytes.push(b'\n');
+        input.try_send(bytes).map_err(|_| "input queue full or worker closed; inspect status before retrying")?;
+        self.record("interactive.input", "queued-effect-unverified", false, Some(id));
+        Ok(())
     }
     pub fn status(&self) -> Value {
         let job = self.job.as_ref().map(|job| {
             let result = job.result.lock().unwrap_or_else(|p| p.into_inner());
             match result.as_ref() {
-                None => json!({"id":job.id,"state":"running"}),
+                None => {
+                    let view = job.progress.lock().unwrap_or_else(|p| p.into_inner());
+                    json!({"id":job.id,"state":"running","interactive":job.input.is_some(),"stdout":view.stdout,"stderr":view.stderr,"truncated":view.truncated,"output_semantics":"rolling-tail-not-a-reliable-message-queue"})
+                },
                 Some((r, audit_ok)) => json!({"audit_completion":audit_ok,"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
             }
         });
