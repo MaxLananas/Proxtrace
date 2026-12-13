@@ -816,10 +816,11 @@ The Policy tab becomes four pages through the same `sectioned` / `settings_body`
    row that is not there.
 5. **The notes that belong to a section stay with it.** The `env.get is not here…` line and the policy-migration `notice`
    belong under `Unasked`, at the bottom of that page, above the keys line — the same place Settings puts its keys.
-6. **A per-section key guide, as Settings has.** Policy's footer currently names every key on the page
-   (`R W read and write  G I X add, keep out, remove`), which was already the complaint O-10 item 6 answered for
-   Settings. Per page: capabilities → `R W` folder-wide, `A S D` tool modes; paths → `G` add, `R W` read and write, `X`
-   remove; kept out → `I` add, `X` remove; unasked → `A S D`.
+6. **The key guides stay exactly as they are.** The owner, 2026-12-13, with a screenshot of Settings' `The window`
+   page open: *"no need to update the control guide to that js no need to change"*. So Policy's footer keeps naming the
+   keys it names today, and no line is added for `Enter` or anything else (O-17 adds the `Enter` behaviour without
+   announcing it). The one exception is a guide line that says something **false** — see O-16, where the Settings guide
+   promises `r open the folder this program is in` and `r` actually registers the program.
 
 ### The one thing that has to be decided before coding
 
@@ -984,4 +985,111 @@ One colour token in `render::tools`, one condition (`item.state.is_custom()`) re
 keys, one new colour constant at most, three tests. Window only — no capability, no protocol, no file format. **Ships
 with O-13** if both are wanted: they touch the same two files and are the same complaint (a list that does not show you
 where you are) from two tabs.
+
+---
+
+## O-16. The register key goes, because the app registers itself
+
+**Asked for** by the owner, 2026-12-13, from the Settings tab's `Trust and tools` page: *"remove the R option. the app
+automatically registers in installed app. notethis (img1)"*.
+
+**Recorded, not built.**
+
+### Why the owner is right
+
+`main.rs` calls `removal::ensure_registered` **before anything else**, on every run, for exactly this reason: a portable
+zip registers nothing, so without it the answer to *"how do I uninstall this"* is *"find the folder yourself"*, and an
+entry left by an older version may point at a file that is not there. So the `r` key on the Settings tab asks a person to
+do by hand what the program has already done twice before they found the page.
+
+### And there is a second fault under it
+
+The key guide on that page says **`r open the folder this program is in`**, and `r` has not opened anything for some
+time — `Key::Character('r') if self.tab == Tab::Settings` calls `removal::register`. No action anywhere in the tree
+opens that folder (`grep "open the folder this program is in"` finds the guide string and nothing else). So the line is
+**false today**, independently of this request: it promises an action with no code behind it and hides the action that
+is there.
+
+### What to do
+
+1. Delete `Key::Character('r') if self.tab == Tab::Settings` and its three-line body — including the `"it is in installed
+   apps now, with an uninstall button."` hint, which is the one thing on that page that says a person did something they
+   did not.
+2. Delete `r open the folder this program is in` from the Settings guide, leaving
+   `k type a key   x export   i import   U uninstall`.
+3. **Keep `proxtrace register` on the command line.** It is not the same thing: `ensure_registered` is for the person who
+   double-clicked, and the subcommand is for somebody who runs Proxtrace headless or wants to re-point an entry at the
+   binary they just replaced. Nothing in the window calls it any more.
+4. Nothing else moves. `removal::register` and `ensure_registered` stay; the startup call in `main.rs` stays.
+
+### Counting
+
+One arm of the key match, one guide string, one test (the guide no longer names `r`, and `r` on Settings does nothing —
+with the O-17 rule that a key which does nothing says why, if that rule lands first, `r` must not fall into it).
+
+---
+
+## O-17. `Enter` changes the row under the cursor — on every tab
+
+**Asked for** by the owner, 2026-12-13: *"and btw rather than clicking P or all that you do enter to change the option js
+like in policy in what may be done. same goes in unasked. and everything else. note these"*.
+
+**Recorded, not built.**
+
+### The rule
+
+**`Enter` changes the thing under the cursor. If the thing under the cursor cannot be changed, `Enter` says why.** That
+is Policy's `What may be done` behaviour (there `Enter` flips `allow`/`deny`) applied as the general rule for every list in
+the window, so a person never has to learn a different key per tab.
+
+The letters stay. `P`, `M`, `S`, `A`, `R`, `W`, `A`/`S`/`D` are shortcuts that still work, because the guides name them
+and O-13 item 6 says the guides do not change — `Enter` is an addition, not a replacement, and the only reason to remove a
+letter would be a guide line that has to change with it.
+
+### What `Enter` does, row by row
+
+| tab | row | `Enter` |
+|---|---|---|
+| Policy | a capability (`Read`, `Write`, `Delete`, `Env`) | flips `allow` ↔ `deny` — **as today** |
+| Policy | a path row (`R W`) | cycles its two flags; see the decision below |
+| Policy | a kept-out pattern | nothing to change — says *"a pattern has no value to change; `x` takes it away"* |
+| Policy | a tool mode (`fs.write`, `tools.call`) | cycles `auto` → `ask` → `deny` → `auto`; see the decision below |
+| Policy | a section heading / an empty-section line | says why there is no row (the parked cursor is already handled by `policy_row()` returning `None`) |
+| Settings | `Privacy` | cycles `full` → `redacted` → `full` |
+| Settings | `Motion`, `Sound` | on ↔ off |
+| Settings | `Admission` | cycles `manual` → `auto` → `manual` |
+| Settings | a **fact** row (`Session`, `Address`, `Folder`, `Tunnel helper`, `Release key`, `Accepted key`, `Tools`, `Problem`) | nothing to change — and it says where the thing is acted on (*"the address is copied with `c`"*, *"`k` types another fingerprint"*) instead of doing nothing quietly |
+| Tools | any row | **nothing**, deliberately: `a` approves a program by hash and that is a ceremony, not a keystroke (O-10 item 4 settled this) |
+| Session | a line | opens it — **as today**, and it is the same rule: `Enter` acts on the row it is on |
+
+The Settings rows are the interesting case, because four of the nine are switches and the rest are facts. A fact row that
+swallowed `Enter` silently would be the exact fault O-10 item 6 was about (a hint for something already visible) in
+reverse: no arrival, no feedback, and no idea whether the key is broken.
+
+### Two decisions to take before coding
+
+1. **A path row's two flags need an order.** `R W` has four states and `Enter` is one key, so it cycles:
+   **`R W` → `R -` → `- W` → `- -` → `R W`**. Reading it as a sentence: *"let it read and write → make it read only →
+   let it write but not read → shut it → let it back"*. `G` still adds with both flags, and `R`/`W` still set one flag on
+   its own, so the cycle never *has* to be walked. The alternative — `Enter` toggles write only — is fewer presses for the
+   one case people actually want (`make this read only`) but leaves `- W` unreachable by `Enter`, which is the asymmetry
+   the rule exists to remove.
+2. **The tool-mode cycle goes stricter first, not looser.** `auto` → `ask` → `deny` → `auto` means a single `Enter` can
+   never turn a program loose without asking; it can only make it ask, then refuse. The other order (`auto` → `deny` →
+   `ask` → `auto`) puts the widest state one press from the strictest, which is exactly the accident `A`/`S`/`D` being
+   separate keys was protecting against. Same reasoning as O-14's "a folder target always asks".
+
+### What this costs elsewhere
+
+- `flip_row` in `live.rs` grows from "flip a capability" to a dispatch on what the row is (capability, path, pattern,
+  mode), and each branch saves and forces the policy as it already does. Nothing about the policy file changes.
+- The Settings switches get a second way in, and **must not** announce themselves in the hint when they flip (1.9.0's
+  O-10 item 6): the value on the row is the message. The `Enter` on a *fact* row is the only new hint text this adds.
+- Tests: one per row kind on the Policy tab, three on Settings (a switch, `Admission`, a fact row), and one asserting
+  `Enter` on Tools still does nothing.
+
+### Counting
+
+One dispatch in `live.rs`, no rendering change at all (nothing new is drawn, so no test of the screen changes), the guides
+untouched per O-13 item 6, and about eight tests. Window only.
 
