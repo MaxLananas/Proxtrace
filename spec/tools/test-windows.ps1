@@ -56,10 +56,11 @@ try {
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'desktop::tests::')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'mission::tests::')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'accessibility::tests::')
-    $syntaxTokens = $null
-    $syntaxErrors = $null
-    [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'spec/tools/try-windows.ps1'), [ref]$syntaxTokens, [ref]$syntaxErrors) | Out-Null
-    if ($syntaxErrors.Count -gt 0) { throw 'Windows product launcher has PowerShell syntax errors.' }
+    foreach ($script in @('try-windows.ps1','test-uia-windows.ps1','validate-user-session.ps1')) {
+        $syntaxTokens = $null; $syntaxErrors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root "spec/tools/$script"), [ref]$syntaxTokens, [ref]$syntaxErrors) | Out-Null
+        if ($syntaxErrors.Count -gt 0) { throw "PowerShell syntax errors: $script" }
+    }
 
     $testDir = Join-Path $root 'target/validation'
     New-Item -ItemType Directory -Force $testDir | Out-Null

@@ -302,7 +302,7 @@ impl Server {
                 let spec = match accessibility::specification(window, target) { Ok(spec) => spec, Err(reason) => return json_response(409, "Conflict", err(&checked.id, now_ms, json!({"code":"px1.uia.unavailable","detail":reason}))) };
                 if kernel.note(now_ms, "host.uia.intent", "bounded worker; values omitted").is_err() { return plain(503, "Unavailable", codes::POLICY_DENIED, now_ms); }
                 return match self.host.lock().unwrap_or_else(|p| p.into_inner()).start_capability(ticket, request.capability, spec, self.kernel.clone()) {
-                    Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running","kind":"uia-observation","application_effect_verified":false}))),
+                    Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running","kind":if target.is_some() { "uia-invoke" } else { "uia-observation" },"application_effect_verified":false}))),
                     Err(reason) => permission_refusal("host.uia", &reason, "check observation lease, token and current job", now_ms, &checked.id),
                 };
             }
