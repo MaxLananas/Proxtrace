@@ -2432,4 +2432,32 @@ mod tests {
         let saved = crate::settings::load_policy(&live.app_dir, &live.workspace).unwrap().unwrap();
         assert!(saved.tools.is_empty(), "{:?}", saved.tools);
     }
+
+    /// 2.1.1. The seven tools that shipped in 2.1.0 had no rows on the Policy tab, because a row only existed once
+    /// somebody had changed a mode — which nobody could do, because there was no row. This is the fix, seen from
+    /// where a person sees it: a tool that is running is a row, before anyone has touched it.
+    #[test]
+    fn a_tool_that_is_running_is_a_row_on_the_policy_tab_without_being_touched_first() {
+        let (mut live, _desk) = a_window("registered");
+        live.tab = Tab::Policy;
+        {
+            let mut perms = live.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            perms.register("find", "search a folder", Mode::Auto);
+            perms.register("pwsh", "run PowerShell", Mode::Ask);
+        }
+        let rows = live.tool_modes();
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert!(names.contains(&"find") && names.contains(&"pwsh"), "{:?}", names);
+        let pwsh = rows.iter().position(|row| row.name == "pwsh").expect("pwsh has no row to point at");
+        assert_eq!(rows[pwsh].what, "run PowerShell", "the row should say what the tool is for");
+
+        // Walking down to it and refusing it works, and it is written down for the next run.
+        let caps = crate::settings::ENFORCED.len();
+        live.selected = caps + live.policy.grants.len() + live.ignoring.len() + pwsh;
+        assert_eq!(live.policy_row(), Some(PolicyRowRef::Tool("pwsh".to_string())));
+        live.key(Key::Character('D'));
+        let saved = crate::settings::load_policy(&live.app_dir, &live.workspace).unwrap().unwrap();
+        assert_eq!(saved.tools.get("pwsh"), Some(&Mode::Deny), "{:?}", saved.tools);
+        assert_eq!(saved.tools.len(), 1, "only the tool that was refused should be stored");
+    }
 }

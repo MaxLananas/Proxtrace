@@ -3732,3 +3732,48 @@ manifest rather than a command on one of the others.
 It always writes inside the workspace, which is the part of the promise that can be kept, and the answer carries the
 dimensions read out of the PNG header: a screenshot that "worked" and produced an empty image is something an agent
 will otherwise describe confidently to somebody who cannot see it.
+
+## Part 56 — one row per tool, and a gate that asks by name (2.1.2)
+
+### D-202. A tool call is judged by the tool's name, not by the route
+
+The question *"why do i not see them in policy?"* had two answers stacked on each other, and the second one was the
+worse one.
+
+The first was that `ToolPerms::rows()` listed the fixed built-ins and the rows somebody had changed, and nothing else.
+A row existed only once a mode had been set, and a mode could only be set on a row that was shown. So the six tools
+that shipped in 2.1.0 were not mis-sorted or cut off below the fold: they were absent, and the only way to make one
+appear was to change a mode on it, which was not possible. A list that shows what you have configured is a settings
+file; a list that shows what is in force is a policy tab, and the tab was the first kind while claiming to be the
+second.
+
+The second was that every program arrived on `/px1/tools/call`, so every program was judged by the row named
+`tools.call`. Per-tool rows would have been a decoration under that: `pwsh: deny` and `find: auto` in the same list,
+with one answer for both. So the gate now reads the `tool` field out of the request body and asks about that name.
+`tools.call` keeps its meaning as the catch-all, because that is what the folders which already contain it decided:
+"no tool runs unasked" must not decay into "the ones nobody listed run unasked" on upgrade.
+
+The reason this is a decision and not a bug fix is the shape of it. A permission list is only worth the specificity
+of its keys, and the keys here were a route — an implementation detail of how a tool is invoked — rather than a
+subject. Naming the subject is what makes "this one, not that one" sayable at all.
+
+### D-203. The default is the manifest's own word, and nothing else
+
+A registered tool's row is seeded from its manifest's `access`: `read` starts at `auto`, `write` starts at `ask`. No
+third table of names in the permission code, no `if name == "pwsh"`. The manifest already had to say whether a tool
+reads or writes — it is what the tool host checks before it starts one — so a second opinion in `perm.rs` would be a
+second thing to keep true, and the two would drift on the day somebody added the eighth tool.
+
+Registration happens where the tools are started, from the manifests the host actually loaded, so the tab lists what
+this session has rather than what a build was compiled with. A tool nobody approved is not running and therefore has
+no row, which is right: there is nothing to decide about a program that was never started.
+
+### D-204. "Set back to the default" now means "back to what it would do anyway"
+
+`set()` used to forget a row when the value equalled the tool's own default. With a catch-all in force that is wrong:
+if `tools.call` is `deny` and somebody sets `find` to `auto`, forgetting the row would silently re-deny `find`,
+because the default it was compared against was not the answer it would actually get. The comparison is now against
+what the tool would do with no row of its own — computed by removing the row and asking — so a change to `auto` under
+a `deny` catch-all is stored, and a change to `auto` with no catch-all still leaves the file as clean as it was.
+
+This is one line different and it is the difference between a setting and an illusion.

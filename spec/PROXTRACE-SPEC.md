@@ -790,7 +790,7 @@ up with an agent calling endpoints that answer 404.
 | `GET /px1/sys/info` | — | OS, architecture, core count, and the machine's own name. No account name, no paths |
 | `GET /px1/self` | — | session id, state, budget left, every capability's decision, the built-in catalogue, the custom tools |
 | `GET /px1/tools` | — | the custom tools that are running |
-| `POST /px1/tools/call` | per tool | run one command of one approved tool |
+| `POST /px1/tools/call` | per tool, by the tool's name | run one command of one approved tool |
 
 `fs.edit` is the one worth reading twice. It takes `path`, `find`, `replace` and an optional `count`, and it refuses in
 both directions: text that is not there changes nothing, and text that appears four times when one was asked for
@@ -1572,6 +1572,15 @@ exchange. The note travels as the `detail` of `px1.policy.denied`, with the tool
 anything waits (`fs.write`, `fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `tools.call`); anything not on that
 list waits too, because a tool that appears at runtime came from a program somebody approved for one purpose. Asking
 about every read would train a person to press yes without looking, which is worse than not asking.
+
+**One row per tool, and the gate asks by name (added in 2.1.2).** A call to a tool program is judged by the *name of
+the tool it asks for*, not by the route it arrived on, so `find` can run without asking while `pwsh` still asks, and
+both have their own row on the Policy tab from the moment they are running rather than from the moment somebody first
+changes them. A tool's row is seeded from the same two words the built-ins use: a tool whose manifest says it reads
+starts at `auto`, one that writes starts at `ask`. `tools.call` stays in the list and stays the catch-all: a folder
+that decided "no tool runs unasked" before per-tool rows existed still refuses every tool it has no row for, and a row
+somebody sets later wins over it. A row set back to the answer it would have had anyway is forgotten, so the file
+still keeps only the decisions.
 
 **Nothing unanswered becomes a yes.** An ask is held for 120 seconds and then refused, in words that say so. A server
 started with no window refuses every ask with the reason rather than quietly allowing it: a person who runs this from a

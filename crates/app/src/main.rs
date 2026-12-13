@@ -586,10 +586,16 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     for problem in problems {
         lines.push(format!("tool: {}", problem));
     }
-    let tool_summaries: Vec<(String, String)> = {
+    // The list of tools, kept as manifests rather than as two strings: the permission list needs to know whether a
+    // tool reads or writes to give it a sensible default, and the window shows the summary beside the name.
+    let started_tools: Vec<proxtrace_core::tool::Manifest> = {
         use proxtrace_server::tools::ToolHost;
-        toolbox.list().into_iter().map(|manifest| (manifest.name, manifest.summary)).collect()
+        toolbox.list()
     };
+    let tool_summaries: Vec<(String, String)> = started_tools
+        .iter()
+        .map(|manifest| (manifest.name.clone(), manifest.summary.clone()))
+        .collect();
 
     let (notices, inbox) = std::sync::mpsc::channel();
     let kernel = Arc::new(Mutex::new(kernel));
@@ -598,6 +604,19 @@ fn build(options: &Options, may_ask: bool) -> Result<Built, String> {
     // questions is the same person looking at the screen, and a copy would mean a change made on the Policy tab took
     // effect only after a restart.
     let perms = Arc::new(Mutex::new(ToolPerms::from_map(&policy.tools)));
+    // Every tool this session actually has gets a row of its own on the Policy tab. Before 2.1.0 there was one row for
+    // all of them and a person could not let `find` run unasked while `pwsh` still asked. The default follows the same
+    // rule the built-ins use: a tool that only reads starts silent, a tool that writes starts by asking.
+    {
+        let mut held = perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for manifest in &started_tools {
+            let default = match manifest.access {
+                proxtrace_core::tool::Access::Read => proxtrace_core::perm::Mode::Auto,
+                proxtrace_core::tool::Access::Write => proxtrace_core::perm::Mode::Ask,
+            };
+            held.register(&manifest.name, &manifest.summary, default);
+        }
+    }
     let desk = AskDesk::attended();
     // Whether a correct code is enough. Shared with the window, where the person changes it, and with the server,
     // which asks the question when it is not.

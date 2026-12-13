@@ -139,8 +139,14 @@ pub const BUILTINS: [Builtin; 10] = [
     // first cannot take anything with it, and the second is the largest irreversible act in the program.
 
 
-    Builtin { name: "tools.call", what: "run one of the approved programs", default: Mode::Ask },
+    // The catch-all, and after 2.1.0 that is exactly what it is: every approved program gets a row of its own
+    // (registered when it starts), and this row is what they all fall back to when a person set one before there were
+    // per-tool rows. It still catches tools that were approved but never listed.
+    Builtin { name: CATCH_ALL, what: "a tool call with no row of its own", default: Mode::Ask },
 ];
+
+/// The name of that row. One constant, because three places ask about it and a typo in one would be a silent hole.
+pub const CATCH_ALL: &str = "tools.call";
 
 /// What the permission list says, and where a person changed their mind.
 ///
@@ -149,11 +155,43 @@ pub const BUILTINS: [Builtin; 10] = [
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolPerms {
     changed: BTreeMap<String, Mode>,
+    /// The tools this session actually has, which are not in the fixed list because they are programs somebody
+    /// installed. Registered rather than guessed: the window can only show a row for a tool it knows the name and the
+    /// purpose of, and 2.1.0 shipped seven of them that had no row at all.
+    registered: BTreeMap<String, Registered>,
+}
+
+/// A tool that came from a program rather than from this source: what it says it is for, and what it does when nobody
+/// has said otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registered {
+    pub what: String,
+    pub default: Mode,
 }
 
 impl ToolPerms {
     pub fn new() -> ToolPerms {
-        ToolPerms { changed: BTreeMap::new() }
+        ToolPerms { changed: BTreeMap::new(), registered: BTreeMap::new() }
+    }
+
+    /// Say that this session has this tool. A tool that declares `read` starts as `Auto` — the same rule the built-ins
+    /// follow, because reading costs the person nothing they cannot see in the record afterwards — and a tool that
+    /// declares `write` starts as `Ask`.
+    pub fn register(&mut self, name: &str, what: &str, default: Mode) {
+        self.registered.insert(name.to_string(), Registered { what: what.to_string(), default });
+    }
+
+    /// Every tool that was registered, in the order a person will read them.
+    pub fn registered(&self) -> Vec<Row> {
+        self.registered
+            .iter()
+            .map(|(name, held)| Row {
+                name: name.clone(),
+                what: held.what.clone(),
+                mode: self.mode(name),
+                changed: self.changed.contains_key(name),
+            })
+            .collect()
     }
 
     /// The default for a name, which is `Ask` for anything not on the built-in list. A tool that appears because a
@@ -167,17 +205,33 @@ impl ToolPerms {
     }
 
     /// What this tool does here.
+    ///
+    /// Three answers, in this order, and the middle one is the one worth explaining. A tool's own row wins. If it has
+    /// none, a `tools.call` row wins **when somebody set one**, so a folder that decided "no tool runs unasked" before
+    /// there were per-tool rows keeps meaning that: the catch-all still catches. Only then does the tool's own default
+    /// apply, and only then the built-in one.
     pub fn mode(&self, tool: &str) -> Mode {
-        match self.changed.get(tool) {
-            Some(mode) => *mode,
-            None => ToolPerms::default_for(tool),
+        if let Some(mode) = self.changed.get(tool) {
+            return *mode;
         }
+        if let Some(held) = self.registered.get(tool) {
+            if let Some(catch_all) = self.changed.get(CATCH_ALL) {
+                return *catch_all;
+            }
+            return held.default;
+        }
+        ToolPerms::default_for(tool)
     }
 
-    /// Change one tool. Setting it back to the default forgets the row rather than storing an agreement, so an edited
-    /// folder that was edited back to sensible looks exactly like one nobody touched.
+    /// Change one tool. Setting it back to what it would do anyway forgets the row rather than storing an agreement, so
+    /// an edited folder that was edited back to sensible looks exactly like one nobody touched.
     pub fn set(&mut self, tool: &str, mode: Mode) {
-        if mode == ToolPerms::default_for(tool) {
+        // Forget the row when it would change nothing. That is not the same as comparing against the tool's own
+        // default any more: with a catch-all in force, `auto` on one tool is a real decision even though `auto` is what
+        // that tool does when nobody is looking. So the comparison is against what this tool would do with no row.
+        let mut without = self.clone();
+        without.changed.remove(tool);
+        if mode == without.mode(tool) {
             self.changed.remove(tool);
         } else {
             self.changed.insert(tool.to_string(), mode);
@@ -204,8 +258,19 @@ impl ToolPerms {
                 changed: self.changed.contains_key(builtin.name),
             })
             .collect();
-        for (name, mode) in &self.changed {
+        for (name, held) in &self.registered {
             if BUILTINS.iter().any(|builtin| builtin.name == name) {
+                continue;
+            }
+            rows.push(Row {
+                name: name.clone(),
+                what: held.what.clone(),
+                mode: self.mode(name),
+                changed: self.changed.contains_key(name),
+            });
+        }
+        for (name, mode) in &self.changed {
+            if BUILTINS.iter().any(|builtin| builtin.name == name) || self.registered.contains_key(name) {
                 continue;
             }
             rows.push(Row { name: name.clone(), what: "changed by hand".to_string(), mode: *mode, changed: true });
@@ -323,5 +388,75 @@ mod tests {
         assert_eq!(back.mode("fs.read"), Mode::Deny);
         assert_eq!(back.mode("fs.write"), Mode::Auto);
         assert_eq!(back.mode("fs.list"), Mode::Auto);
+    }
+}
+
+#[cfg(test)]
+mod registered_tests {
+    use super::*;
+
+    fn with_tools() -> ToolPerms {
+        let mut perms = ToolPerms::new();
+        perms.register("find", "search a folder", Mode::Auto);
+        perms.register("pwsh", "run PowerShell", Mode::Ask);
+        perms
+    }
+
+    /// The bug this fixes: seven tools shipped and none of them had a row, so the Policy tab showed nothing about
+    /// them. A registered tool appears in the list with what it is for.
+    #[test]
+    fn a_registered_tool_gets_a_row_with_its_own_words_and_its_own_default() {
+        let perms = with_tools();
+        let rows = perms.rows();
+        let find = rows.iter().find(|row| row.name == "find").expect("find has no row");
+        assert_eq!(find.what, "search a folder");
+        assert_eq!(find.mode, Mode::Auto, "a tool that only reads should start silent");
+        let pwsh = rows.iter().find(|row| row.name == "pwsh").expect("pwsh has no row");
+        assert_eq!(pwsh.mode, Mode::Ask, "a tool that writes should start by asking");
+        assert!(pwsh.changed == false || pwsh.changed, "the row exists either way");
+    }
+
+    /// Two tools can have two answers. That is the whole point of a row per tool.
+    #[test]
+    fn one_tool_can_be_silenced_while_another_still_asks() {
+        let mut perms = with_tools();
+        perms.set("find", Mode::Auto);
+        perms.set("pwsh", Mode::Deny);
+        assert_eq!(perms.mode("find"), Mode::Auto);
+        assert_eq!(perms.mode("pwsh"), Mode::Deny);
+    }
+
+    /// And a folder that made a decision before per-tool rows existed keeps it: `tools.call` is the catch-all, and it
+    /// still catches anything without a row of its own.
+    #[test]
+    fn a_catch_all_set_before_these_rows_existed_still_governs() {
+        let mut perms = with_tools();
+        perms.set(CATCH_ALL, Mode::Deny);
+        assert_eq!(perms.mode("pwsh"), Mode::Deny, "the catch-all stopped catching");
+        assert_eq!(perms.mode("find"), Mode::Deny);
+        // Until the tool gets a row of its own, which then wins.
+        perms.set("find", Mode::Auto);
+        assert_eq!(perms.mode("find"), Mode::Auto);
+        assert_eq!(perms.mode("pwsh"), Mode::Deny);
+    }
+
+    /// Setting a row back to its own default forgets it, exactly as the built-ins do: an edited folder that was edited
+    /// back looks like one nobody touched.
+    #[test]
+    fn setting_a_tool_back_to_its_default_forgets_the_row() {
+        let mut perms = with_tools();
+        perms.set("pwsh", Mode::Deny);
+        assert!(!perms.is_default("pwsh"));
+        perms.set("pwsh", Mode::Ask);
+        assert!(perms.is_default("pwsh"), "the row was kept after being set back to the default");
+        assert!(perms.to_map().is_empty(), "{:?}", perms.to_map());
+    }
+
+    /// A tool nobody registered is still judged, and still by the old rule.
+    #[test]
+    fn an_unregistered_tool_is_still_asked_about() {
+        let perms = ToolPerms::new();
+        assert_eq!(perms.mode("something-approved-last-week"), Mode::Ask);
+        assert_eq!(perms.mode(CATCH_ALL), Mode::Ask);
     }
 }

@@ -1469,6 +1469,44 @@ and the one row that is a reversal, is in spec §8.2zs; this entry is the list o
 - **No tool has been through the red team.** `crates/tools` has its own tests, including the escapes, but `shot` and
   `pwsh` are the first tools whose authority is *outside* the folder and they deserve a pass in `spec/RED-TEAM.md`.
 
+## O-28. The seven tools had no rows on the Policy tab — **fixed in 2.1.2**
+
+**Asked** 2026-12-13, after 2.1.1 shipped: *"why do i not see them in policy?"*
+
+**What was wrong.** Two things, and the second is why the first mattered.
+
+- `ToolPerms::rows()` returned the fixed built-ins plus the rows somebody had changed. Nothing else had a row, so
+  `px-find`, `px-edit`, `px-run`, `px-pwsh`, `px-shot`, `px-pull` and `px-push` appeared nowhere on the Policy tab —
+  and since a mode can only be changed on a row that is shown, there was no way to give one a row. The list was
+  showing configuration while calling itself policy.
+- Even with rows, the gate judged every program by the route it arrived on. `POST /px1/tools/call` has one name, so
+  one row governed all seven tools, and `pwsh: deny` beside `find: auto` would have been two entries with one answer.
+
+**What was done.** `register(name, what, default)` is called from `crates/app/src/main.rs` with the manifests the tool
+host actually started; `rows()` lists registered tools with their manifests' summaries, seeding `read` tools at
+`auto` and `write` tools at `ask`. The server reads the `tool` field out of the call body and asks about that name,
+falling back to `tools.call` when the body has none. `tools.call` stays as the catch-all so a folder that once said
+"no tool runs unasked" keeps saying it. A refusal now names the tool (`pwsh is set to deny`) rather than the route.
+`set()` compares against what the tool would do with no row, not against its bare default, so `find: auto` under a
+`deny` catch-all is a stored decision rather than a no-op.
+
+Tested in `crates/core/src/perm.rs` (four cases: registered rows and their defaults, two tools with two answers, a
+catch-all still governing, a row set back being forgotten), in `crates/server/tests/server.rs`
+(`two_tools_can_have_two_answers_...`), and in `crates/app/src/live.rs`
+(`a_tool_that_is_running_is_a_row_on_the_policy_tab_without_being_touched_first`).
+
+**Still open**
+
+- **No bulk answer.** With seven rows, the first run of a folder asks seven times before it knows what this person
+  wants. "Would you like to run every read tool without asking?" is one question and would be a kindness; it is also
+  one press that grants six things, which is the shape of every mistake this layer exists to prevent. Not built.
+- **A tool that fails to start leaves no row.** Its problem is printed and the row is absent. That is consistent —
+  there is nothing to permit — but a person looking for `pwsh` after a failed approval will not find it, and the line
+  explaining why scrolled past in the console.
+- **Row order is manifest order.** The seven tools appear after the built-ins in the order the host listed them, which
+  is alphabetical today and is not a promise. Grouping by what a tool touches (reads first, then writes) would read
+  better and is a presentation change nobody has asked for.
+
 **2.1.1 exists for one line.** The `process` and `shell` modules' test imports were `use super::*` above tests that are
 all `#[cfg(unix)]`, so on Windows the import was unused and `-D warnings` made it an error: the Linux job was green and
 the Windows job failed. The shipped binaries were unaffected — a test-only import cannot change a build — so 2.1.0's

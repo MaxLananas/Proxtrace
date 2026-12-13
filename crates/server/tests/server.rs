@@ -1478,3 +1478,29 @@ fn a_long_argument_is_shortened_with_an_ellipsis() {
     let _ = waiting.join().unwrap();
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// 2.1.1. A tool call is judged by the name of the tool, so two tools can have two answers. Before this, every
+/// program shared one row and the seven tools that shipped in 2.1.0 had no row at all.
+#[test]
+fn two_tools_can_have_two_answers_because_the_gate_asks_about_the_tool_by_name() {
+    let host = FakeHost::with(FIND);
+    let (server, key, _lines, base, _root) = server_with("perm_per_tool", read_write_policy(), host);
+    let (mut server, _desk) = permitting(server, ToolPerms::new());
+    {
+        let held = server.perms();
+        let mut perms = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // `find` runs without asking and `pwsh` is refused outright: one row each, and the two disagree.
+        perms.set("find", Mode::Auto);
+        perms.set("pwsh", Mode::Deny);
+    }
+    let allowed = call_body("find", "grep", serde_json::json!({ "text": "TODO" }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &allowed, NOW, "t1"), NOW);
+    assert_eq!(response.status, 200, "find was caught by a rule about pwsh: {:?}", body_of(&response));
+
+    let refused = call_body("pwsh", "run", serde_json::json!({ "command": "Get-Location" }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &refused, NOW, "t2"), NOW);
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    let said = body_of(&response).to_string();
+    assert!(said.contains("pwsh is set to deny"), "the refusal named the route rather than the tool: {}", said);
+    std::fs::remove_dir_all(&base).ok();
+}

@@ -1044,9 +1044,21 @@ pub fn gate(
         return None;
     }
     let tool = tool_for(path)?;
+    // A tool call is judged by the name of the tool, not by the route it arrived on. Until 2.1.0 every program shared
+    // the `tools.call` row, which meant a person could not let `find` run unasked while `pwsh` still asked — and the
+    // seven tools that shipped in 2.1.0 appeared nowhere on the Policy tab because nothing ever looked them up.
+    let judged = if tool == proxtrace_core::perm::CATCH_ALL {
+        let body: Value = serde_json::from_slice(&checked.parsed.body).unwrap_or(Value::Null);
+        body.get("tool").and_then(|v| v.as_str()).map(|v| v.to_string())
+    } else {
+        None
+    };
     let mode = {
         let perms = perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        perms.mode(tool)
+        match &judged {
+            Some(name) => perms.mode(name),
+            None => perms.mode(tool),
+        }
     };
     // O-14's rule, and the one thing that did not merge: a request that carries `expect` is a request to take a folder
     // and everything in it. It asks, whatever the row says. "with my consent" and "while I am out" are different
@@ -1060,8 +1072,10 @@ pub fn gate(
     match mode {
         Mode::Auto => None,
         Mode::Deny => Some(permission_refusal(
-            tool,
-            &format!("{} is set to deny, so this did not run", tool),
+            // Named as the tool the agent called, not as the route it arrived on: "tools.call is set to deny" tells a
+            // person nothing about which row to change.
+            judged.as_deref().unwrap_or(tool),
+            &format!("{} is set to deny, so this did not run", judged.as_deref().unwrap_or(tool)),
             "the person at the window can change this on the Policy tab",
             now_ms,
             &checked.id,
