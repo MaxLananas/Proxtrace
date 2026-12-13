@@ -4,7 +4,7 @@
 //! measures a terminal, waits for a key, or knows what time it is: given the same view, size and tick it produces
 //! the same bytes, which is what makes the layout testable at all.
 
-use crate::cells::{self, fit, width};
+use crate::cells::{self, fit};
 use crate::frame::Frame;
 use crate::layout::{breakpoint, can_draw, Breakpoint, Size};
 use crate::marquee;
@@ -740,11 +740,6 @@ pub fn body_height(size: Size) -> usize {
 /// The width the current tab leaves for one row's text, so the app can tell whether something will be cut.
 pub fn visible(text: &str, room: usize) -> String {
     fit(text, room)
-}
-
-#[allow(dead_code)]
-fn cell_width(text: &str) -> usize {
-    width(text)
 }
 
 #[cfg(test)]
