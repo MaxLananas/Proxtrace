@@ -350,6 +350,17 @@ CI has produced bytes. A release published without a signed manifest is not one 
 > manifest, it stops at the window before every call, and the question names the command — `run pwsh: Remove-Item …` —
 > rather than the word "pwsh". Its environment is whitelisted, because `$env:SECRET` is not part of a workspace.
 >
+> **An agent connects with a client, not with an essay.** `proxtrace guide` prints the whole protocol for the agent —
+> the seven-line canonical string, the blake3 body hash, the headers, the clock, every endpoint, and what each refusal
+> means — and `proxtrace guide --write` leaves that text in the folder as `AGENTS.md`. The release archive also carries
+> `clients/proxtrace_agent.py`: the same document as a program, on Python 3 and one pip package (`blake3`), which makes
+> a key, asks a person for the pairing code, keeps the session id and makes signed requests.
+>
+> **Every run starts unpaired.** A folder does not remember that an agent was in it; the code on the screen is read
+> once per session, and the only thing left behind afterwards is the agent's name, so the next note can say "you were
+> here before". What that costs is one paste per run, and what it buys is that nobody is ever let in by a decision they
+> made yesterday and cannot see.
+>
 > **Approving a tool approves one program.** Tools live beside `proxtrace.exe`; a program that no person has approved
 > with `proxtrace tool PATH --trust` does not start and is not offered to an agent. That is also why the pack is seven
 > programs rather than one with subcommands: approving `edit` must not approve `pwsh`.

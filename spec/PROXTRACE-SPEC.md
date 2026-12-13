@@ -1052,9 +1052,10 @@ program and its arguments come out of a table in `px-run`'s source, chosen by wh
 pass that becomes part of the command line. It is still exec in the way that matters — a test suite runs the project's
 code — so it takes `write` access and it asks.
 
-**`pwsh` is the honest exception.** Arbitrary code, with the person's rights, able to leave the folder. Three things
-make it usable rather than a hole: the manifest says so in one line, the call stops at the window by default, and the
-question names the command (`run pwsh: Remove-Item -Recurse -Force ./src`) rather than the word "pwsh". The environment
+**`pwsh` is the honest exception.** Arbitrary code, with the person's rights, able to leave the folder. Four things
+make it usable rather than a hole: the manifest says so in one line, the call stops at the window by default, the
+question names the command (`run pwsh: Remove-Item -Recurse -Force ./src`) rather than the word "pwsh", and since
+2.2.0 the agent has to say what that command does before anybody is asked (§8.2zzb). The environment
 is whitelisted, because `$env:AWS_SECRET_ACCESS_KEY` is not part of a workspace. Its `cwd` is still admitted through the
 folder line, and a `cwd` outside is refused — the one part of the promise a shell can still be held to.
 
@@ -1413,7 +1414,7 @@ should have been per *folder*, and the policy, which was already right:
 
 | what | was | is |
 | --- | --- | --- |
-| remembered agent | `paired.yaml` | `workspaces/<hash16>/paired.yaml` |
+| remembered agent | `paired.yaml` | `workspaces/<hash16>/paired.yaml` — and since 2.2.0 a name only, in `last-agent.yaml`; see 8.2zza |
 | session record | `audit/session.jsonl` | `audit/<hash16>/session.jsonl` |
 | journal | `journal/` | gone |
 
@@ -1687,6 +1688,70 @@ itself, then answers calls. Any language, no compile step in this project, and n
    *changed since approval*. The approval list holds hashes beside paths for exactly this reason.
 4. **Approved programs start with every session**, with no flags anywhere. That is what makes a session opened by
    double-clicking have tools: the folder is the list, and the approvals decide what runs.
+
+### 8.2zza An admission lasts one run (2.2.0)
+
+**What changed.** A session starts unpaired, every time, whether or not this folder has admitted an agent before. The
+pairing file is no longer read to decide who is in.
+
+**Why.** It was read that way until 2.2.0, and the consequence was a folder that quietly stayed open across restarts.
+The escape was the `F` key, which is fine once somebody knows it exists and useless to everybody else: a person who
+reopens yesterday's workspace has no reason to go looking for a key that means "take this back", because nothing on
+the screen says anything was given. An admission that outlives the run it was granted in is an admission the person
+did not make.
+
+**What survives, and what does not.** The *name* survives, in `workspaces/<hash16>/last-agent.yaml`, and nothing else —
+so the note handed to the next agent can still say "you were here before; the session id is new", which is the one
+sentence that helps a returning agent whose last signature has stopped verifying. The file the old build wrote,
+`paired.yaml` (a name and a public key, in a file that reads as permission), is read once as a fallback for that name
+and then deleted the first time this build writes the name down. The startup line says `pairing: unpaired, as every
+run starts; NAME was here last time and has to ask again`, and the word `paired:` no longer appears in it at all.
+
+**The cost, said out loud.** One paste per run. A person who restarts the app ten times a day pairs ten times. That is
+the trade the person made when they said the F key was not findable: correctness that needs a ritual beats a
+convenience that needs a keypress nobody knows.
+
+### 8.2zzb A shell call says what it does, and the question repeats it (2.2.0)
+
+`pwsh run` now requires `explain`: one sentence in the agent's own words about what the command does. Two places
+enforce it, deliberately.
+
+- **Before the question is raised.** An unexplained call is refused with `px1.pwsh.no_explanation` and a hint naming
+  the argument, so nobody is shown `run pwsh: Remove-Item -Recurse .` and left to work out the consequences. An ask
+  that requires the person to do the thinking is an ask that teaches them to press `y` without reading.
+- **In the tool, before it starts a shell.** The same code, so a call made by hand through `proxtrace tool --call` is
+  refused for the same reason and with the same word. The manifest also marks the argument `required`, so an agent
+  that reads the tool once knows before it calls.
+
+The question is two lines when there is an explanation: the command, then `it says: …`. The second line is marked as
+the agent's claim because that is what it is — the app has not checked it and cannot — and it costs the body one row
+rather than overwriting anything. A command also gets more of the question than a path does (160 characters rather
+than 72): `Remove-Item -Recurse .\build -Force -ErrorAction Stop` is already past the old limit, and a command cut in
+the middle is a command nobody can judge.
+
+### 8.2zzc The brief and the client (2.2.0)
+
+**The gap.** The note handed over at pairing said *that* every request is signed and never *what over*. The first
+thing an agent did with it was ask the person which bytes are signed, which is a question the person cannot answer,
+and the protocol existed in one place: `auth::canonical`, in Rust.
+
+**Two answers, both shipped.** `clients/proxtrace_agent.py` is the agent's side as a program — keygen, pair, hello,
+read, list, call, tool — in one file, on Python 3.8 and `blake3` and nothing else; Ed25519 is the RFC 8032 reference
+in sixty lines rather than a second dependency, because an agent asked to install two packages will read the
+document instead of connecting. `proxtrace guide` is the same thing as prose: the seven canonical lines in order, the
+hex blake3 of the body, base64, the six headers, the thirty second clock and the two minute nonce window, every
+endpoint with its body, what each refusal means, and a short list of what to check when a signature is refused.
+`--write` leaves it in the folder as `AGENTS.md`, `--address` names the address it was printed for.
+
+**Why both.** The client is for the agent that can run code, and the prose is for the agent that cannot, or will not,
+or would rather read forty lines than trust a script. Neither is optional: a document with no implementation drifts,
+and an implementation with no document cannot be checked by the person reading over the agent's shoulder.
+
+**What keeps them true.** `crates/app/tests/agent_client.rs` pairs the shipped client with the real program through
+the real signing code — a wrong canonical string, a wrong encoding, a wrong header or a wrong key derivation turns
+that test red — and it skips out loud where python or `blake3` is missing rather than passing silently. Both
+documents' `px1.` codes are checked against `wire::codes::ALL`, which exists so that a document naming a code nothing
+sends fails a test (O-21's rule, extended to the second document).
 
 ### 8.3 Custom tools: declarative, hot-reloadable, no compile step
 

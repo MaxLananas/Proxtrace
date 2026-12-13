@@ -1469,6 +1469,69 @@ and the one row that is a reversal, is in spec §8.2zs; this entry is the list o
 - **No tool has been through the red team.** `crates/tools` has its own tests, including the escapes, but `shot` and
   `pwsh` are the first tools whose authority is *outside* the folder and they deserve a pass in `spec/RED-TEAM.md`.
 
+## O-29. A workspace stayed open between runs — **fixed in 2.2.0**
+
+**Asked** 2026-12-13: *"when reopening a workspace in a new session always start unpaired. people wouldnt catch the f
+to unpair"*
+
+**What was wrong.** The pairing file was read at startup, so a folder that had admitted an agent kept admitting it
+across restarts. The only way to take it back was `F` on the session tab — a key that has to be known about before it
+can be looked for, and one that nothing on screen advertises. So a person who reopened yesterday's workspace was
+running a session they had not agreed to, and had no way to notice.
+
+**What was done.** Every run builds an empty room. The old file is no longer consulted for admission at all; what it
+held is reduced to a name in `workspaces/<hash16>/last-agent.yaml`, used only to word the note handed to the next agent
+("you were here before; the session id is new"), and the admission-shaped `paired.yaml` is deleted the first time this
+build writes the name down. The startup line reads `pairing: unpaired, as every run starts; NAME was here last time and
+has to ask again`.
+
+**The cost, which is real.** One paste per run. Somebody who restarts the app ten times a day pairs ten times.
+
+**Still open**
+
+- **Nothing distinguishes a restart from a crash.** Both start unpaired, which is right, but a session that died
+  halfway through a long job comes back with the agent locked out and no note about what it was doing.
+- **The name is not verified.** `last-agent.yaml` records whatever name the agent asked for last time, so a note that
+  says "you were here before" is repeating a claim rather than making one. It is not a permission, so this is cosmetic
+  — but the sentence reads more confidently than the file deserves.
+- **`F` still exists and is still unfindable.** Unpairing mid-session is a real need (a person wants the agent out
+  now), and the key for it is unchanged because the guides were not to be touched. A visible "unpair" row on the
+  session tab would be the honest fix.
+
+## O-30. The agent was told to sign and not what over — **fixed in 2.2.0**
+
+**Asked** 2026-12-13: *"make the documentation or a client for the agents to use to connect. or explain in the prompt
+etc. whatever it is do it."*
+
+**What was wrong.** The handoff note said every request is signed and never said what over. The canonical string, the
+blake3 body hash, the header names, the base64, the thirty-second clock and the two-minute nonce window lived in
+`crates/core/src/auth.rs` and nowhere else. An agent with the note and no repository had two moves: guess, or ask the
+person — and the person cannot answer, which turned the first ten minutes of every session into a conversation about
+a protocol neither party could recite.
+
+**What was done.** Both halves, because either alone is a half.
+
+- `clients/proxtrace_agent.py` — keygen, pair, hello, read, list, call, tool. One file, Python 3.8, `blake3` only;
+  Ed25519 is the RFC 8032 reference included inline. It keeps the session id beside the key so it is typed once per
+  session, and it asks the person for the code on stdin rather than taking it as an argument by default.
+- `proxtrace guide [--address URL] [--write] [--into DIR]` — the same thing in prose, with every endpoint and every
+  refusal code, and `--write` leaves it in the folder as `AGENTS.md`.
+- The handoff note now points at both instead of half-describing signing.
+- `clients/` travels in the release archive.
+- `crates/app/tests/agent_client.rs` pairs the shipped client against the real program through the real signing code.
+
+**Still open**
+
+- **One dependency is still one dependency.** `pip install blake3` is a wheel on most platforms and a compile on a
+  few. A pure-Python blake3 is the obvious next step and is a hundred and fifty lines of someone else's reference code;
+  it was not worth putting in the same file as the protocol before anybody has asked for it.
+- **No client in any other language.** Everything here is Python, which is the lowest common denominator of "an agent
+  can run this", and it is not the lowest common denominator of "an agent is written in this".
+- **The guide is not a conformance suite.** It says what to do; nothing checks that a third-party client did it except
+  the server, which answers 401 without saying which line was wrong (deliberately — the alternative is a probe oracle).
+- **`AGENTS.md` is written only when asked.** A person has to think of `--write`. Writing it into every folder at
+  pairing time would be friendlier and would also put a file in somebody's repository that they did not ask for.
+
 ## O-28. The seven tools had no rows on the Policy tab — **fixed in 2.1.2**
 
 **Asked** 2026-12-13, after 2.1.1 shipped: *"why do i not see them in policy?"*

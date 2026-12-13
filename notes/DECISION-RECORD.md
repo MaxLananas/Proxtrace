@@ -3777,3 +3777,62 @@ what the tool would do with no row of its own — computed by removing the row a
 a `deny` catch-all is stored, and a change to `auto` with no catch-all still leaves the file as clean as it was.
 
 This is one line different and it is the difference between a setting and an illusion.
+
+## Part 57 — the other side of the connection (2.2.0)
+
+### D-205. An admission lasts one run, and the name is the only thing left behind
+
+A folder remembered the agent it had admitted, and the file was read back on the next start. That is a reasonable
+thing for a settings file to do and the wrong thing for a permission to do: the person who reopened yesterday's
+workspace did not decide to let anybody in today, and nothing on the screen said anybody was in. The way back was `F`,
+which works exactly once — the once where somebody already knows it exists.
+
+So the room starts empty, every run, and the file that used to say "this agent may come back" now says only "this is
+who was here last". That distinction is the whole decision: the *name* is useful, because the note handed to the next
+agent can say "you have been here before and the session id has changed", which is the sentence that saves a returning
+agent the twenty minutes it would otherwise spend on a `401` it cannot explain. The *public key* in the same file was
+never the problem either — but a file that looks like an admission is a file somebody will wire back into the decision
+one day, so it is deleted at the first write and `last-agent.yaml` holds a name and nothing else.
+
+The cost is a paste per run, and it is deliberately taken. A ritual that is visible beats a convenience that depends
+on knowing a key. The startup line says `pairing: unpaired, as every run starts; NAME was here last time and has to
+ask again` — not `paired:` — because the word a person greps for should not be the word that claims somebody is in.
+
+### D-206. A shell call must say what it does, and the refusal comes before the question
+
+`pwsh` asks every time, which is the right default and not enough on its own: the person being asked was shown
+`run pwsh: Get-ChildItem ..\..` and left to work out what that does. An ask that requires the person to do the
+thinking is an ask that trains them to press `y`.
+
+So `explain` is required, and the refusal happens *before* the desk is asked rather than after: `px1.pwsh.no_explanation`
+goes back to the agent with the argument named, and nobody is interrupted. The tool refuses the same thing with the
+same code when it is called by hand, and the manifest marks the argument required so an agent that reads the tool once
+knows before it calls. Three places, one word — an agent that reads the code once has read the rule.
+
+The question shows both: the command, then `it says: …`. The second line is labelled as the agent's claim because that
+is exactly what it is; the app has not checked it, cannot, and should not appear to have. The claim is the agent's
+words on the wire, carried through untouched apart from being made one line and bounded.
+
+### D-207. Say what is signed, or the note is a riddle
+
+Every request is signed. That sentence was true, was in the handoff note, and left an agent with no move: the canonical
+string lived only in `auth::canonical`, in Rust, on the other machine. The agent's choices were to guess or to ask the
+person, and the person cannot answer either.
+
+`proxtrace guide` is the answer in prose and `clients/proxtrace_agent.py` is the answer as a program. Both, not one:
+a document with no implementation drifts from the code, and an implementation with no document is a thing the person
+looking over the agent's shoulder cannot check. The client is deliberately one file with one dependency — Ed25519 is
+the RFC 8032 reference in sixty lines rather than a second package — because the friction of installing things is
+measured in agents that give up and read instead, and reading was the thing that was failing.
+
+The test that keeps them honest does not check that the client does what the client says. It pairs the shipped client
+with the real program through the real signing code and reads a file back: any drift in the canonical string, the
+base64, the headers or the key derivation turns it red. It skips — out loud, with the reason — on machines without
+python or `blake3`, because a test that fails for a reason that is not about the code is a test that gets muted.
+
+### D-208. The two documents share one list of codes
+
+O-21 established that a note telling an agent to act on a code the program never sends is a note that sends the agent
+looking for a refusal that never comes, and fixed it for one document. There are two now, so `wire::codes::ALL` exists
+as the single list both are checked against: a code added to the module and not to the list fails the documents' tests,
+and a document naming a code that is not in the list fails the same way.
