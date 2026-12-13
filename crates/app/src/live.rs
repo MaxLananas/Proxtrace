@@ -272,6 +272,9 @@ impl Live {
     /// Everything that has to happen between two frames: notices from the wire, events from the tunnel, and new
     /// lines in the record.
     pub fn pump(&mut self) {
+        let expired = self.host.lock().unwrap_or_else(|p| p.into_inner()).expire();
+        if expired { self.revoke_host(); }
+
         // A hint is a moment, not a mode: after a few seconds the keys come back to the line. Unless somebody is
         // typing, in which case the line is theirs and it stays until they finish.
         if self.typing.is_none() {

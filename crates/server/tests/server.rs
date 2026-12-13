@@ -1637,3 +1637,24 @@ fn host_always_asks_and_signed_command_returns_real_output() {
     }
     std::fs::remove_dir_all(base).ok();
 }
+
+#[test]
+fn host_full_mode_bypasses_asks_but_not_revocation_or_privilege() {
+    let (mut server, key, base, _) = server_for("host-auto", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(30, false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "auto-stale");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    let deny = AskDesk::always(Answer::Deny);
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_none());
+    host.lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(30, false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "auto-real");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_none());
+    let response = server.answer(checked, NOW);
+    assert_eq!(response.status, if proxtrace_platform::controlled::elevated().unwrap() { 403 } else { 200 });
+    host.lock().unwrap().revoke();
+    std::fs::remove_dir_all(base).ok();
+}

@@ -4,7 +4,8 @@ use proxtrace_platform::controlled::{self, Controlled, Outcome};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use proxtrace_core::access::{Grant, Lease, Capability, Rule};
 
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -63,7 +64,7 @@ impl Job {
 
 #[derive(Default)]
 pub struct Host {
-    enabled: bool,
+    lease: Option<Lease>,
     stopped: bool,
     generation: u64,
     next: u64,
@@ -71,14 +72,26 @@ pub struct Host {
 }
 impl Host {
     pub fn grant(&mut self) -> Result<(), &'static str> {
+        self.activate(Grant::supervised(900, "exec", false)?)
+    }
+    pub fn activate(&mut self, grant: Grant) -> Result<(), &'static str> {
         if self.stopped { return Err("emergency stop is terminal; open a new session"); }
-        self.generation += 1;
-        self.enabled = true;
+        // Elevated execution remains unavailable, independently of the requested profile.
+        if grant.elevated { return Err("elevated execution is not implemented"); }
+        let lease = Lease::new(grant, Instant::now())?;
+        self.revoke();
+        self.lease = Some(lease);
         Ok(())
     }
-    pub fn ticket(&self) -> Option<u64> { if self.enabled && !self.stopped { Some(self.generation) } else { None } }
+    pub fn rule(&self) -> Rule {
+        self.lease.as_ref().filter(|l| l.active(Instant::now())).map(|l| l.grant.rule(Capability::Execute)).unwrap_or(Rule::Deny)
+    }
+    pub fn ticket(&self) -> Option<u64> { if self.rule() != Rule::Deny && !self.stopped { Some(self.generation) } else { None } }
+    pub fn expire(&mut self) -> bool {
+        if self.lease.as_ref().is_some_and(|l| !l.active(Instant::now())) { self.revoke(); true } else { false }
+    }
     pub fn revoke(&mut self) {
-        self.enabled = false;
+        self.lease = None;
         self.generation += 1;
         self.cancel();
     }
@@ -95,8 +108,10 @@ impl Host {
         let result = Arc::new(Mutex::new(None));
         let worker_cancel = cancel.clone();
         let worker_result = result.clone();
+        let remaining = self.lease.as_ref().map(|l| l.remaining(Instant::now())).unwrap_or_default();
+        let timeout = Duration::from_millis(spec.timeout_ms).min(remaining);
         std::thread::spawn(move || {
-            let outcome = process.wait(&worker_cancel, Duration::from_millis(spec.timeout_ms));
+            let outcome = process.wait(&worker_cancel, timeout);
             let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             let audit_ok = kernel.lock().unwrap_or_else(|p| p.into_inner()).note(at, "host.command.finished", &format!("job={}; code={:?}; cancelled={}; timeout={}", id, outcome.code, outcome.cancelled, outcome.timed_out)).is_ok();
             *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some((outcome, audit_ok));
@@ -112,7 +127,7 @@ impl Host {
                 Some((r, audit_ok)) => json!({"audit_completion":audit_ok,"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
             }
         });
-        json!({"execution_enabled":self.enabled,"emergency_stopped":self.stopped,"scope":"current-user-outside-workspace","approval":"every-command","persistent":false,"admin":false,"desktop":false,"browser":false,"job":job})
+        json!({"execution_enabled":self.ticket().is_some(),"emergency_stopped":self.stopped,"scope":"current-user-outside-workspace","approval":if self.rule() == Rule::Auto { "automatic" } else { "every-command" },"profile":self.lease.as_ref().filter(|l| l.active(Instant::now())).map(|l| l.grant.profile.name()).unwrap_or("folder"),"remaining_seconds":self.lease.as_ref().map(|l| l.remaining(Instant::now()).as_secs()).unwrap_or(0),"privilege":match controlled::elevated() { Ok(true) => "elevated-execution-disabled", Ok(false) => "standard-user", Err(_) => "unknown-execution-disabled" },"persistent":false,"admin":false,"desktop":false,"browser":false,"job":job})
     }
 }
 impl Drop for Host { fn drop(&mut self) { self.cancel(); } }

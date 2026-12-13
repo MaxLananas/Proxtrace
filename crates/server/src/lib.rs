@@ -56,7 +56,7 @@ pub const PAIR_SESSION: &str = "pair";
 pub struct Prechecked {
     parsed: Parsed,
     id: String,
-    host_ticket: Option<(u64, host::Spec)>,
+    host_ticket: Option<(u64, host::Spec, bool)>,
 }
 
 pub struct Server {
@@ -229,14 +229,16 @@ impl Server {
         }
 
         let host_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/exec" {
-            let generation = self.host.lock().unwrap_or_else(|p| p.into_inner()).ticket();
+            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            let generation = authority.ticket();
+            let automatic = authority.rule() == proxtrace_core::access::Rule::Auto;
             match generation {
                 Some(generation) if self.kernel().state() == proxtrace_core::session::State::Admitted => {
                     let spec = match host::Spec::parse(&parsed.body) {
                         Ok(spec) => spec,
                         Err(_) => return Err(plain(400, "Bad Request", codes::BAD_REQUEST, now_ms)),
                     };
-                    Some((generation, spec))
+                    Some((generation, spec, automatic))
                 }
                 _ => return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)),
             }
@@ -247,7 +249,7 @@ impl Server {
     /// The second half: do the thing. It trusts the request, because it was checked in [`Server::precheck`] and the
     /// gate has already been asked about it.
     pub fn answer(&mut self, checked: Prechecked, now_ms: u64) -> Response {
-        if let Some((ticket, spec)) = checked.host_ticket {
+        if let Some((ticket, spec, _)) = checked.host_ticket {
             let mut kernel = self.kernel();
             if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
             let result = self.host.lock().unwrap_or_else(|p| p.into_inner()).start(ticket, spec, self.kernel.clone());
@@ -1112,7 +1114,8 @@ pub fn gate(
         return None;
     }
     if path == "/px1/host/exec" {
-        let Some((_, spec)) = checked.host_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        let Some((_, spec, automatic)) = checked.host_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        if *automatic { return None; }
         let answer = desk.raise_with("host.exec", &spec.summary(), Some(&spec.explain), now_ms);
         return if answer.is_accept() { None } else {
             Some(permission_refusal("host.exec", &answer.detail("host.exec"), "explicit human approval is required for every command", now_ms, &checked.id))

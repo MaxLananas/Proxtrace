@@ -49,6 +49,7 @@ pub struct Conversation<'a> {
     scroll: usize,
     panels: bool,
     pending_execution: bool,
+    pending_profile: Option<proxtrace_core::access::Grant>,
     approval_scroll: usize,
     approval_id: Option<u64>,
     seen_feed: Vec<(String, String, String)>,
@@ -77,7 +78,7 @@ impl<'a> Conversation<'a> {
             "Proxtrace — conversation sécurisée et actions distantes".into(),
             "Système · Aucun modèle intégré. L’agent doit utiliser chat-v1 (poll/send).".into(),
             "Système · Ne saisissez aucun secret. /help pour les commandes ; Échap pour les panneaux.".into(),
-        ], scroll: 0, panels: false, pending_execution: false, approval_scroll: 0, approval_id: None, seen_feed: Vec::new() }
+        ], scroll: 0, panels: false, pending_execution: false, pending_profile: None, approval_scroll: 0, approval_id: None, seen_feed: Vec::new() }
     }
     fn say(&mut self, text: String) {
         for (index, line) in text.lines().enumerate() {
@@ -91,12 +92,42 @@ impl<'a> Conversation<'a> {
         self.scroll = 0;
         match text {
             "/access" => {
-                let enabled = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).ticket().is_some();
-                self.say(format!("Permissions PC · exécution hors dossier : {} (session seulement, chaque commande demande confirmation).\n/access request-execution : demander l’élargissement ; /access revoke : révoquer et interrompre.\n/stop ou Ctrl-X : arrêt d’urgence de la session.\nLecture/création/modification/suppression hors dossier séparées : non implémentées. Bureau/navigateur/UAC : non implémentés. Outils historiques : permissions indépendantes dans /permissions.", if enabled { "AUTORISÉE" } else { "désactivée" }));
+                let status = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
+                self.say(format!("Permissions PC · {}\n/access full SECONDES : exécution automatique très large ; /access supervised SECONDES : chaque commande demande. Durée 1..14400 s. Confirmer ensuite avec /access confirm-profile.\n/access revoke ou Ctrl-R : révoquer/interrompre ; Ctrl-X : arrêt session. Bureau et UAC non implémentés. Fichiers/réseau/applications accessibles par les commandes, pas une sandbox. Outils historiques indépendants : /permissions.", status));
+            }
+            _ if text.starts_with("/access full ") || text.starts_with("/access supervised ") => {
+                self.pending_execution = false;
+                self.pending_profile = None;
+                let words: Vec<_> = text.split_whitespace().collect();
+                let grant = words.get(2).and_then(|n| n.parse::<u64>().ok()).filter(|_| words.len() == 3)
+                    .ok_or("Indiquez une durée en secondes.")
+                    .and_then(|seconds| if words[1] == "full" { proxtrace_core::access::Grant::full(seconds, false) }
+                        else { proxtrace_core::access::Grant::supervised(seconds, "exec", false) });
+                match grant {
+                    Ok(grant) => {
+                        let automatic = grant.profile == proxtrace_core::access::Profile::Full;
+                        self.pending_profile = Some(grant);
+                        self.say(format!("DANGER · droits du compte hors dossier : fichiers accessibles (secrets compris), création, écrasement, suppression, sessions, réseau et programmes arbitraires. Ce n’est pas une sandbox. Aucun retour arrière garanti. Mode {}. Temporaire, non enregistré ; UAC/bureau dédiés non implémentés. Tapez /access confirm-profile pour activer, /access revoke pour annuler.", if automatic { "AUTOMATIQUE : AUCUNE confirmation par commande" } else { "SUPERVISÉ : confirmation par commande" }));
+                    }
+                    Err(reason) => self.say(format!("Refus · {}", reason)),
+                }
+            }
+            "/access confirm-profile" => {
+                let grant = self.pending_profile.take();
+                let result: Result<(), String> = (|| {
+                    let grant = grant.ok_or("Choisissez d’abord /access full SECONDES ou /access supervised SECONDES.")?;
+                    if proxtrace_platform::controlled::elevated()? { return Err("Relancez sans administrateur ; UAC non implémenté.".into()); }
+                    let mut kernel = self.live.kernel.lock().unwrap_or_else(|p| p.into_inner());
+                    if kernel.state() != proxtrace_core::session::State::Admitted { return Err("Un agent doit être admis.".into()); }
+                    kernel.note(crate::now_ms(), "host.access.grant-intent", &format!("profile={}; seconds={}; volatile; standard user", grant.profile.name(), grant.seconds)).map_err(|e| format!("audit: {:?}", e))?;
+                    self.live.host.lock().unwrap_or_else(|p| p.into_inner()).activate(grant).map_err(str::to_string)
+                })();
+                self.say(match result { Ok(()) => "Profil activé ; durée et mode visibles dans la bannière. Ctrl-R révoque ; Ctrl-X arrête la session.".into(), Err(reason) => format!("Refus · {}", reason) });
             }
             "/access request-execution" => {
+                self.pending_profile = None;
                 self.pending_execution = true;
-                self.say("DANGER · Autoriser un programme donne les droits du compte Windows, au-delà du dossier : lecture de secrets accessibles, création, écrasement, suppression, réseau et lancement de programmes peuvent en découler. Ce n’est pas une sandbox, ni un accès administrateur. Aucun retour arrière garanti.\nPermission temporaire, non enregistrée. Chaque lancement demandera encore une approbation.\nPour confirmer cet élargissement, tapez /access confirm-execution ; /access revoke pour annuler.".into());
+                self.say("DANGER · Autoriser un programme donne les droits du compte Windows, au-delà du dossier : lecture de secrets accessibles, création, écrasement, suppression, réseau et lancement de programmes peuvent en découler. Ce n’est pas une sandbox, ni un accès administrateur. Aucun retour arrière garanti.\nPermission temporaire de 15 minutes, non enregistrée. Chaque lancement demandera encore une approbation.\nPour confirmer cet élargissement, tapez /access confirm-execution ; /access revoke pour annuler.".into());
             }
             "/access confirm-execution" => {
                 let result: Result<(), String> = (|| {
@@ -112,6 +143,7 @@ impl<'a> Conversation<'a> {
             }
             "/access revoke" => {
                 self.pending_execution = false;
+                self.pending_profile = None;
                 self.live.revoke_host();
                 self.say("Permissions PC · Exécution révoquée, interruption demandée. Les effets déjà produits ne sont pas annulés. Les autres outils gardent leurs permissions ; /stop coupe la session.".into());
             }
@@ -172,11 +204,7 @@ impl Panel for Conversation<'_> {
         f.set(0, &format!("\x1b[38;5;173m Proxtrace\x1b[0m  {}  · {}", safe(&v.state), safe(v.agent.as_deref().unwrap_or("en attente d’agent"))));
         f.set(1, &format!(" {} · tunnel {}", safe(&v.workspace), safe(&v.tunnel)));
         let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-        let enabled = host["execution_enabled"].as_bool().unwrap_or(false);
-        let running = host["job"]["state"].as_str() == Some("running");
-        f.set(2, if running { " EXÉCUTION PC EN COURS · Ctrl-X ARRÊT · /access revoke" }
-            else if enabled { " EXÉCUTION PC AUTORISÉE · session · chaque commande demande" }
-            else { " Exécution PC désactivée · /access · Ctrl-X arrêt d’urgence" });
+        f.set(2, &format!(" PC {} · {} · {}s · {} · Ctrl-R rév. Ctrl-X arrêt", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown")));
         let rows: Vec<_> = self.lines.iter().flat_map(|line| wrap(line, w.saturating_sub(2))).collect();
         let count = h - 9;
         let end = rows.len().saturating_sub(self.scroll.min(rows.len().saturating_sub(count)));
@@ -201,7 +229,7 @@ impl Panel for Conversation<'_> {
     }
     fn key(&mut self, key: Key) {
         if key == Key::Emergency { self.live.emergency(); return; }
-        if key == Key::RevokeHost { self.pending_execution = false; self.live.revoke_host(); return; }
+        if key == Key::RevokeHost { self.pending_profile = None; self.pending_execution = false; self.live.revoke_host(); return; }
         if key == Key::Interrupt { self.live.done = true; return; }
         // A pending approval is a modal interaction, never a character in the message draft.
         if self.live.typing.is_some() { self.live.key(key); return; }
