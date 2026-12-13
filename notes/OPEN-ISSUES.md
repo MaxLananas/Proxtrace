@@ -1815,3 +1815,33 @@ change: stage by path, and a version bump stages two paths.
 file, and neither published anything. Both tags remain where they were pushed. **2.2.9** is the first release with the
 ouroboros closed: the check that a build is checkable, and the lock that a build is buildable.
 
+## O-40. Four majors are waiting, and the one that matters verifies releases — **open, deliberately**
+
+**Found** 2026-12-13, as dependabot PR #4 (previously three, #1 to #3, before the bot grouped them). It asks for four
+major bumps in one diff:
+
+| crate | from | to | what it is here |
+|---|---|---|---|
+| `ed25519-dalek` | 2 | 3 | the check that a downloaded binary is ours |
+| `sha2` | 0.10 | 0.11 | hashing in the signing path |
+| `getrandom` | 0.2 | 0.4 | the bytes a token is made of |
+| `windows-sys` | 0.59 | 0.101 | the Windows API the jail and the job object use |
+
+CI fails on it in two of three jobs, which is the correct response to a compile that no longer compiles. **Closed**, and
+recorded here instead of merged, because a bot pull request is the worst possible way to find out that the code which
+decides whether an update is signed by us has changed shape underneath it.
+
+**What a bump actually has to survive.** Not "it compiles" — that it still answers *yes* to the manifests already
+published. `ed25519-dalek` 3 moves to `digest` 0.9 and `block-buffer` 0.12, and `sha2` 0.11 moves with it; the statement
+that is signed is assembled in `proxtrace_tunnel::verify`, so the acceptance test for any upgrade is a real one:
+
+1. Take the published **2.2.9** `latest.json` and its `proxtrace.exe`.
+2. Build the new tree and check that `verify_update_claim` still accepts that manifest against key `04A9 0356`.
+3. Check that it still *rejects* a manifest whose `version` or `blake3` was edited, and one signed by another key.
+4. Only then re-run the 616 tests, and bump `windows-sys` separately, because the Windows-only failures are a
+   different afternoon from the crypto ones.
+
+**Why the bot keeps asking.** `.github/dependabot.yml` groups majors into one pull request on purpose, as information.
+That is still the right setting: a major bump held back is a decision with a date on it, and an `ignore` rule would turn
+"we chose not to" into "we never saw it". Closing the pull request is the reminder; this entry is the plan.
+
