@@ -53,6 +53,7 @@ pub struct Conversation<'a> {
     approval_scroll: usize,
     approval_id: Option<u64>,
     seen_feed: Vec<(String, String, String)>,
+    seen_host_job: String,
 }
 
 /// Never allow remote text or file names to become terminal escape sequences.
@@ -78,7 +79,7 @@ impl<'a> Conversation<'a> {
             "Proxtrace — conversation sécurisée et actions distantes".into(),
             "Système · Aucun modèle intégré. L’agent doit utiliser chat-v1 (poll/send).".into(),
             "Système · Ne saisissez aucun secret. /help pour les commandes ; Échap pour les panneaux.".into(),
-        ], scroll: 0, panels: false, pending_execution: false, pending_profile: None, approval_scroll: 0, approval_id: None, seen_feed: Vec::new() }
+        ], scroll: 0, panels: false, pending_execution: false, pending_profile: None, approval_scroll: 0, approval_id: None, seen_feed: Vec::new(), seen_host_job: String::new() }
     }
     fn say(&mut self, text: String) {
         for (index, line) in text.lines().enumerate() {
@@ -93,21 +94,21 @@ impl<'a> Conversation<'a> {
         match text {
             "/access" => {
                 let status = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-                self.say(format!("Permissions PC · {}\n/access full SECONDES : exécution automatique très large ; /access supervised SECONDES : chaque commande demande. Durée 1..14400 s. Confirmer ensuite avec /access confirm-profile.\n/access revoke ou Ctrl-R : révoquer/interrompre ; Ctrl-X : arrêt session. Bureau Windows : capture/clic/saisie ; UAC non implémenté. Fichiers/réseau/applications accessibles par les commandes, pas une sandbox. Outils historiques indépendants : /permissions.", status));
+                self.say(format!("Permissions PC · {}\n/access full SECONDES : exécution automatique très large ; /access supervised SECONDES [exec=ask,observe=ask,input=ask] : règles par capacité (ask/auto/deny). Durée 1..14400 s. Confirmer ensuite avec /access confirm-profile.\n/access revoke ou Ctrl-R : révoquer/interrompre ; Ctrl-X : arrêt session. Bureau Windows : capture/clic/saisie ; UAC non implémenté. Fichiers/réseau/applications accessibles par les commandes, pas une sandbox. Outils historiques indépendants : /permissions.", status));
             }
             _ if text.starts_with("/access full ") || text.starts_with("/access supervised ") => {
                 self.pending_execution = false;
                 self.pending_profile = None;
                 let words: Vec<_> = text.split_whitespace().collect();
-                let grant = words.get(2).and_then(|n| n.parse::<u64>().ok()).filter(|_| words.len() == 3)
+                let grant = words.get(2).and_then(|n| n.parse::<u64>().ok()).filter(|_| words.len() == 3 || (words.len() == 4 && words[1] == "supervised"))
                     .ok_or("Indiquez une durée en secondes.")
                     .and_then(|seconds| if words[1] == "full" { proxtrace_core::access::Grant::full(seconds, false) }
-                        else { proxtrace_core::access::Grant::supervised(seconds, "exec,observe,input", false) });
+                        else { proxtrace_core::access::Grant::supervised(seconds, words.get(3).copied().unwrap_or("exec,observe,input"), false) });
                 match grant {
                     Ok(grant) => {
                         let automatic = grant.profile == proxtrace_core::access::Profile::Full;
                         self.pending_profile = Some(grant);
-                        self.say(format!("DANGER · droits du compte hors dossier : fichiers accessibles (secrets compris), création, écrasement, suppression, sessions, réseau et programmes arbitraires. Ce n’est pas une sandbox. Aucun retour arrière garanti. Mode {}. Temporaire, non enregistré ; UAC non implémenté ; bureau Windows seulement. Tapez /access confirm-profile pour activer, /access revoke pour annuler.", if automatic { "AUTOMATIQUE : AUCUNE confirmation par commande" } else { "SUPERVISÉ : confirmation par commande" }));
+                        self.say(format!("DANGER · droits du compte hors dossier : fichiers accessibles (secrets compris), création, écrasement, suppression, sessions, réseau et programmes arbitraires. Ce n’est pas une sandbox. Aucun retour arrière garanti. Mode {}. Vérifiez les règles avec /access après activation. Temporaire, non enregistré ; UAC non implémenté ; bureau Windows seulement. Tapez /access confirm-profile pour activer, /access revoke pour annuler.", if automatic { "AUTOMATIQUE : AUCUNE confirmation par commande" } else { "SUPERVISÉ : règles ask/auto/deny sélectionnées" }));
                     }
                     Err(reason) => self.say(format!("Refus · {}", reason)),
                 }
@@ -178,7 +179,8 @@ impl Panel for Conversation<'_> {
                 let mut f = Frame::new(w, h);
                 if w < 48 || h < 12 { f.set(0, "Approbation suspendue : agrandir. Ctrl-X arrêt."); return f; }
                 f.set(0, " APPROBATION PRIORITAIRE — Ctrl-X : arrêt d’urgence");
-                f.rule(1);
+                let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
+                f.set(1, &format!(" {} · {} · {}s · {}", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown")));
                 let text = format!("{}\nDéclaration de l’agent : {}", ask.line(), ask.detail.as_deref().unwrap_or("aucune"));
                 let rows: Vec<_> = text.lines().flat_map(|s| wrap(&safe(s), w - 2)).collect();
                 let visible = h - 5;
@@ -267,6 +269,15 @@ impl Panel for Conversation<'_> {
             if !self.seen_feed.contains(row) { self.say(format!("Action · {} · {} · {}", row.0, row.1, row.2)); }
         }
         self.seen_feed = current;
+        let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
+        if !host["job"].is_null() {
+            let job = &host["job"];
+            let summary = format!("job={} état={} code={} annulé={} délai={} audit={}", job["id"], job["state"], job["code"], job["cancelled"], job["timed_out"], job["audit_completion"]);
+            if summary != self.seen_host_job {
+                self.say(format!("Exécution PC · {} · sorties disponibles par host status (non journalisées)", summary));
+                self.seen_host_job = summary;
+            }
+        }
     }
     fn done(&self) -> bool { self.live.done }
 }

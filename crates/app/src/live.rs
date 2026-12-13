@@ -2582,4 +2582,31 @@ mod tests {
         assert!(host.lock().unwrap().ticket().is_none());
     }
 
+    #[test]
+    fn conversation_full_profile_requires_explicit_confirmation_and_revoke_clears_pending() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("host-full-confirm");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let host = live.host.clone();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        let send = |ui: &mut crate::conversation::Conversation<'_>, text: &str| {
+            for c in text.chars() { ui.key(Key::Character(c)); }
+            ui.key(Key::Enter);
+        };
+        send(&mut ui, "/access confirm-profile");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access full 60");
+        assert!(host.lock().unwrap().ticket().is_none());
+        ui.key(Key::RevokeHost);
+        send(&mut ui, "/access confirm-profile");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access full 60");
+        send(&mut ui, "/access confirm-profile");
+        let elevated = proxtrace_platform::controlled::elevated().unwrap();
+        assert_eq!(host.lock().unwrap().ticket().is_some(), !elevated);
+        if !elevated { assert_eq!(host.lock().unwrap().rule(), proxtrace_core::access::Rule::Auto); }
+        ui.key(Key::Emergency);
+        assert!(host.lock().unwrap().ticket().is_none());
+    }
+
 }
