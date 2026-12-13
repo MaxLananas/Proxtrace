@@ -88,7 +88,7 @@ proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PA
                  [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
                  [--tool TOOL:auto|ask|deny ...] [--no-tool TOOL ...]
                  [--export FILE] [--import FILE]
-    What that folder allows. read, write, delete, delete_tree and env are the capabilities this build enforces.
+    What that folder allows. read, write, delete and env are the capabilities this build enforces.
     --grant PATH[:read]  one path with its own read and write; a folder covers everything inside it. the most
                          specific grant wins, and where none covers a path the --allow rows decide.
     --tool TOOL:ask      what a tool does without being asked: auto runs it, ask waits for a person, deny refuses it

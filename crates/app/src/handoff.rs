@@ -74,8 +74,7 @@ fn body(address: &str, tools: &[(String, String)], local_only: bool, returning: 
     out.push_str("POST /px1/fs/search with {\"needle\": \"text\", \"path\": \"sub/folder\"}   the field is needle, not query\n");
     out.push_str("POST /px1/fs/mkdir with {\"path\": \"sub/folder\"}\n");
     out.push_str("POST /px1/fs/delete with {\"path\": \"file.txt\"}   there is no undo behind this one\n");
-    out.push_str("POST /px1/fs/rmdir with {\"path\": \"sub/folder\"}   one folder, and only while it is empty\n");
-    out.push_str("POST /px1/fs/delete_tree with {\"path\": \"sub/folder\", \"expect\": 7}   a whole folder. expect is the number of entries you believe are below it, and a different number is a refusal; both of these are separately allowed and are refused by default\n");
+    out.push_str("POST /px1/fs/delete with {\"path\": \"sub/folder\", \"expect\": 7}   the folder and everything in it. expect is the number of entries you believe are below it, and a different number is a refusal that names both; without expect a folder is refused with the count it found\n");
     out.push_str("GET /px1/sys/info for the machine this folder is on\n");
     out.push_str("GET /px1/hello to ask where this stands\n");
     out.push_str("GET /px1/self to read what this session allows you: every tool, whether it is allowed, and the version\n");

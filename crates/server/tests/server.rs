@@ -8,7 +8,7 @@ use proxtrace_core::audit::{Chain, VecSink};
 use proxtrace_core::auth::{b64_encode, AgentKey, SignedRequest};
 use proxtrace_core::jail::Jail;
 use proxtrace_core::kernel::{Kernel, Platform};
-use proxtrace_core::perm::ToolPerms;
+use proxtrace_core::perm::{Mode, ToolPerms};
 use proxtrace_core::policy::{Cap, Policy};
 use proxtrace_core::session::State;
 use proxtrace_core::wire::codes;
@@ -850,20 +850,15 @@ fn a_deleted_file_is_gone_from_the_disk_and_stays_gone() {
     std::fs::remove_dir_all(&base).ok();
 }
 
-/// O-8. The two folder deletes on the wire, which is where an agent meets them: `fs/rmdir` for an empty folder, and
-/// `fs/delete_tree` with the count that is the whole of its safety.
+/// O-14. One delete on the wire, and the count is the whole of the difference between a file and a folder.
 #[test]
-fn a_folder_can_be_removed_empty_and_a_tree_only_when_the_count_matches() {
+fn one_delete_takes_a_file_and_a_folder_only_when_the_count_matches() {
     let base = temp_root("folders");
     let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
     let key = AgentKey::from_seed(&[9u8; 32]);
     let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
     let (notices, _inbox) = std::sync::mpsc::channel();
-    let policy = Policy::deny_all()
-        .allowing(Cap::Read)
-        .allowing(Cap::Write)
-        .allowing(Cap::Delete)
-        .allowing(Cap::DeleteTree);
+    let policy = Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Delete);
     let mut server = saying_yes(Server::new(
         kernel_over(&root, policy),
         room,
@@ -872,48 +867,76 @@ fn a_folder_can_be_removed_empty_and_a_tree_only_when_the_count_matches() {
         Box::new(FakeHost::default()),
     ));
     let ws = std::path::Path::new(&root);
-    std::fs::create_dir_all(ws.join("empty")).unwrap();
     std::fs::create_dir_all(ws.join("demo/deeper")).unwrap();
     std::fs::write(ws.join("demo/one.md"), b"one").unwrap();
     std::fs::write(ws.join("demo/deeper/two.md"), b"two").unwrap();
+    std::fs::write(ws.join("solo.md"), b"solo").unwrap();
 
-    let body = serde_json::to_vec(&serde_json::json!({ "path": "empty" })).unwrap();
-    let response = server.handle(&envelope(&key, "POST", "/px1/fs/rmdir", &body, NOW, "r1"), NOW);
+    // A file needs nothing but its path, and the answer is the bytes.
+    let body = serde_json::to_vec(&serde_json::json!({ "path": "solo.md" })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &body, NOW, "r0"), NOW);
     assert_eq!(response.status, 200, "{:?}", body_of(&response));
-    assert!(!ws.join("empty").exists(), "the empty folder is still there");
+    assert_eq!(body_of(&response)["result"]["bytes"], 4);
+    assert!(!ws.join("solo.md").exists());
 
-    // A tree delete without a number is a bad request, not a guess: "delete whatever is there" is the request this
-    // endpoint exists to refuse.
+    // A folder without a number is a refusal that hands the number back — not a guess, and not a 400: the caller asked
+    // a reasonable question and the answer is a count.
     let blind = serde_json::to_vec(&serde_json::json!({ "path": "demo" })).unwrap();
-    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &blind, NOW, "r2"), NOW);
-    assert_eq!(response.status, 400, "{:?}", body_of(&response));
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &blind, NOW, "r2"), NOW);
+    assert_eq!(response.status, 409, "{:?}", body_of(&response));
+    assert_eq!(body_of(&response)["error"]["code"], "px1.fs.expect");
+    assert!(ws.join("demo/one.md").exists(), "a refused act deleted something");
 
     let wrong = serde_json::to_vec(&serde_json::json!({ "path": "demo", "expect": 1 })).unwrap();
-    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &wrong, NOW, "r3"), NOW);
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &wrong, NOW, "r3"), NOW);
     assert_eq!(response.status, 409, "{:?}", body_of(&response));
     assert_eq!(body_of(&response)["error"]["code"], "px1.fs.count_mismatch");
     assert!(ws.join("demo/one.md").exists(), "a refused act deleted something");
 
     let right = serde_json::to_vec(&serde_json::json!({ "path": "demo", "expect": 3 })).unwrap();
-    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &right, NOW, "r4"), NOW);
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &right, NOW, "r4"), NOW);
     assert_eq!(response.status, 200, "{:?}", body_of(&response));
     assert_eq!(body_of(&response)["result"]["files"], 2);
-    assert_eq!(body_of(&response)["result"]["folders"], 1);
+    assert_eq!(body_of(&response)["result"]["folders"], 2);
     assert!(!ws.join("demo").exists(), "the folder is still there");
     std::fs::remove_dir_all(&base).ok();
 }
 
-/// The row is its own row: a person who allowed `delete` has not allowed a folder to go, and the code says which.
+/// The one thing that did not merge: a request that carries a count is a request to take a folder, and it asks the
+/// person even when the row is set to `auto`. "With my consent" and "while I am out" are different promises.
 #[test]
-fn a_tree_delete_is_refused_by_its_own_row_and_not_by_delete() {
-    let (mut server, key, base, _root) = server_for(
-        "tree-row",
-        Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Delete),
-    );
-    let body = serde_json::to_vec(&serde_json::json!({ "path": ".", "expect": 3 })).unwrap();
-    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete_tree", &body, NOW, "t1"), NOW);
+fn a_folder_delete_asks_even_when_the_row_says_auto() {
+    let base = temp_root("folders-ask");
+    let root = std::fs::canonicalize(base.join("ws")).unwrap().to_string_lossy().to_string();
+    let key = AgentKey::from_seed(&[7u8; 32]);
+    let room = PairingRoom::already_paired("test agent".to_string(), key.public_bytes());
+    let (notices, _inbox) = std::sync::mpsc::channel();
+    let policy = Policy::deny_all().allowing(Cap::Read).allowing(Cap::Write).allowing(Cap::Delete);
+    // The row says auto, and the person at the desk says no. A folder still does not go, which is the proof it asked.
+    let mut perms = ToolPerms::new();
+    perms.set("fs.delete", Mode::Auto);
+    let server = Server::new(
+        kernel_over(&root, policy),
+        room,
+        SESSION,
+        notices,
+        Box::new(FakeHost::default()),
+    )
+    .answering_to(AskDesk::always(Answer::Deny), std::sync::Arc::new(std::sync::Mutex::new(perms)));
+    let mut server = server;
+    let ws = std::path::Path::new(&root);
+    std::fs::create_dir_all(ws.join("demo")).unwrap();
+    std::fs::write(ws.join("demo/one.md"), b"one").unwrap();
+
+    let body = serde_json::to_vec(&serde_json::json!({ "path": "demo", "expect": 1 })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &body, NOW, "t1"), NOW);
     assert_eq!(response.status, 403, "{:?}", body_of(&response));
-    assert_eq!(body_of(&response)["error"]["code"], codes::POLICY_DENIED);
+    assert!(ws.join("demo/one.md").exists(), "it went without asking");
+
+    // A plain file under the same row does run, because the rule is about folders and not about the tool.
+    let one = serde_json::to_vec(&serde_json::json!({ "path": "demo/one.md" })).unwrap();
+    let response = server.handle(&envelope(&key, "POST", "/px1/fs/delete", &one, NOW, "t2"), NOW);
+    assert_eq!(response.status, 200, "{:?}", body_of(&response));
     std::fs::remove_dir_all(&base).ok();
 }
 

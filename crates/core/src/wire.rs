@@ -5,6 +5,10 @@
 
 use serde_json::{json, Value};
 
+// Unchanged by 1.10.0, deliberately. Two routes were withdrawn (O-14), and the tempting move is to bump this so an
+// agent that still calls `/px1/fs/delete_tree` is refused by the version rather than by a 404 — but a bump refuses *every*
+// agent, including the ones that only ever call `fs.read`, on the strength of a header they cannot negotiate. A 404 with
+// a sentence is a smaller lie than locking out a working session over a route it does not use.
 pub const PROTOCOL: &str = "px1";
 
 pub mod codes {

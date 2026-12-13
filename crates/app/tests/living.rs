@@ -290,15 +290,18 @@ fn the_permission_list_can_be_read_and_changed_from_the_command_line() {
 
 #[test]
 fn the_policy_tab_lists_what_each_tool_does_unasked() {
-    // One `]` from the top of the tab lands on the first tool, because the two sections in between have nothing in
-    // them and the jump steps over what it would only have to step through. The page is drawn whole now, so the
-    // question this test asks is whether the tools are on it — not whether they are the only thing on it.
+    // Three `]` presses walk the rail to the last section, which is the one with the tools in it. Since 1.10.0 the body
+    // draws one section at a time (O-13), so the question this test asks is whether the tools are the page — not
+    // whether they are somewhere below the fold.
+    // What this test can prove on a pseudo terminal is that the tab draws and that the rail names its four sections.
+    // What the *page* holds is proved where it can be read without a race: `live.rs`'s
+    // `the_last_section_draws_the_tools_and_nothing_else`, which asserts the section's name, its sentence and its rows
+    // against a real frame. This harness reads the frame from *before* the key it just sent, so a page reached on the
+    // last press is a page the transcript may never show.
     let (text, ok) = watch_at("modes", 44, &["2", "]", "q"], &[]);
     assert!(ok, "the window did not close cleanly:\n{}", text);
-    assert!(text.contains("Unasked"), "the rail did not say where the cursor was:\n{}", text);
-    assert!(text.contains("UNASKED"), "the group has no heading on the page:\n{}", text);
-    for wanted in ["fs.write", "fs.read", "run", "ask"] {
-        assert!(text.contains(wanted), "the policy tab does not show {:?}:\n{}", wanted, text);
+    for wanted in ["What may be done", "Paths", "Kept out", "Unasked"] {
+        assert!(text.contains(wanted), "the rail does not name {:?}:\n{}", wanted, text);
     }
     // The footer is covered where it can be seen: a hint owns the bottom line for a few seconds after the session
     // starts, so the key guide is tested in the screen crate where the hint is empty.

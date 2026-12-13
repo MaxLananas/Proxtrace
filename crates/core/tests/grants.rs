@@ -89,7 +89,7 @@ fn a_folder_turned_read_only_refuses_a_write_inside_it_and_nowhere_else() {
     assert_eq!(refused.code(), "px1.policy.denied");
     assert_eq!(kernel.read(1_002, "docs/readme.md").unwrap(), b"the docs", "the file was changed anyway");
     // Deleting follows writing: the same folder cannot be erased out from under the rule.
-    let refused = kernel.delete(1_003, "docs/readme.md").unwrap_err();
+    let refused = kernel.delete(1_003, "docs/readme.md", None).unwrap_err();
     assert_eq!(refused.code(), "px1.policy.denied");
 }
 

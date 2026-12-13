@@ -561,32 +561,11 @@ impl Server {
                     Err(error) => Err(kernel_refusal(error, id, now)),
                 })
             }
+            // One delete act, since 1.10.0 (O-14). A file needs `path` alone. A folder needs `expect` as well: the
+            // number of entries the caller believes are below it, which the walk checks before anything is removed. A
+            // folder with no `expect` is a refusal from the kernel that hands back the count, not a 400 — the caller
+            // has asked a reasonable question and the answer is a number.
             "/px1/fs/delete" => {
-                if !post {
-                    return method_only();
-                }
-                self.with_path(parsed, now_ms, "delete", |kernel, path, now| match kernel.delete(now, path) {
-                    Ok(bytes) => Ok(json_response(
-                        200,
-                        "OK",
-                        ok(id, now, json!({ "path": path, "deleted": true, "bytes": bytes })),
-                    )),
-                    Err(error) => Err(kernel_refusal(error, id, now)),
-                })
-            }
-            // O-8: the two folder deletes. `fs/rmdir` is one path and no walk. `fs/delete_tree` wants a number as well,
-            // and the number is the safety: the caller says how many entries it believes are below the folder, the walk
-            // counts them, and a different number is a refusal rather than a surprise.
-            "/px1/fs/rmdir" => {
-                if !post {
-                    return method_only();
-                }
-                self.with_path(parsed, now_ms, "rmdir", |kernel, path, now| match kernel.remove_dir(now, path) {
-                    Ok(()) => Ok(json_response(200, "OK", ok(id, now, json!({ "path": path, "removed": true })))),
-                    Err(error) => Err(kernel_refusal(error, id, now)),
-                })
-            }
-            "/px1/fs/delete_tree" => {
                 if !post {
                     return method_only();
                 }
@@ -594,14 +573,10 @@ impl Server {
                 let Some(path) = string_field(&body, "path") else {
                     return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
                 };
-                // No default. A caller that does not say how much it is deleting is a caller that has not looked, and
-                // "delete whatever is there" is exactly the request this endpoint exists to refuse.
-                let Some(expect) = body.get("expect").and_then(|v| v.as_u64()) else {
-                    return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms);
-                };
-                let outcome = self.kernel().delete_tree(now_ms, &path, expect);
-                match outcome {
-                    Ok(gone) => json_response(
+                let expect = body.get("expect").and_then(|v| v.as_u64());
+                let outcome = self.kernel().delete(now_ms, &path, expect);
+                let answer = match outcome {
+                    Ok(gone) if gone.folders > 0 || gone.files != 1 => json_response(
                         200,
                         "OK",
                         ok(
@@ -616,8 +591,20 @@ impl Server {
                             }),
                         ),
                     ),
+                    Ok(gone) => json_response(
+                        200,
+                        "OK",
+                        ok(id, now_ms, json!({ "path": path, "deleted": true, "bytes": gone.bytes })),
+                    ),
                     Err(error) => kernel_refusal(error, id, now_ms),
+                };
+                // The window is told what the act was, after it and before the answer: the same promise every other
+                // act keeps. This arm does not go through `with_path` because it reads the body twice.
+                if answer.status == 200 {
+                    let facts = path_facts(&path, &answer.body);
+                    self.told("delete.done".to_string(), facts);
                 }
+                answer
             }
             // The surgical edit. Two strings and, optionally, how many times the first one is expected to appear: an
             // edit that lands in four places when the agent meant one is the failure this endpoint exists to refuse.
@@ -1061,6 +1048,15 @@ pub fn gate(
         let perms = perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         perms.mode(tool)
     };
+    // O-14's rule, and the one thing that did not merge: a request that carries `expect` is a request to take a folder
+    // and everything in it. It asks, whatever the row says. "with my consent" and "while I am out" are different
+    // promises, and the row can say the first and cannot say the second.
+    let folder_request = tool == "fs.delete"
+        && serde_json::from_slice::<Value>(&checked.parsed.body)
+            .ok()
+            .and_then(|body| body.get("expect").cloned())
+            .is_some();
+    let mode = if folder_request { Mode::Ask } else { mode };
     match mode {
         Mode::Auto => None,
         Mode::Deny => Some(permission_refusal(
@@ -1100,8 +1096,6 @@ fn tool_for(path: &str) -> Option<&'static str> {
         "/px1/fs/mkdir" => "fs.mkdir",
         "/px1/fs/move" => "fs.move",
         "/px1/fs/delete" => "fs.delete",
-        "/px1/fs/rmdir" => "fs.rmdir",
-        "/px1/fs/delete_tree" => "fs.delete_tree",
         "/px1/tools/call" => "tools.call",
         _ => return None,
     })
@@ -1136,8 +1130,6 @@ fn verb(tool: &str) -> &'static str {
         "fs.mkdir" => "make a folder at",
         "fs.move" => "move",
         "fs.delete" => "delete",
-        "fs.rmdir" => "remove the empty folder",
-        "fs.delete_tree" => "delete the folder and everything in it at",
         _ => "use",
     }
 }

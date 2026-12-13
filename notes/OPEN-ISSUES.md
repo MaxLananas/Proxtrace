@@ -770,13 +770,13 @@ as three one-line fixes would give it the least attention in the release that ne
 
 ---
 
-## O-13. The Policy tab's four sections should be four pages, like Settings
+## O-13. The Policy tab's four sections should be four pages, like Settings — **built in 1.10.0**
 
 **Asked for** by the owner, 2026-12-13, from the Policy tab of 1.9.0: *"why didnt you put stuff into their own section like
 in settings? in What may be done you put the sections together seperated with the grey lines but i want them to go into
 their own sections js like in settings. note this."*
 
-**Recorded, not built** — "note this" is the instruction, so nothing is coded yet.
+**Built in 1.10.0.** The note below is what was recorded before the work, and it is kept as written.
 
 ### What is there now, and why
 
@@ -848,12 +848,12 @@ release on its own.
 
 ---
 
-## O-14. `delete_tree` and `rmdir` fold into `delete`
+## O-14. `delete_tree` and `rmdir` fold into `delete` — **built in 1.10.0**
 
 **Asked for** by the owner, 2026-12-13: *"remove delete_tree delete itself allows to delete dir and files"*, and after the
 three shapes were put to them: **option 1 — "merge delete_tree with delete. and remove delete_tree. note this"**.
 
-**Recorded, not built** — "note this" is the instruction.
+**Built in 1.10.0**, from this note.
 
 ### What was true before this entry
 
@@ -925,13 +925,13 @@ minor digit carried it.
 
 ---
 
-## O-15. The Tools tab's cursor should look like the Session tab's
+## O-15. The Tools tab's cursor should look like the Session tab's — **built in 1.10.0**
 
 **Asked for** by the owner, 2026-12-13, from a running 1.9.0: *"sorry btw i want the select back in Tools tab. it should be
 the same like in sessions. the entries are white and a selected one is blue. the select is needed if the user wants to use
 the controls note this."*
 
-**Recorded, not built** — "note this" is the instruction.
+**Built in 1.10.0**, from this note.
 
 ### What is there now
 
@@ -988,12 +988,12 @@ where you are) from two tabs.
 
 ---
 
-## O-16. The register key goes, because the app registers itself
+## O-16. The register key goes, because the app registers itself — **built in 1.10.0**
 
 **Asked for** by the owner, 2026-12-13, from the Settings tab's `Trust and tools` page: *"remove the R option. the app
 automatically registers in installed app. notethis (img1)"*.
 
-**Recorded, not built.**
+**Built in 1.10.0.**
 
 ### Why the owner is right
 
@@ -1029,12 +1029,12 @@ with the O-17 rule that a key which does nothing says why, if that rule lands fi
 
 ---
 
-## O-17. `Enter` changes the row under the cursor — on every tab
+## O-17. `Enter` changes the row under the cursor — on every tab — **built in 1.10.0**
 
 **Asked for** by the owner, 2026-12-13: *"and btw rather than clicking P or all that you do enter to change the option js
 like in policy in what may be done. same goes in unasked. and everything else. note these"*.
 
-**Recorded, not built.**
+**Built in 1.10.0.**
 
 ### The rule
 
@@ -1092,4 +1092,24 @@ reverse: no arrival, no feedback, and no idea whether the key is broken.
 
 One dispatch in `live.rs`, no rendering change at all (nothing new is drawn, so no test of the screen changes), the guides
 untouched per O-13 item 6, and about eight tests. Window only.
+
+---
+
+## O-18. The native picker everywhere, not just where it was easy — **built in 1.10.0**
+
+**Asked for** by the owner, 2026-12-13: *"and by the way please. use the native windows file/folder picker everywhere
+rather than making the user type the path."*
+
+`proxtrace_platform::picker` already asked Windows for a folder (grants) and for a file (kept-out patterns), so this was
+an audit rather than a build: **three** places in the window could take a path, and one of them still wanted it typed.
+`i` (import a settings or policy file) now opens the file dialog, and falls back to the keyboard where there is no dialog
+— not Windows, or no PowerShell — because a key that opens nothing would be worse than the typing it replaced.
+
+What is left typed, and why:
+
+- **the word `uninstall`** — not a path. Typing it is the ceremony.
+- **a release key's fingerprint** — not a path, and typing it *is* the confirmation (D-…: a key change is one deliberate act).
+- **a kept-out pattern** — the dialog fills it in, and typing stays as the way to write `*.key` and `logs/2024`, which no
+  file dialog can express.
+- **the export path** — nothing is typed: the file is written into the app's own folder and the hint names it.
 

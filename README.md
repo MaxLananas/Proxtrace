@@ -178,20 +178,35 @@ writable while the rest of the folder is not. Deleting follows writing. On the P
 paths and the kept-out patterns are one list under one cursor: `R`/`W` flip a path, `G` adds one, `I` keeps a pattern
 out, `X` removes the row under the cursor.
 
-**Fourteen tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
-`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `fs.rmdir`, `fs.delete_tree`, `env.get`, `sys.info` and `self`, each
-admitted through the same policy and audited before it acts. The two new ones are folders: `fs.rmdir` removes one that
-is empty, and `fs.delete_tree` removes one with things in it only when the caller has said how many entries it believes
-are below it — the walk counts first, and a different number is a refusal. `fs.edit` is the surgical one: it refuses unless the text it is told to
+**One delete, and one page per section.** `fs.rmdir` and `fs.delete_tree` are gone — `fs.delete` takes a file, or a
+folder and everything in it, and a folder needs `expect`: the number of entries you believe are below it. The walk
+counts first, and a number that does not match is a refusal naming both, with nothing deleted; a folder sent without a
+number is refused *with* the count it found, so a caller spends one call learning rather than one call losing. A folder
+always asks whoever is at the window, whatever the row says, and the record still gets one line per file before that
+file goes. The Policy tab is four pages rather than one long page — the same shape as Settings, with the rail naming the
+sections and saying which are empty, each page remembering the row it was left on. `Enter` is the key that changes the
+row under the cursor on every tab: a path cycles read and write, a tool mode cycles **stricter first** so one press can
+never make a program run unasked, a switch cycles, and a row that is a fact says where the thing is acted on. The Tools
+tab lights only its cursor again — in the accent colour, on every row including the built-ins, since `a` and `x` act on
+whichever row the cursor is on. The `r` key that registered the app in installed apps is gone (it does that itself, on
+every run), and with it a guide line that had been promising something no key did. `i` now opens the system's own file
+dialog instead of asking for a typed path.
+
+**Twelve tools an agent can call, and a folder for more.** `fs.list`, `fs.read`, `fs.search`, `fs.stat`, `fs.write`,
+`fs.edit`, `fs.mkdir`, `fs.move`, `fs.delete`, `env.get`, `sys.info` and `self`, each admitted through the same policy
+and audited before it acts. `fs.delete` takes a file, or a folder and everything in it: a folder needs `expect`, the
+number of entries the caller believes are below it, the walk counts first, and a number that does not match is a refusal
+that names both — with nothing deleted. `fs.edit` is the surgical one: it refuses unless the text it is told to
 replace appears exactly as often as it was told, because an agent that meant one place and hit four is the failure
 that matters. A program dropped in `%APPDATA%\Proxtrace\tools\` is *found* by the Tools tab — started once, briefly,
 to read what it calls itself — and **not started** until you approve that exact file by its hash with `a`. Approved
 programs start with every session, with no flags, which is what makes the double-clicked program have tools.
 
-**A folder can be deleted now, and the window has stopped narrating itself.** `fs.delete_tree` is the largest
-irreversible act this program offers, so it is its own policy row (denied until you say otherwise), its mode is `ask`
-and cannot be made silent, it refuses a symlink rather than following one out of the folder, and it writes a record
-line for every file before that file goes. Alongside it: eleven small things the window said that it should not — the
+**A folder can be deleted, and it is one tool not two.** `fs.delete` is the largest irreversible act this program
+offers, so the row starts denied, a folder always asks whoever is at the window whatever the row says, a symlink is
+refused rather than followed out of the folder, and a record line is written for every file before that file goes.
+`fs.rmdir` and `fs.delete_tree` are gone: three tools for one intention, and the count in `expect` is what makes a folder
+a bigger act than a file. Alongside it: eleven small things the window said that it should not — the
 verdict above the policy headings, the sentence under the folder list, `Enter` announcing itself on the Session tab,
 every tool row lit the same colour, a switch narrating its own flip. Program hashes moved to `proxtrace tools`, where
 they can be copied out.

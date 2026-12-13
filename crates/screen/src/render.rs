@@ -326,9 +326,9 @@ fn sectioned(
     let mut left = Frame::new(rail, height);
     let mut right = Frame::new(body_width, height);
     rail_column(&mut left, view, height);
-    // The policy tab draws its own headings and opens with a verdict, so the line this would write — the active
-    // section's name and its sentence — would be the third place on screen saying the same thing.
-    if view.tab == Tab::Policy {
+    // 1.10.0: the policy tab draws one section at a time and no longer writes its own headings, so the heading line
+    // — the section's name and the sentence about what it is for — is exactly what Settings has, and it is drawn.
+    if view.tab == Tab::Policy && false {
         body(&mut right, view, shape, 0, height, tick);
     } else {
         heading(&mut right, view, 0);
@@ -416,65 +416,53 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
     }
     let columns = frame.width();
     let sections = view.sections();
-    if sections.is_empty() {
-        return;
-    }
+    let Some(group) = view.active_section() else { return };
+    let Some(section) = sections.get(group) else { return };
 
-    // One page: all four sections one under the other.
+    // One section at a time (O-13, 1.10.0).
     //
-    // It used to be one section at a time, which meant a tab opened to answer "what may this agent do" showed five
-    // rows in a body with room for twenty-eight and put the other three quarters of the answer behind a key nobody
-    // had been told about. The rail is still the index and `[` / `]` still jump; what changed is that the page no
-    // longer hides the rest of itself.
-    //
-    // 1.8.9 removed the two-line verdict that sat above the first heading (O-10 item 1). It was added in 1.8.6 as the
-    // answer in English, and the page under it says the same thing five rows at a time, which is the form it is
-    // wanted in. The lines are gone rather than moved: a summary that repeats the rows is one more thing to read
-    // before the thing somebody came to change.
+    // 1.8.6 put all four sections on one page under a grey rule each, because a tab that opened on five rows hid the
+    // other three quarters of the answer. What has changed since is that the verdict that page existed to show is gone
+    // (O-10 item 1) and the rail already names the four sections and marks which are empty — so the page was showing
+    // everything to answer a question the rail answers, and putting three headings between a person and the row they
+    // came to change. It is now the same shape as the Settings tab, which is the report that prompted it.
     let mut lines: Vec<(String, Option<usize>)> = Vec::new();
-    // Where the cursor is when it is parked on an empty section rather than on a row.
     let mut parked_at: Option<usize> = None;
-    for (group, section) in sections.iter().enumerate() {
-        lines.push((format!("{}{}{}", DIM, rule_with(&capitalised(&section.name).to_uppercase(), columns), RESET), None));
-        if section.count == 0 {
-            // The cursor can be parked on this line, so it is drawn the way a row is: a marker in front, and the
-            // sentence lit rather than grey. A heading with nothing under it and no marker would read as a fault.
-            let parked = view.section_cursor == Some(group);
-            let marker = if parked { "\u{25b8} " } else { "  " };
-            let sentence = format!("{}{}{}", marker, empty_words(group), "");
-            lines.push((
-                format!("{}{}{}", if parked { ACCENT } else { DIM }, cells::fit(&sentence, columns.saturating_sub(1)), RESET),
-                // A heading is not a row, so it is marked as "here" by a group number rather than a row index.
-                None,
-            ));
-            if parked {
-                parked_at = Some(lines.len() - 1);
-            }
+    if section.count == 0 {
+        // The cursor can be parked on this line, so it is drawn the way a row is: a marker in front, and the sentence
+        // lit rather than grey. A heading with nothing under it and no marker would read as a fault.
+        let parked = view.section_cursor == Some(group);
+        let marker = if parked { "\u{25b8} " } else { "  " };
+        let sentence = format!("{}{}", marker, empty_words(group));
+        lines.push((
+            format!("{}{}{}", if parked { ACCENT } else { DIM }, cells::fit(&sentence, columns.saturating_sub(1)), RESET),
+            None,
+        ));
+        if parked {
+            parked_at = Some(lines.len() - 1);
         }
-        for at in 0..section.count {
-            let index = section.first + at;
-            lines.push((policy_line(view, shape, group, index, columns), Some(index)));
+    }
+    for at in 0..section.count {
+        let index = section.first + at;
+        lines.push((policy_line(view, shape, group, index, columns), Some(index)));
+    }
+    // The facts that belong to one section rather than to the tab. The absence of `env.get` is one of them: two tools
+    // change nothing and never ask, and a list that silently leaves them out reads as a list that has lost them.
+    if group == 3 {
+        // A line the loaded policy asked to have said: the file was rewritten and this is the reason. Rare, and worth a
+        // line when it happens, because a settings file that changes itself in silence is not a thing a person should
+        // have to notice by comparing.
+        if !view.notice.is_empty() {
+            lines.push((format!("{}{}{}", DIM, cells::fit(&view.notice, columns.saturating_sub(1)), RESET), None));
         }
-        // The facts that belong under one section rather than to the tab. The absence of `env.get` is one of them:
-        // two tools change nothing and never ask, and a list that silently leaves them out reads as a list that has
-        // lost them.
-        if group == 3 {
-            // A line the loaded policy asked to have said: the file was rewritten and this is the reason. Rare, and
-            // worth a line when it happens, because a settings file that changes itself in silence is not a thing a
-            // person should have to notice by comparing.
-            if !view.notice.is_empty() {
-                lines.push((format!("{}{}{}", DIM, cells::fit(&view.notice, columns.saturating_sub(1)), RESET), None));
-            }
-            if !view.modes.iter().any(|item| item.name == "env.get") {
-                let note = "env.get is not here: the env row above decides it. sys.info and self never ask.";
-                lines.push((format!("{}{}{}", DIM, cells::fit(note, columns.saturating_sub(1)), RESET), None));
-            }
+        if !view.modes.iter().any(|item| item.name == "env.get") {
+            let note = "env.get is not here: the env row above decides it. sys.info and self never ask.";
+            lines.push((format!("{}{}{}", DIM, cells::fit(note, columns.saturating_sub(1)), RESET), None));
         }
-        lines.push((String::new(), None));
     }
 
-    // Enough of the page to hold the cursor, and no more: a policy that scrolls itself while somebody is reading it
-    // is worse than one that says how much is left.
+    // Enough of the page to hold the cursor, and no more: a policy that scrolls itself while somebody is reading it is
+    // worse than one that says how much is left.
     let here = match parked_at {
         Some(at) => at,
         None => lines.iter().position(|(_, row)| *row == Some(view.selected)).unwrap_or(0),
@@ -491,7 +479,7 @@ fn policy_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, he
     if at < lines.len() && row > top {
         let more = lines.len() - at;
         let said = format!(
-            "\u{25be} {} more line{}. ] jumps to the next group, [ to the one before.",
+            "\u{25be} {} more line{}. Down scrolls, and ] is the next section.",
             more,
             if more == 1 { "" } else { "s" }
         );
@@ -506,12 +494,6 @@ fn mode_colour(mode: &str) -> &'static str {
         "ask" => BOLD,
         _ => DIM,
     }
-}
-
-/// A heading with a rule running to the right edge, so the page has four visible beginnings.
-fn rule_with(name: &str, columns: usize) -> String {
-    let room = columns.saturating_sub(name.chars().count() + 2);
-    format!("{} {}", name, "\u{2500}".repeat(room))
 }
 
 fn empty_words(group: usize) -> &'static str {
@@ -594,12 +576,13 @@ fn policy_line(view: &View, shape: Breakpoint, group: usize, index: usize, colum
 ///
 /// The names are not self-explaining: `Env` means nothing to somebody opening this tab for the first time,
 /// and a decision with no clause beside it is a switch a person flips to see what happens.
-const CAP_MEANS: [(&str, &str); 5] = [
+const CAP_MEANS: [(&str, &str); 4] = [
     ("read", "reads a file it was given"),
     ("write", "replaces one whole, and makes new ones"),
-    ("delete", "takes a file away. there is no undo"),
+    // 1.10.0: one row for both sizes of act. The count a folder delete needs is asked for by the call, not by a second
+    // row — and the clause says so, because `delete` now covers more than it used to.
+    ("delete", "takes a file away, or a folder and everything in it. there is no undo"),
     ("env", "reads twelve named variables, and no others"),
-    ("delete_tree", "takes a whole folder away, and everything in it"),
 ];
 
 /// The tools tab: what an agent can call, and what in the folder is waiting for a decision. Built-in tools first,
@@ -620,19 +603,22 @@ fn tools(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, height: 
         if row >= body_end {
             break;
         }
-        let focused = view.selected == index && item.state.is_custom();
+        // O-15 (1.10.0): the marker is drawn wherever the cursor is, builtin rows included. It used to require
+        // `item.state.is_custom()`, which meant the cursor vanished on the half of the list that is builtins — a list
+        // where `a` and `x` act on the row under the cursor, with a cursor that is nowhere to be seen.
+        let focused = view.selected == index;
         let marker = if focused { "\u{25b8} " } else { "  " };
         // A row that is a decision to make is drawn in the warning colour; a row that works is not.
         let waiting = matches!(item.state, ToolState::NeedsApproval | ToolState::Changed | ToolState::NotATool);
         let state_width = name_width;
         let rest = columns.saturating_sub(2 + name_width + caps_width + state_width);
         let note = if item.note.is_empty() { item.state.as_str().to_string() } else { item.note.clone() };
-        // O-10 item 3: the name is lit only where the cursor is. Every row used to be ACCENT, which left the cursor
-        // indistinguishable from the other eleven on a tab where `a` and `x` act on the row under it — a marker with
-        // nothing to mark. This is how the Session feed has always drawn its cursor.
+        // O-10 item 3 lit only the cursor; O-15 (1.10.0) finished the job by un-dimming the rest. `DIM` reads as "this
+        // row is disabled", which is a lie about nine programs that work: an ordinary name is drawn in the terminal's
+        // own colour, and only the cursor is ACCENT — exactly how the Session feed has always done it.
         let mut pieces: Vec<(String, usize)> = vec![
             (marker.to_string(), 2),
-            (format!("{}{}{}", if focused { ACCENT } else { DIM }, item.name, RESET), name_width),
+            (format!("{}{}{}", if focused { ACCENT } else { "" }, item.name, RESET), name_width),
             (format!("{}{}{}", DIM, capitalised(&item.caps), RESET), caps_width),
             (format!("{}{}{}", DIM, fit(&note, rest), RESET), rest),
             (
@@ -707,7 +693,7 @@ fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, 
         0 => "p privacy   m motion   s sound",
         1 => "a admission",
         2 => "h fetch a helper   e write a report",
-        _ => "k type a key   x export   i import   r open the folder this program is in   U uninstall",
+        _ => "k type a key   x export   i import   U uninstall",
     };
     if row < end {
         frame.set(row, &format!("{}{}{}", DIM, keys, RESET));
@@ -917,7 +903,10 @@ mod tests {
         // The rail names every section, and the body is the one the cursor is in.
         assert!(all.contains("Paths"), "the rail did not name the sections:\n{}", all);
         assert!(all.contains("Kept out"), "the rail did not name the sections:\n{}", all);
-        assert!(all.contains("PATHS"), "the group has no heading of its own:\n{}", all);
+        // O-13 (1.10.0): the page draws its own section and no other, so the heading is the one Settings has — the
+        // name and the sentence about what it is for — and the other three sections are not on it.
+        assert!(all.contains("one path in the folder, with its own read and write"), "no heading for the page:\n{}", all);
+        assert!(!all.contains("read\u{2026}") && !all.contains("an agent may do at all"), "another section was drawn:\n{}", all);
         // O-10 item 1: the two-line verdict that used to open the page is gone. The rows under it are the answer, and
         // a summary of them was one more thing to read before the thing somebody came to change.
         assert!(!all.contains("This agent may"), "the verdict came back:\n{}", all);
@@ -928,11 +917,36 @@ mod tests {
         assert!(docs_row.contains("R -"), "the read and write flags were not drawn: {:?}", docs_row);
         let src_row = rows.iter().find(|row| row.contains(" src")).unwrap();
         assert!(src_row.contains("\u{25b8}"), "the cursor was not on the selected path: {:?}", src_row);
-        // Every section is on the page at once, which is the whole change: the row the cursor is on and the pattern
-        // kept out three sections down are both visible without pressing anything.
-        assert!(all.contains("secrets"), "a section other than the cursor's was not drawn:\n{}", all);
-        assert!(all.contains("WHAT MAY BE DONE"), "the groups have no visible beginnings:\n{}", all);
-        assert!(all.contains("KEPT OUT"), "the groups have no visible beginnings:\n{}", all);
+        // The other three sections are pages now, so a pattern kept out is not on this one — that is the change, and
+        // the rail is what says where it went.
+        assert!(!all.contains("secrets"), "a section other than the cursor's was drawn:\n{}", all);
+        assert!(!all.contains("WHAT MAY BE DONE"), "an uppercase rule heading came back:\n{}", all);
+    }
+
+    /// O-15 (1.10.0). The Tools tab is the Session tab's list, drawn the same way: an ordinary name in the terminal's
+    /// own colour, the cursor's row in the accent colour, and the marker on whatever row the cursor is on — builtins
+    /// included, because `a` and `x` act on that row.
+    #[test]
+    fn the_tools_tab_lights_only_the_cursor_and_marks_a_builtin_like_any_other_row() {
+        let mut view = sample();
+        view.tab = Tab::Tools;
+        view.tool_rows = vec![
+            crate::view::ToolRow { name: "fs.read".into(), caps: "read".into(), state: crate::view::ToolState::Builtin, note: "read a file".into() },
+            crate::view::ToolRow { name: "fs.write".into(), caps: "write".into(), state: crate::view::ToolState::Builtin, note: "write a file".into() },
+            crate::view::ToolRow { name: "cleanup".into(), caps: "write".into(), state: crate::view::ToolState::Ready, note: "a program".into() },
+        ];
+        // The cursor is on the first row, which is a builtin.
+        view.selected = 0;
+        let frame = render(&view, Size::new(110, 30), 0);
+        let rows: Vec<String> = (0..30).map(|row| frame.line(row).to_string()).collect();
+        let plain: Vec<String> = rows.iter().map(|row| cells::plain(row)).collect();
+        let cursor_at = plain.iter().position(|row| row.contains("fs.read")).unwrap();
+        assert!(plain[cursor_at].contains("\u{25b8}"), "a builtin row was not marked: {:?}", plain[cursor_at]);
+        // Only the cursor's name is lit; every other name is drawn with no colour at all rather than dimmed.
+        assert!(rows[cursor_at].contains(&format!("{}fs.read", ACCENT)), "the cursor is not in the accent colour");
+        let other = plain.iter().position(|row| row.contains("fs.write")).unwrap();
+        assert!(!rows[other].contains(&format!("{}fs.write", ACCENT)), "a row that is not the cursor was lit");
+        assert!(!rows[other].contains(&format!("{}fs.write", DIM)), "a working row was dimmed: {:?}", rows[other]);
     }
 
     #[test]
@@ -987,7 +1001,8 @@ mod tests {
         // answered by a line saying so rather than by drawing less than there is.
         let frame = render(&view, Size::new(100, 44), 0);
         let all: String = (0..44).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("UNASKED"), "the group has no heading of its own:\n{}", all);
+        assert!(all.contains("Unasked"), "the page has no heading:\n{}", all);
+        assert!(all.contains("what each tool does without asking"), "the page has no sentence:\n{}", all);
         // The names are the names an agent types, so they are not capitalised.
         assert!(all.contains("fs.write"), "{}", all);
         assert!(!all.contains("Fs.write"), "{}", all);

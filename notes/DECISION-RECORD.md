@@ -3417,3 +3417,85 @@ in `app/tests/edge.rs` are replaced by two about the refusal and the migration, 
 policy file that loads and is rewritten, the export that is imported without it, the two jail spellings). 517 → 502,
 and the drop is the point of the release.
 
+# Part 49 — one act, one page, one key
+
+1.10.0 is five notes the owner wrote in an afternoon, and they turn out to be one idea in five places: **the program was
+making a person keep two things in their head at once.** Two tools for one intention, two pages' worth of sections on
+one page, a cursor that had to be aimed at something invisible, four different keys for one verb, and a path that had to
+be typed exactly. Each fix removes one of those pairs.
+
+### D-181. A file and a folder are one delete, and the count is what is different
+
+`fs.delete`, `fs.rmdir` and `fs.delete_tree` were not duplicates on the day they were written — a file, an empty folder
+and a tree really are three amounts of damage, and 1.8.9 wrote each refusal to teach the difference. But the owner's
+reading is the better one: a person does not want "a folder gone" to be a different tool from "a file gone", and the
+guard that matters is not *which route was called* but **whether the caller said how much it believed was there**.
+
+So there is one verb and the ceremony scales with the target. A file: bytes back. A folder: `expect`, the count from a
+listing, checked by a walk before anything goes. A folder without `expect`: refused *with* the count it found, so the
+failure mode is one extra round trip rather than one lost folder. `expect: 0` is an empty folder, and that is the whole
+of the special case.
+
+Three things did not get simpler with it, and all three were kept on purpose: one `delete.intent` line per file (a
+record that says "a folder went" answers nothing), a symlink that stops the whole act rather than being followed, and a
+walk that stops on a policy rule and names the path.
+
+### D-182. The count moved; the ceremony stayed
+
+`delete_tree`'s one genuinely new idea in 1.8.9 was that its mode **cannot** be `auto`: the capability can be allowed,
+and the act can never happen while nobody is watching. Folding the tool away could have folded that away with it.
+
+It did not. A request carrying `expect` is a request to take a folder, and it goes to the desk whatever the tool row
+says — enforced at the gate, where requests arrive, rather than in a row that could only speak for all `fs.delete`
+calls at once. A file deletion can still run unasked if the person allowed it; a tree cannot. That is the same sentence
+as last release, said about a different thing.
+
+### D-183. `PROTOCOL` was not bumped, and that is the decision
+
+Removing two routes is a breaking change, and the reflex is to bump the protocol name so that an agent still calling
+`/px1/fs/delete_tree` is refused by the version rather than by a 404. That reflex is wrong here: the header is checked
+before anything else, so a bump refuses **every** agent — including one that only ever calls `fs.read` — over a header it
+cannot negotiate. A 404 with a sentence that names the replacement is a smaller lie than locking out a session that was
+working. The compatibility surface is `crates/core/src/wire.rs`, one constant, and the comment above it now says why it
+still reads `px1`.
+
+### D-184. Sections became pages, and the rail became a table of contents with pages
+
+1.8.6 drew all four policy sections on one page and put a verdict above them, because the tab used to open on five rows
+in a body with room for twenty-eight. Both halves of that have since been overtaken: the verdict was deleted in 1.8.9
+(the rows are the answer), and the rail meanwhile grew `(empty)` labels, so the tab was showing everything to answer a
+question the rail already answered — while putting four headings and four rules between a person and the row they came
+to change.
+
+Pages it is, through the same `sectioned` shape Settings uses, which also means `heading()` — the section's name and the
+sentence about what it is for — is drawn on the Policy tab for the first time since 1.8.6. The two decisions inside it:
+
+- **The arrows stay inside the page.** A cursor that walked off the bottom of one page onto the top of another would
+  change what is on screen while the person was still pressing a movement key.
+- **Each page remembers its row**, so `]` and `[` are a round trip rather than a reset.
+
+### D-185. `Enter` is the verb, and the cycle goes stricter first
+
+Every list in the window had its own key: `R`/`W` for a path's flags, `A`/`S`/`D` for a tool's mode, `P`/`M`/`S`/`A` for
+the Settings switches, `Enter` for a capability. Four verbs for "change the thing in front of me". `Enter` now does all
+of them, and the letters stay because the guides name them and O-13 says the guides do not change.
+
+Two cycles had to be chosen rather than left to taste:
+
+- a path row goes *read and write → read only → write only → back*, and **never through "neither"**: neither is not a
+  rule, it is a row that should not exist, and `x` is the key that removes rows. A cycle through it would delete the row
+  it was cycling.
+- a tool mode goes `auto → ask → deny → auto` — **stricter first**. The natural reading of "cycle" would put `auto` one
+  press from `deny`, i.e. one accidental `Enter` could make a program run unasked. Going stricter first means a single
+  press can only ever make a tool ask, and a second can make it refuse.
+
+And a row that cannot change says where the thing *is* acted on (the session id is copied with `c`, a key is typed with
+`k`) instead of swallowing the key. A fact row that did nothing quietly would be indistinguishable from a broken key.
+
+### Counting
+
+509 tests, 0 failed. The delete merge trades three sets of tests for one sharper set (the `folders` kernel tests are
+rewritten around `expect`, the server's two folder tests become one plus the "a folder asks even when the row says
+`auto`" test), the window batch adds six, and the picker adds none because it is the same function it always was. 502 →
+509, and the tools count went 12 → 10.
+

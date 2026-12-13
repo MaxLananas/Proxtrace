@@ -48,11 +48,12 @@ pub struct Stat {
     pub is_dir: bool,
 }
 
-/// What a folder delete took with it, and how much of it there was. The counts are the answer rather than decoration:
-/// a delete is the one act that cannot be taken back, so "12 files, 3 folders, 4096 bytes" is what a person reads to
-/// know that what they meant to lose is what they lost.
+/// What a delete took with it, and how much of it there was. The counts are the answer rather than decoration: a delete
+/// is the one act that cannot be taken back, so "12 files, 3 folders, 4096 bytes" is what a person reads to know that
+/// what they meant to lose is what they lost. A file is one file and no folder; a folder counts itself.
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeGone {
+pub struct Deleted {
     pub files: u64,
     pub folders: u64,
     pub bytes: u64,
@@ -773,30 +774,56 @@ impl Kernel {
         Ok(Edit { path: requested.to_string(), places: found, bytes: after.len(), delta: removed })
     }
 
-    /// Delete one file. Nothing puts the bytes back any more: they are read first only so the answer can say how many
-    /// of them went. The `delete` row of the policy is the whole of the protection, which is why it starts at `deny`.
-    pub fn delete(&mut self, at_ms: u64, requested: &str) -> Result<u64, KernelError> {
+    /// Delete a file, or a folder and everything in it.
+    ///
+    /// One act, because a person who wants a folder gone does not care that it was spelled two ways (1.10.0 replaced
+    /// `fs.delete`, `fs.rmdir` and `fs.delete_tree`, which were three tools for one intention). The amount of ceremony
+    /// grows with the target instead of the tool:
+    ///
+    /// 1. **a file** is read first only so the answer can say how many bytes went. Nothing puts them back;
+    /// 2. **a folder needs `expect`** — the caller says how many entries it believes are below the folder, the walk
+    ///    counts them, and a number that does not match is a refusal that gives both figures with nothing deleted. A
+    ///    folder that grew since it was listed is then a refusal rather than a surprise. An empty folder is `expect: 0`;
+    /// 3. **a folder without `expect` is refused with the count it found**, so a caller that has not listed yet spends
+    ///    one call learning the number rather than one call losing the folder;
+    /// 4. **every change is recorded before it happens** — one `delete.intent` line per file, not one line for the
+    ///    folder. A record that says "a folder went" cannot say what was in it, which is the one question a record
+    ///    exists to answer;
+    /// 5. **a path that leaves the folder is refused** — a link or a junction stops the whole act rather than being
+    ///    followed, and every entry is admitted through the jail on its own and checked against the policy's path
+    ///    rules, so a protected path stops the act and names itself;
+    /// 6. **the folder this session works in is never a target** (`px1.fs.root`).
+    ///
+    /// The walk is not atomic and does not pretend to be. If something goes while it runs, the act stops, the record
+    /// says which entries are gone, and the answer is `px1.fs.partial` with the count it managed.
+    pub fn delete(&mut self, at_ms: u64, requested: &str, expect: Option<u64>) -> Result<Deleted, KernelError> {
         self.gate()?;
         self.spend()?;
+        // `.`, `./` and the empty path are all the folder itself, and the jail answers the empty one with "the path is
+        // empty" before the root rule can be reached. The refusal that matters is the root one, so it is taken first.
+        let at_the_root = crate::policy::normalise(requested).map(|path| path.is_empty()).unwrap_or(false);
+        let admitted = if at_the_root { None } else { Some(self.jail.admit(requested).map_err(KernelError::Jail)?) };
+        if admitted.as_ref().map(|admitted| admitted.is_root()).unwrap_or(true) {
+            let reason = "that is the folder this session works in, and a session does not remove the folder it was given";
+            let _ = self.chain.begin(at_ms, "delete.refused", reason);
+            return Err(KernelError::Refused { code: "px1.fs.root", detail: reason.to_string() });
+        }
+        let admitted = admitted.expect("the root case returned above");
         let joined = self.admit_logged(at_ms, "delete", requested, Cap::Delete)?;
-        // O-8: a folder used to be answered with "there is nothing readable there", which is true about the read and
-        // misleading about the cause — an agent reads that as "this path is not a file" and tries another spelling
-        // rather than learning that folders have their own two tools.
-        if let Ok(info) = self.platform.metadata(&joined) {
-            if info.is_dir {
-                let entries = self.platform.list(&joined).map(|list| list.len()).unwrap_or(0);
-                let reason = format!(
-                    "that is a folder: {}. fs.rmdir removes an empty one, and fs.delete_tree removes one with things in it",
-                    count_words(entries, "entry", "entries")
-                );
-                let _ = self.chain.begin(at_ms, "delete.refused", &format!("{} ({})", reason, requested));
-                return Err(KernelError::Refused { code: "px1.fs.is_a_folder", detail: reason });
-            }
+        let folder = matches!(self.platform.metadata(&joined), Ok(info) if info.is_dir);
+        if folder {
+            return self.delete_folder(at_ms, requested, &joined, &admitted.relative, expect);
+        }
+        if expect.is_some() {
+            // `expect` is how a folder is described. A caller that sends one for a file believes it is looking at a
+            // folder, and that belief should cost a refusal rather than a silent delete of the wrong thing.
+            let reason = "there is a file at that path, and expect is about a folder. nothing was deleted: send no expect to remove one file";
+            let _ = self.chain.begin(at_ms, "delete.refused", &format!("{} ({})", reason, requested));
+            return Err(KernelError::Refused { code: "px1.fs.not_a_folder", detail: reason.to_string() });
         }
         self.chain
             .begin(at_ms, "delete.intent", requested)
             .map_err(KernelError::Audit)?;
-
         // The bytes are read before the file is removed so the answer can say how many were lost. They are not kept.
         let previous = match self.platform.read_guarded(&joined, &|resolved| self.jail.contains_final(resolved)) {
             Ok(bytes) => bytes,
@@ -815,125 +842,57 @@ impl Kernel {
             return Err(KernelError::platform_or_missing(reason));
         }
         let _ = self.chain.finish(at_ms, "delete.done", requested);
-        Ok(previous.len() as u64)
+        Ok(Deleted { files: 1, folders: 0, bytes: previous.len() as u64 })
     }
 
-    /// Remove a folder that is empty.
-    ///
-    /// The smallest of the three delete acts and the one scripts need most: one path, one record line, and nothing it
-    /// can take with it. Razor thin on purpose — a folder with anything in it is refused with the count, because
-    /// "nothing happened" and "everything happened" should not be one keypress apart.
-    pub fn remove_dir(&mut self, at_ms: u64, requested: &str) -> Result<(), KernelError> {
-        self.gate()?;
-        self.spend()?;
-        let joined = self.admit_logged(at_ms, "rmdir", requested, Cap::Delete)?;
-        let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
-        if admitted.is_root() {
-            let reason = "that is the folder this session works in, and a session does not remove the folder it was given";
-            let _ = self.chain.begin(at_ms, "rmdir.refused", reason);
-            return Err(KernelError::Refused { code: "px1.fs.root", detail: reason.to_string() });
-        }
-        match self.platform.metadata(&joined) {
-            Ok(info) if info.is_dir => {}
-            Ok(_) => {
-                let reason = "there is a file at that path. fs.delete removes a file, and fs.rmdir removes a folder";
-                let _ = self.chain.begin(at_ms, "rmdir.refused", reason);
-                return Err(KernelError::Refused { code: "px1.fs.not_a_folder", detail: reason.to_string() });
-            }
-            Err(reason) => {
-                let _ = self.chain.begin(at_ms, "rmdir.refused", &reason);
-                return Err(KernelError::platform_or_missing(reason));
-            }
-        }
-        let entries = match self.platform.list(&joined) {
-            Ok(entries) => entries,
-            Err(reason) => {
-                let _ = self.chain.begin(at_ms, "rmdir.refused", &reason);
-                return Err(KernelError::platform_or_missing(reason));
-            }
-        };
-        if !entries.is_empty() {
-            let reason = format!(
-                "that folder has things in it: {}. fs.delete_tree removes a folder and everything in it, and it is a separate permission",
-                count_words(entries.len(), "entry", "entries")
-            );
-            let _ = self.chain.begin(at_ms, "rmdir.refused", &format!("{} ({})", reason, requested));
-            return Err(KernelError::Refused { code: "px1.fs.not_empty", detail: reason });
-        }
-        self.chain.begin(at_ms, "rmdir.intent", requested).map_err(KernelError::Audit)?;
-        match self.platform.remove_dir(&joined) {
-            Ok(()) => {
-                let _ = self.chain.finish(at_ms, "rmdir.done", requested);
-                Ok(())
-            }
-            Err(reason) => {
-                let _ = self.chain.finish(at_ms, "rmdir.failed", &reason);
-                Err(KernelError::Platform(reason))
-            }
-        }
-    }
-
-    /// Remove a folder and everything in it, refusing unless the caller has said how much it believes is there.
-    ///
-    /// This is the largest irreversible act in the program, and three promises collide at it:
-    ///
-    /// 1. **every change is recorded before it happens** — so the walk writes one `delete.intent` line per file, not
-    ///    one line for the folder. A record that says "a folder went" and cannot say what was in it answers nothing;
-    /// 2. **nothing is taken back afterwards** — so `expect` is the safety, not an undo. The caller states the number
-    ///    of entries it believes are below the folder, the walk counts them, and a mismatch is a refusal. A folder that
-    ///    grew since it was listed is then a refusal rather than a surprise;
-    /// 3. **a path that leaves the folder is refused** — so a link or junction is refused rather than followed, and
-    ///    every path in the walk is admitted on its own through the jail and checked against the policy's grants.
-    ///
-    /// The walk is not atomic and does not pretend to be. If something goes while it is running, the act stops, the
-    /// record says which entries are gone, and the answer says so too.
-    pub fn delete_tree(&mut self, at_ms: u64, requested: &str, expect: u64) -> Result<TreeGone, KernelError> {
-        self.gate()?;
-        self.spend()?;
-        let joined = self.admit_logged(at_ms, "delete_tree", requested, Cap::DeleteTree)?;
-        let admitted = self.jail.admit(requested).map_err(KernelError::Jail)?;
-        if admitted.is_root() {
-            let reason = "that is the folder this session works in, and a session does not remove the folder it was given";
-            let _ = self.chain.begin(at_ms, "delete_tree.refused", reason);
-            return Err(KernelError::Refused { code: "px1.fs.root", detail: reason.to_string() });
-        }
-        match self.platform.metadata(&joined) {
-            Ok(info) if info.is_dir => {}
-            Ok(_) => {
-                let reason = "there is a file at that path. fs.delete removes one file, and fs.delete_tree removes a folder";
-                let _ = self.chain.begin(at_ms, "delete_tree.refused", reason);
-                return Err(KernelError::Refused { code: "px1.fs.not_a_folder", detail: reason.to_string() });
-            }
-            Err(reason) => {
-                let _ = self.chain.begin(at_ms, "delete_tree.refused", &reason);
-                return Err(KernelError::platform_or_missing(reason));
-            }
-        }
-
+    /// The folder half of [`Kernel::delete`]: count, compare, then take everything, deepest first.
+    fn delete_folder(
+        &mut self,
+        at_ms: u64,
+        requested: &str,
+        joined: &str,
+        relative: &str,
+        expect: Option<u64>,
+    ) -> Result<Deleted, KernelError> {
         // Count first, so a stale number costs a refusal rather than a folder.
         let mut found: Vec<Entry> = Vec::new();
-        self.walk(&joined, &admitted.relative, &mut found, 0)?;
+        self.walk(joined, relative, &mut found, 0)?;
         let files = found.iter().filter(|entry| !entry.is_dir).count() as u64;
         let folders = found.iter().filter(|entry| entry.is_dir).count() as u64;
         let wanted = files + folders;
-        if wanted != expect {
-            let reason = format!(
-                "you said {} below {}, and there are {}: {} and {}. nothing was deleted",
-                count_words(expect as usize, "entry", "entries"),
-                if admitted.relative.is_empty() { "the folder" } else { &admitted.relative },
-                count_words(wanted as usize, "entry", "entries"),
-                count_words(files as usize, "file", "files"),
-                count_words(folders as usize, "folder", "folders")
-            );
-            let _ = self.chain.begin(at_ms, "delete_tree.refused", &format!("{} ({})", reason, requested));
-            return Err(KernelError::Refused { code: "px1.fs.count_mismatch", detail: reason });
+        let where_ = if relative.is_empty() { "the folder" } else { relative };
+        match expect {
+            None => {
+                let reason = format!(
+                    "that is a folder, and there are {} below {}: {} and {}. nothing was deleted: send the count as expect to remove it, or expect 0 for an empty folder",
+                    count_words(wanted as usize, "entry", "entries"),
+                    where_,
+                    count_words(files as usize, "file", "files"),
+                    count_words(folders as usize, "folder", "folders")
+                );
+                let _ = self.chain.begin(at_ms, "delete.refused", &format!("{} ({})", reason, requested));
+                return Err(KernelError::Refused { code: "px1.fs.expect", detail: reason });
+            }
+            Some(expect) if expect != wanted => {
+                let reason = format!(
+                    "you said {} below {}, and there are {}: {} and {}. nothing was deleted",
+                    count_words(expect as usize, "entry", "entries"),
+                    where_,
+                    count_words(wanted as usize, "entry", "entries"),
+                    count_words(files as usize, "file", "files"),
+                    count_words(folders as usize, "folder", "folders")
+                );
+                let _ = self.chain.begin(at_ms, "delete.refused", &format!("{} ({})", reason, requested));
+                return Err(KernelError::Refused { code: "px1.fs.count_mismatch", detail: reason });
+            }
+            Some(_) => {}
         }
 
         let bytes: u64 = found.iter().map(|entry| entry.bytes).sum();
         self.chain
             .begin(
                 at_ms,
-                "delete_tree.intent",
+                "delete.folder",
                 &format!(
                     "{} ({}, {} and {})",
                     requested,
@@ -961,8 +920,8 @@ impl Kernel {
                         entry.relative,
                         reason
                     );
-                    let _ = self.chain.finish(at_ms, "delete_tree.failed", &detail);
-                    return Err(KernelError::Refused { code: "px1.fs.tree_partial", detail });
+                    let _ = self.chain.finish(at_ms, "delete.folder_failed", &detail);
+                    return Err(KernelError::Refused { code: "px1.fs.partial", detail });
                 }
             }
         }
@@ -973,29 +932,32 @@ impl Kernel {
                     "every file went, and then the folder {} could not be removed: {}",
                     entry.relative, reason
                 );
-                let _ = self.chain.finish(at_ms, "delete_tree.failed", &detail);
-                return Err(KernelError::Refused { code: "px1.fs.tree_partial", detail });
+                let _ = self.chain.finish(at_ms, "delete.folder_failed", &detail);
+                return Err(KernelError::Refused { code: "px1.fs.partial", detail });
             }
         }
-        let _ = self.platform.remove_dir(&joined);
+        let _ = self.platform.remove_dir(joined);
         let _ = self.chain.finish(
             at_ms,
-            "delete_tree.done",
+            "delete.done",
             &format!(
                 "{} ({}, {}, {} bytes)",
                 requested,
                 count_words(files as usize, "file", "files"),
-                count_words(folders as usize, "folder", "folders"),
+                count_words(folders as usize + 1, "folder", "folders"),
                 bytes
             ),
         );
-        Ok(TreeGone { files, folders, bytes })
+        // `folders` counts the folder that was asked for as well as the ones inside it: `expect` counts what is
+        // *below* (that is the number a caller can get from a listing), while the answer says what went — and for an
+        // empty folder, `expect: 0` and "1 folder" are both true and only the second one is readable.
+        Ok(Deleted { files, folders: folders + 1, bytes })
     }
 
-    /// One folder of a tree delete: every entry below it, checked as it is found.
+    /// One level of a folder delete: every entry below it, checked as it is found.
     ///
     /// A link stops the whole act rather than being skipped, and so does a path the policy's grants protect — a folder
-    /// whose `docs` is read only is not a folder a tree delete may take, whatever the row above it says.
+    /// whose `docs` is read only is not a folder a delete may take, whatever the row above it says.
     fn walk(&self, joined: &str, relative: &str, out: &mut Vec<Entry>, depth: usize) -> Result<(), KernelError> {
         if depth > 64 {
             let detail = format!("{} is more than 64 folders deep, so the walk stopped there", relative);

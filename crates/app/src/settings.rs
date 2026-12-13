@@ -288,14 +288,13 @@ impl WorkspacePolicy {
 }
 
 /// The capabilities this build can actually refuse or allow. A person editing a policy sees exactly these.
-pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 5] = [
+pub const ENFORCED: [(&str, proxtrace_core::policy::Cap); 4] = [
     ("read", proxtrace_core::policy::Cap::Read),
     ("write", proxtrace_core::policy::Cap::Write),
+    // One row covers a file and a folder since 1.10.0 (O-14): the `expect` count is what makes a folder delete a
+    // bigger act, rather than a second row that could be allowed while this one was denied.
     ("delete", proxtrace_core::policy::Cap::Delete),
     ("env", proxtrace_core::policy::Cap::Env),
-    // O-8: its own row, and it starts where every row starts — denied, because a capability absent from every set is
-    // refused. A person allowing `delete` has not allowed this one.
-    ("delete_tree", proxtrace_core::policy::Cap::DeleteTree),
 ];
 
 /// Whether this machine has been set up before. Used for one thing: the first run says what the app is.

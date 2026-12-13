@@ -17,10 +17,9 @@ pub enum Cap {
     /// state rather than the workspace, and because a person who wants an agent to have the workspace has not thereby
     /// said it may look at the machine.
     Env,
-    /// Removing a whole folder and everything in it. Its own row rather than riding on `delete`, because a person who
-    /// allowed deleting one file has not thereby agreed to lose a folder, and the tab exists to make that difference
-    /// visible. It is denied unless it is said otherwise, like every other row.
-    DeleteTree,
+    // 1.10.0: `DeleteTree` is gone. A folder delete is `delete` now (O-14) — the count in `expect` is what makes it a
+    // different size of act, not a second row, and a second row could be allowed while the first was denied, which was
+    // two answers to one question.
 }
 
 impl Cap {
@@ -35,7 +34,6 @@ impl Cap {
             Cap::Kill => "stopping what it started",
             Cap::Net => "reaching out to the network",
             Cap::Env => "reading a few harmless names out of this machine's environment",
-            Cap::DeleteTree => "removing a whole folder and everything inside it, with no undo",
         }
     }
 
@@ -51,7 +49,6 @@ impl Cap {
             Cap::Kill,
             Cap::Net,
             Cap::Env,
-            Cap::DeleteTree,
         ]
     }
 
@@ -65,7 +62,6 @@ impl Cap {
             Cap::Kill => "kill",
             Cap::Net => "net",
             Cap::Env => "env",
-            Cap::DeleteTree => "delete_tree",
         }
     }
 }

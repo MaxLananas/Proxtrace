@@ -821,7 +821,7 @@ What happened to each piece:
 
 | where | what |
 |---|---|
-| `Cap::Lend` | gone. The capability list is `read`, `write`, `delete`, `delete_tree`, `env` on the tab, and the row it used to drive is not drawn. |
+| `Cap::Lend` | gone. The capability list is `read`, `write`, `delete`, `env` on the tab (four rows since 1.10.0, when `delete_tree` folded into `delete`), and the row it used to drive is not drawn. |
 | `crates/app/src/lend.rs` | deleted: the parser, `--lend NAME=PATH`, `proxtrace lend`, `proxtrace unlend`, and their refusals. |
 | `Jail` | `Lent`, `set_lent`, `lent()`, `@name` addressing, `is_lent`, `LentReadOnly`, and the second root in the real-path check are all gone. A leading `@` is an ordinary character again. |
 | `/px1/self` | the `lent` list is gone, and the key with it: an agent that read an always-empty field would be reading a promise the jail no longer keeps. |
@@ -975,6 +975,49 @@ Two migration promises, because removing a feature is not the same as deleting i
 - `--lend`, `proxtrace lend` and `proxtrace unlend` **refuse out loud** and exit non-zero: *"lending was removed in
   1.9.0: nothing is lent, and nothing outside the folder is reachable. open the folder you want an agent to work in as
   the workspace instead"*. Silence would leave somebody believing a folder had been handed over.
+
+### 8.2z One delete, one page per section (1.10.0)
+
+**`fs.rmdir` and `fs.delete_tree` are gone; `fs.delete` does both.** 1.8.9 gave folders two tools of their own and left
+`fs.delete` refusing a folder with a sentence pointing at them — three tools for one intention. The ceremony now grows
+with the **target** rather than the tool (§8.2x keeps its reasoning; this is the shape):
+
+| target | what `POST /px1/fs/delete` does |
+|---|---|
+| a file | one `delete.intent` line, then the act; the answer is the bytes |
+| a folder **with** `"expect": 7` | the walk counts first; a mismatch is a refusal giving both numbers, nothing deleted |
+| a folder **without** `expect` | `px1.fs.expect`, naming the count it found — one more call, not a listing |
+| the workspace root | `px1.fs.root`, always |
+
+`expect: 0` removes an empty folder. A count sent for a file is refused (`px1.fs.not_a_folder`) rather than ignored,
+because a caller that sends one believes it is looking at a folder. One policy row, `deny` by default, and the **folder
+case always asks**: a request carrying `expect` goes to the desk whatever the tool row says, since "with my consent" and
+"while I am out" stay different promises. `Cap::DeleteTree` is deleted, `ENFORCED` is four rows, the catalogue ten tools.
+**`PROTOCOL` is not bumped** — a withdrawn route answers 404 with a sentence, which is a smaller lie than refusing every
+agent over a header it cannot negotiate. A `policy.json` naming `delete_tree` still loads: key dropped, file rewritten,
+one sentence, through the `notice` channel 1.9.0 built for `lend`.
+
+**The Policy tab is four pages.** 1.8.6 put all four sections on one page (§8.2s) with a verdict above them to answer
+*"what may this agent do"* without scrolling; 1.8.9 deleted the verdict, leaving four headings and four rules between a
+person and the row they came to change, while the rail — which names the sections and marks the empty ones — acted as a
+table of contents with no pages. Each section is now its own page, drawn through the same `sectioned` shape as Settings:
+`heading()` gives the name and the sentence, `[`/`]` change page, the arrows stay inside the page, and each page
+remembers the row it was left on.
+
+**`Enter` changes the row under the cursor, on every tab.** Capability rows flip; a path row cycles *read and write →
+read only → write only → back*, never through "neither" (that is a row that should not exist, and `x` removes rows); a
+tool mode cycles **stricter first** (`auto → ask → deny → auto`) so one press can never make a tool run unasked; a
+Settings switch cycles and a Settings fact row says where the thing is acted on. `Tools` is the exception, because `a`
+approves a program by hash and that is a ceremony rather than a keystroke.
+
+**The Tools tab draws its cursor the way Session does, on every row.** O-10 lit the cursor and dimmed the rest, which
+reads as "disabled" on a list where nine programs work, and the marker required `is_custom()` — so the cursor vanished on
+a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
+
+**Two things leave Settings.** The `r` that registered the app in installed apps is gone (`main` calls
+`ensure_registered` on every run), and with it the guide line promising `r open the folder this program is in`, which no
+key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
+used for grants and patterns, and a path is the one thing nobody types reliably.
 
 ### 8.2x A folder can be deleted, and the window stops narrating itself (1.8.9)
 
@@ -1409,7 +1452,7 @@ a path the workspace-wide rows decide exactly as they did before — so a folder
 and a folder with writing on can have `docs` made read-only, which are the two things people actually ask for.
 Deleting follows writing: a file somebody may not write is not one they may erase. `..` out of the folder matches no
 grant, and the jail refuses it a moment later; the two answers agree about what the path was because both are taken
-after the jail has normalised it. Only read, write, delete and delete_tree are path-shaped; `env` and the rest are still one
+after the jail has normalised it. Only read, write and delete are path-shaped; `env` and the rest are still one
 row each.
 
 **The Policy tab is a list you can edit.** The capability rows, the paths and the patterns kept out are one list under

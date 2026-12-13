@@ -145,6 +145,9 @@ pub struct Live {
     /// — so they are matched by kind, oldest first, and a fact that never finds its line is dropped rather than
     /// attached to whatever happens to be next. Nothing here is written down: the record is the record.
     pub said: std::collections::VecDeque<(String, Vec<(String, String)>)>,
+    /// The row the cursor was on in each section of the Policy tab, so `]` and `[` are a round trip rather than a
+    /// reset. One number per section; a section left parked on its empty line remembers the park.
+    section_memory: Vec<Option<usize>>,
     /// A line being typed on the Policy tab: which list it will go into, and what has been typed so far. `None` when
     /// nothing is being typed, which is most of the time.
     pub typing: Option<Typing>,
@@ -220,6 +223,7 @@ impl Live {
             helper: Helper::None,
             ignoring: Vec::new(),
             notice: String::new(),
+            section_memory: Vec::new(),
             handoff_note: String::new(),
             said: std::collections::VecDeque::new(),
             typing: None,
@@ -476,9 +480,12 @@ impl Live {
         // allowed — that is the row above — but it cannot be made silent, because the difference between "the agent
         // may do this with my consent" and "the agent may do this while I am out" is the whole of the ceremony around
         // a folder that cannot be put back. `A` on that row says so instead of doing nothing.
-        if tool == "fs.delete_tree" && mode == Mode::Auto {
+        if tool == "fs.delete" && mode == Mode::Auto {
+            // O-14, 1.10.0: the rule did not merge away with the tool. A file delete can run unasked if the person
+            // allowed it; a request carrying `expect` — a folder — always asks, whatever this row says. The row still
+            // cannot be set to `auto` at all, because a mode that is only sometimes true is not a mode.
             self.hint.set(
-                "fs.delete_tree always asks. it can be allowed or denied on the policy row, and it cannot be made to run unasked",
+                "fs.delete always asks for a folder. it can be allowed or denied on the policy row, and it cannot be made to run unasked",
             );
             return;
         }
@@ -790,17 +797,92 @@ impl Live {
         }
     }
 
+    /// Import a settings or policy file, by choosing it rather than typing it.
+    ///
+    /// O-18 (1.10.0): the picker is used everywhere a person would otherwise type a path. A path is the one thing
+    /// nobody can type reliably — spaces, backslashes, a `.json` that may or may not be there — and this program
+    /// already asks Windows for the folder in two other places. Where there is no dialog (not Windows, no PowerShell)
+    /// the keyboard is still there, unchanged, because a key that opens nothing would be worse than the typing it
+    /// replaced.
+    pub fn import_by_picking(&mut self) {
+        if !proxtrace_platform::picker::available() {
+            self.typing = Some(Typing::ImportPath(String::new()));
+            return;
+        }
+        match proxtrace_platform::picker::pick(proxtrace_platform::picker::Ask::File) {
+            Some(chosen) => self.import(&chosen.to_string_lossy()),
+            None => self.hint.set("nothing was chosen"),
+        }
+    }
+
     /// Enter on the row under the cursor: a capability turns on or off, and anything else says what its own key is.
-    fn flip_row(&mut self) {
+    fn change_row(&mut self) {
         match self.policy_row() {
             Some(PolicyRowRef::Capability(name)) => {
                 let on = !self.policy.allows(name);
                 self.set_capability(name, on);
             }
-            Some(PolicyRowRef::Grant(_)) => self.hint.set("a path is read or write: R and W set it, X removes it"),
-            Some(PolicyRowRef::KeptOut(_)) => self.hint.set("Enter does not change a pattern; X removes it"),
-            Some(PolicyRowRef::Tool(_)) => self.hint.set("a tool is auto, ask or deny: A, S and D set it"),
-            None => {}
+            // A path has two flags and one key, so it cycles: read and write, read only, write only, and back. R and W
+            // still set one flag alone, so the cycle never has to be walked.
+            Some(PolicyRowRef::Grant(at)) => {
+                let (read, write) = match self.policy.grants.get(at) {
+                    Some(grant) => (grant.read, grant.write),
+                    None => return,
+                };
+                // Three states, not four: "neither" is not a rule, it is a row that should not exist, and `x` is the
+                // key that takes one away. A cycle that passed through it would delete the row it was cycling.
+                let (next_read, next_write) = match (read, write) {
+                    (true, true) => (true, false),
+                    (true, false) => (false, true),
+                    _ => (true, true),
+                };
+                let path = self.policy.grants[at].path.clone();
+                self.grant(&path, next_read, next_write);
+            }
+            Some(PolicyRowRef::KeptOut(_)) => {
+                self.hint.set("a pattern has no value to change; x takes it away")
+            }
+            // Stricter first: a single Enter can make a tool ask, and can never make it run unasked in one press.
+            Some(PolicyRowRef::Tool(name)) => {
+                let now = {
+                    let perms = self.perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    perms.mode(&name)
+                };
+                let next = match now {
+                    Mode::Auto => Mode::Ask,
+                    Mode::Ask => Mode::Deny,
+                    Mode::Deny => Mode::Auto,
+                };
+                self.set_tool_mode(&name, next);
+            }
+            None => {
+                if self.section_cursor.is_some() {
+                    self.hint.set("this section is empty, so there is no row to change");
+                }
+            }
+        }
+    }
+
+    /// `Enter` on the Settings tab: a switch cycles, and a row that is a fact says where the thing is acted on rather
+    /// than doing nothing quietly. That second half matters — a fact row that swallowed the key would leave a person
+    /// unable to tell a broken key from a row with nothing to change.
+    fn change_setting(&mut self) {
+        let Some(row) = self.view().settings.get(self.selected).cloned() else { return };
+        match row.name.as_str() {
+            "Privacy" => self.toggle_setting("privacy"),
+            "Motion" => self.toggle_setting("motion"),
+            "Sound" => self.toggle_setting("sound"),
+            "Admission" => self.toggle_setting("admission"),
+            "Session" => self.hint.set("the session id is not a switch: c copies the note that carries it"),
+            "Address" => self.hint.set("the address is not a switch: c copies it with the code and the session"),
+            "Folder" => self.hint.set("the folder is the workspace: open another one from the launcher"),
+            "Tunnel helper" => self.hint.set("h fetches Cloudflare's release, and puts it where this program can find it"),
+            "Problem" => self.hint.set("that is what went wrong, not a switch: the keys line names what fixes it"),
+            _ if row.name.starts_with("Release key") || row.name.starts_with("Accepted key") => {
+                self.hint.set("a key is not a switch: k types one")
+            }
+            _ if row.name == "Tools" => self.hint.set("the tools folder is read again with r on the Tools tab"),
+            _ => self.hint.set("there is nothing to change on that row"),
         }
     }
 
@@ -1077,13 +1159,31 @@ impl Live {
             self.hint.set("there is no section that way");
             return;
         };
+        // Remember where the cursor was on the page being left, so coming back is a round trip (O-13).
+        let leaving = self.view().active_section().unwrap_or(0);
+        if self.section_memory.len() <= leaving {
+            self.section_memory.resize(leaving + 1, None);
+        }
+        self.section_memory[leaving] = if self.section_cursor == Some(leaving) { None } else { Some(self.selected) };
+        let remembered = self.section_memory.get(target).copied().flatten();
         if sections[target].count == 0 {
             self.section_cursor = Some(target);
         } else {
             self.section_cursor = None;
-            self.selected = sections[target].first;
+            let first = sections[target].first;
+            let last = first + sections[target].count - 1;
+            self.selected = remembered.map(|at| at.clamp(first, last)).unwrap_or(first);
         }
         self.hint.set(format!("{}: {}", sections[target].name.to_lowercase(), sections[target].hint));
+    }
+
+    /// Which rows the page the cursor is on holds: where the first one starts, and how many there are. Empty sections
+    /// have a place but no rows, and answer `Some((first, 0))` so a parked cursor is still "in" a page.
+    fn active_page(&self) -> Option<(usize, usize)> {
+        let view = self.view();
+        let group = view.active_section()?;
+        let section = view.sections().into_iter().nth(group)?;
+        Some((section.first, section.count))
     }
 
     /// The three lines the door is showing — address, code, session — as text.
@@ -1469,15 +1569,21 @@ impl Screen for Live {
                 self.selected = 0;
                 self.section_cursor = None;
             }
+            // O-13 (1.10.0): one section per page, so the arrows stay inside the page they are on. A parked cursor
+            // (an empty section) has no rows to move to, and the arrows leave it where it is — the rail and `]`/`[`
+            // are how a person changes page, which is the whole point of a page.
             Key::Up => {
-                // Leaving a parked cursor puts it back on a row: the arrows are still one list.
-                self.section_cursor = None;
-                self.selected = self.selected.saturating_sub(1);
+                if let Some((first, _)) = self.active_page() {
+                    if self.selected > first {
+                        self.selected -= 1;
+                    }
+                }
             }
             Key::Down => {
-                let count = self.view().row_count();
-                if self.section_cursor.take().is_none() && count > 0 && self.selected + 1 < count {
-                    self.selected += 1;
+                if let Some((first, count)) = self.active_page() {
+                    if count > 0 && self.selected + 1 < first + count {
+                        self.selected += 1;
+                    }
                 }
             }
             Key::Character('c') => {
@@ -1511,7 +1617,11 @@ impl Screen for Live {
             // `delete` and `env` were drawn on that tab and could not be turned on from the window at all.
             Key::Enter | Key::Character(' ') if self.tab == Tab::Session => self.open_line(),
             Key::Escape if self.tab == Tab::Session && self.session_open => self.open_line(),
-            Key::Enter | Key::Character(' ') if self.tab == Tab::Policy => self.flip_row(),
+            // O-17 (1.10.0): `Enter` changes the row under the cursor, whatever kind of row it is, and says why when
+            // there is nothing to change. Policy, in one key, covers four kinds of row; Settings covers switches and
+            // facts. The letters still work — the guides name them and the guides do not change.
+            Key::Enter | Key::Character(' ') if self.tab == Tab::Policy => self.change_row(),
+            Key::Enter | Key::Character(' ') if self.tab == Tab::Settings => self.change_setting(),
             Key::Character('A') if self.tab == Tab::Policy => self.mode_on_row(Mode::Auto),
             Key::Character('S') if self.tab == Tab::Policy => self.mode_on_row(Mode::Ask),
             Key::Character('D') if self.tab == Tab::Policy => self.mode_on_row(Mode::Deny),
@@ -1543,16 +1653,11 @@ impl Screen for Live {
                 self.typing = Some(Typing::Fingerprint(String::new()));
             }
             Key::Character('x') if self.tab == Tab::Settings => self.export(),
-            Key::Character('i') if self.tab == Tab::Settings => {
-                self.typing = Some(Typing::ImportPath(String::new()));
-            }
-            Key::Character('r') if self.tab == Tab::Settings => match std::env::current_exe() {
-                Ok(exe) => match crate::removal::register(&exe, crate::VERSION) {
-                    Ok(()) => self.hint.set("it is in installed apps now, with an uninstall button."),
-                    Err(reason) => self.hint.set(format!("not registered: {}", reason)),
-                },
-                Err(reason) => self.hint.set(format!("this program cannot find itself: {}", reason)),
-            },
+            Key::Character('i') if self.tab == Tab::Settings => self.import_by_picking(),
+            // O-16 (1.10.0): the key that registered the program in installed apps is gone. `main` calls
+            // `removal::ensure_registered` before anything else on every run, so the key asked a person to do by hand
+            // what had already been done — and the guide had been promising it opened the program's folder, which no
+            // key has done for some time.
             Key::Character('U') if self.tab == Tab::Settings => {
                 self.typing = Some(Typing::Uninstall(String::new()));
             }
@@ -1810,17 +1915,17 @@ mod tests {
         assert_eq!(live.tool_rows.len(), 1);
     }
 
-    /// O-8. The folder delete has a row of its own on the Policy tab, and a mode that cannot be turned off: its
-    /// capability can be allowed, and it always asks. That is a new idea — one tool whose mode the keys will not
-    /// change — so it is tested rather than trusted to a comment.
+    /// O-14. One row covers a file and a folder now, and the ceremony moved with it: the row can be allowed, and the
+    /// mode can never be `auto`, because a folder delete always asks whoever is at the window.
     #[test]
-    fn a_folder_delete_can_be_allowed_but_not_made_silent() {
-        let (mut live, _desk) = a_window("delete-tree");
+    fn a_delete_row_can_be_allowed_and_its_mode_can_never_be_made_silent() {
+        let (mut live, _desk) = a_window("delete-row");
         live.tab = Tab::Policy;
         // The row exists, and it starts denied like every row that nobody has said anything about.
         let rows = live.view().policy;
-        let at = rows.iter().position(|row| row.cap == "delete_tree").expect("no row for the folder delete");
-        assert!(rows[at].restrictive, "the folder delete started allowed");
+        assert!(rows.iter().any(|row| row.cap == "delete"), "no row for delete: {:?}", rows);
+        let at = rows.iter().position(|row| row.cap == "delete").expect("no row for delete");
+        assert!(rows[at].restrictive, "delete started allowed");
 
         // The capability itself flips, because allowing it is the person's decision to make.
         live.selected = at;
@@ -1829,20 +1934,31 @@ mod tests {
         live.key(Key::Enter);
         assert!(live.view().policy[at].restrictive, "Enter did not deny it again");
 
-        // Its mode row is further down the same list, and `A` there refuses rather than making it silent.
+        // `A` on its mode row refuses rather than making a folder delete silent.
         let view = live.view();
         let modes = view.modes.clone();
-        let which = modes.iter().position(|row| row.name == "fs.delete_tree").expect("no mode row for it");
+        let which = modes.iter().position(|row| row.name == "fs.delete").expect("no mode row for fs.delete");
         live.selected = view.policy.len() + view.grants.len() + view.ignores.len() + which;
         live.key(Key::Character('A'));
         assert!(live.hint.text().contains("always asks"), "{}", live.hint.text());
-        let tool = live.view().modes.iter().find(|row| row.name == "fs.delete_tree").cloned().unwrap();
+        let tool = live.view().modes.iter().find(|row| row.name == "fs.delete").cloned().unwrap();
         assert_eq!(tool.mode, "ask", "A made the folder delete silent");
         // Denying it is still allowed: a mode that could not be tightened would be worse than one that cannot be
         // loosened.
         live.key(Key::Character('D'));
-        let tool = live.view().modes.iter().find(|row| row.name == "fs.delete_tree").cloned().unwrap();
+        let tool = live.view().modes.iter().find(|row| row.name == "fs.delete").cloned().unwrap();
         assert_eq!(tool.mode, "deny", "D did not deny it");
+    }
+
+    /// And the rows on that tab are the four capabilities this build has, with no `delete_tree` left behind: a row that
+    /// nothing enforces is worse than no row, because it looks like a decision.
+    #[test]
+    fn the_capability_rows_are_the_ones_the_kernel_enforces() {
+        let (live, _desk) = a_window("caps");
+        let names: Vec<String> = live.view().policy.iter().map(|row| row.cap.clone()).collect();
+        assert_eq!(names, vec!["read", "write", "delete", "env"], "{:?}", names);
+        let tools: Vec<String> = live.view().modes.iter().map(|row| row.name.clone()).collect();
+        assert!(!tools.iter().any(|name| name == "fs.delete_tree" || name == "fs.rmdir"), "{:?}", tools);
     }
 
     /// O-10 item 2. `[` and `]` used to step over a section with no rows, so on a fresh policy the two keys could not
@@ -1886,18 +2002,119 @@ mod tests {
         live.key(Key::Character('['));
         assert!(live.hint.text().contains("no section that way"), "{}", live.hint.text());
 
-        // The arrows are still one list: a parked cursor goes back onto a row, and the cursor crosses out of the first
-        // section on its own.
+        // O-13 (1.10.0): one section per page, so the arrows stay on the page. A parked cursor has no rows and the
+        // arrows leave it parked; the cursor stops at the last row of its own section rather than crossing into one
+        // that is not drawn.
         live.key(Key::Character(']'));
         assert_eq!(live.section_cursor, Some(1));
         live.key(Key::Down);
-        assert_eq!(live.section_cursor, None, "the arrow left the cursor parked");
+        assert_eq!(live.section_cursor, Some(1), "an arrow unparked a cursor on a page with no rows");
+        live.key(Key::Character('['));
+        assert_eq!(live.view().active_section(), Some(0));
         let first_rows = sections[0].count;
-        for _ in 0..first_rows {
+        for _ in 0..first_rows + 2 {
             live.key(Key::Down);
         }
-        assert_eq!(live.selected, first_rows);
-        assert_ne!(live.view().active_section(), Some(0), "the arrows did not cross out of the first section");
+        assert_eq!(live.selected, first_rows - 1, "the arrow walked off the end of its own page");
+        assert_eq!(live.view().active_section(), Some(0));
+        // And the page it comes back to is the row it was left on, not the top of it.
+        live.key(Key::Character(']'));
+        live.key(Key::Character(']'));
+        live.key(Key::Character(']'));
+        live.key(Key::Character('['));
+        live.key(Key::Character('['));
+        live.key(Key::Character('['));
+        assert_eq!(live.selected, first_rows - 1, "coming back to a section lost the row it was left on");
+    }
+
+    /// O-17 (1.10.0). `Enter` is the key that changes the row under the cursor, on every tab. On Settings that means a
+    /// switch cycles and a fact row says where the thing is acted on, because a fact row that swallowed the key would
+    /// leave a person unable to tell a broken key from a row with nothing to change.
+    #[test]
+    fn enter_on_a_settings_row_changes_a_switch_and_explains_a_fact() {
+        let (mut live, _desk) = a_window("settings-enter");
+        live.tab = Tab::Settings;
+        live.section_cursor = None;
+
+        let at = live.view().settings.iter().position(|row| row.name == "Motion").expect("no motion row");
+        live.selected = at;
+        let before = live.settings.motion;
+        live.key(Key::Enter);
+        assert_eq!(live.settings.motion, !before, "Enter did not flip the switch");
+
+        // A fact row: the session id is not a switch, and the answer names the key that does carry it.
+        let at = live.view().settings.iter().position(|row| row.name == "Session").expect("no session row");
+        live.selected = at;
+        live.hint.set("");
+        live.key(Key::Enter);
+        assert!(live.hint.text().contains("copies the note"), "{}", live.hint.text());
+    }
+
+    /// O-16 (1.10.0). The program registers itself in installed apps before anything else on every run, so the key that
+    /// did it by hand is gone — and with it the guide line that had been promising to open the program's folder.
+    #[test]
+    fn the_register_key_and_its_guide_line_are_gone() {
+        let (mut live, _desk) = a_window("no-register");
+        live.tab = Tab::Settings;
+        live.hint.set("");
+        live.key(Key::Character('r'));
+        assert!(live.hint.text().is_empty(), "r still does something: {}", live.hint.text());
+        let view = live.view();
+        let frame = proxtrace_screen::render::render(&view, proxtrace_screen::Size::new(110, 30), 0);
+        let all: String =
+            (0..30).map(|row| proxtrace_screen::cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("open the folder this program is in"), "the false guide line is still drawn:\n{}", all);
+    }
+
+    /// O-13 (1.10.0). The Policy tab draws one section per page, so the last page is the tools and nothing else: its
+    /// name, its sentence, and its rows — proved here because a frame is a frame, and the pty harness cannot be relied
+    /// on to show the page a key just reached.
+    #[test]
+    fn the_last_section_draws_the_tools_and_nothing_else() {
+        let (mut live, _desk) = a_window("pages");
+        live.tab = Tab::Policy;
+        live.selected = 0;
+        for _ in 0..3 {
+            live.key(Key::Character(']'));
+        }
+        assert_eq!(live.view().active_section(), Some(3), "three jumps did not reach the last section");
+        let view = live.view();
+        let frame = proxtrace_screen::render::render(&view, proxtrace_screen::Size::new(100, 40), 0);
+        let all: String =
+            (0..40).map(|row| proxtrace_screen::cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("what each tool does without asking"), "no heading for the page:\n{}", all);
+        assert!(all.contains("fs.write"), "the page does not show the tools:\n{}", all);
+        // And the three sections that are not on this page are not on this page.
+        assert!(!all.contains("no path has its own permission"), "another page was drawn:\n{}", all);
+        assert!(!all.contains("nothing is kept out"), "another page was drawn:\n{}", all);
+        assert!(!all.contains("reads a file it was given"), "a capability page was drawn:\n{}", all);
+    }
+
+    /// O-17 on a path row: `Enter` cycles the two flags rather than doing nothing, and the order is the one the note
+    /// says — both, read only, write only, shut.
+    #[test]
+    fn enter_on_a_path_row_cycles_read_and_write() {
+        let (mut live, _desk) = a_window("path-enter");
+        live.tab = Tab::Policy;
+        // A grant on a path that is not there describes nothing, and the app refuses to make one.
+        std::fs::create_dir_all(Path::new(&live.workspace).join("docs")).unwrap();
+        live.grant("docs", true, true);
+        let at = live.view().policy.len();
+        live.selected = at;
+        live.section_cursor = None;
+
+        // Three states: "neither" would be a row that should not exist, and `x` is the key that removes one.
+        for expected in [(true, false), (false, true), (true, true)] {
+            live.key(Key::Enter);
+            let grant = live.policy.grants.iter().find(|grant| grant.path == "docs").cloned().expect("the grant went");
+            assert_eq!((grant.read, grant.write), expected, "the cycle went somewhere else: {}", live.hint.text());
+        }
+        // A pattern has no value to change, and the key says where the removing key is rather than doing nothing.
+        live.ignore("secrets", true);
+        let at = live.view().policy.len() + live.policy.grants.len();
+        live.selected = at;
+        live.key(Key::Enter);
+        assert!(live.hint.text().contains("takes it away") || live.hint.text().contains("x takes"), "{}", live.hint.text());
     }
 
     #[test]
@@ -1995,7 +2212,7 @@ mod tests {
     fn enter_flips_the_capability_row_the_cursor_is_on_and_says_what_the_others_need() {
         let (mut live, _desk) = a_window("flip");
         live.tab = Tab::Policy;
-        // The rows are read, write, delete, delete_tree, env in that order, and delete is the third.
+        // The rows are read, write, delete, env in that order, and delete is the third.
         let delete = live.view().policy.iter().position(|row| row.cap.eq_ignore_ascii_case("delete")).unwrap();
         live.selected = delete;
         let before = live.policy.allows("delete");
@@ -2006,10 +2223,22 @@ mod tests {
         live.key(Key::Enter);
         assert_eq!(live.policy.allows("delete"), before);
 
-        // On a tool row, Enter says which keys do work rather than pretending to be one of them.
+        // O-17 (1.10.0): on a tool row Enter changes the mode itself, stricter first — ask, then deny, then auto — so
+        // one press can never make a tool run unasked.
         live.selected = live.view().row_count() - 1;
+        let name = match live.policy_row() {
+            Some(PolicyRowRef::Tool(name)) => name,
+            other => panic!("the last row is not a tool: {:?}", other),
+        };
+        let mode = live.view().modes.iter().find(|row| row.name == name).cloned().unwrap().mode;
+        assert_eq!(mode, "ask", "this test expects the default");
         live.key(Key::Enter);
-        assert!(live.hint.text().contains("A, S and D"), "{}", live.hint.text());
+        let after = live.view().modes.iter().find(|row| row.name == name).cloned().unwrap().mode;
+        assert_eq!(after, "deny", "Enter did not tighten the mode first: {}", live.hint.text());
+        live.key(Key::Enter);
+        let after = live.view().modes.iter().find(|row| row.name == name).cloned().unwrap().mode;
+        assert_eq!(after, "run", "Enter did not go on to auto: {}", live.hint.text());
+        live.key(Key::Character('S'));
     }
 
     #[test]
