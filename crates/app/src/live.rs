@@ -1355,6 +1355,11 @@ impl Screen for Live {
             })
             .collect();
 
+        // What this machine has pinned, and what this build carries, so the two can be compared on the screen rather
+        // than in a person's head.
+        let built = crate::trust::release_key().map(|key| crate::keys::fingerprint(&key));
+        let pinned = crate::keys::load(&self.app_dir).fingerprint;
+        let accepted = pinned.clone().unwrap_or_else(|| "nothing yet".to_string());
         let settings_rows = vec![
             SettingRow {
                 group: 0,
@@ -1423,15 +1428,21 @@ impl Screen for Live {
                 value: crate::trust::release_key()
                     .map(|key| crate::keys::fingerprint(&key))
                     .unwrap_or_else(|| "none in this build".to_string()),
-                note: "the key an update has to be signed by".to_string(),
+                // Compiled in rather than fetched, which is what makes it worth anything: a key that arrives with the
+                // update it is supposed to check would agree with anything.
+                note: "the key an update has to be signed by. it travels inside the program".to_string(),
             },
             SettingRow {
                 group: 3,
                 name: "Accepted key".to_string(),
-                value: crate::keys::load(&self.app_dir)
-                    .fingerprint
-                    .unwrap_or_else(|| "nothing yet".to_string()),
-                note: "k types another fingerprint, and a key change is the one act worth typing out".to_string(),
+                value: accepted.clone(),
+                // The one comparison a person can make by eye: whether the key this machine pinned is the key this
+                // build carries. A difference is not necessarily an attack — it is a rotation, or it is one.
+                note: if pinned.is_some() && pinned == built {
+                    "the same key this build carries. it comes from the last update this machine accepted".to_string()
+                } else {
+                    "k types another fingerprint, and a key change is the one act worth typing out".to_string()
+                },
             },
             SettingRow {
                 group: 3,
@@ -1731,6 +1742,39 @@ mod tests {
 
     /// A window with nothing behind it but a real kernel, a real desk and a folder to point at. Enough to press keys
     /// against, which is the only way to test what a key does without a terminal.
+    /// O-25. The two keys a person might compare, on the screen rather than in their head: what the build carries and
+    /// what this machine last accepted. When they are the same the note says so, because "nothing yet" and "the key
+    /// everything is checked against" look identical to somebody who has not memorised a fingerprint.
+    #[test]
+    fn the_settings_screen_compares_the_pinned_key_with_the_one_the_build_carries() {
+        let (mut live, _desk) = a_window("trust-keys");
+        let built = crate::trust::release_key().expect("2.0.0 carries a release key");
+        let fingerprint = crate::keys::fingerprint(&built);
+        let row = |live: &Live, name: &str| {
+            live.view()
+                .settings
+                .iter()
+                .find(|row| row.name == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("no {} row", name))
+        };
+        assert_eq!(row(&live, "Release key").value, fingerprint);
+        assert_eq!(row(&live, "Accepted key").value, "nothing yet");
+
+        crate::keys::remember(&live.app_dir, &fingerprint).unwrap();
+        let accepted = row(&live, "Accepted key");
+        assert_eq!(accepted.value, fingerprint);
+        assert!(accepted.note.contains("the same key this build carries"), "{}", accepted.note);
+
+        // And a machine pinned to a different key says something else, without pretending it is an error.
+        live.hint.set("");
+        crate::keys::remember(&live.app_dir, "9C11 0022").unwrap();
+        let other = row(&live, "Accepted key");
+        assert_eq!(other.value, "9C11 0022");
+        assert!(!other.note.contains("the same key"), "{}", other.note);
+        assert!(other.note.contains("k types another fingerprint"), "{}", other.note);
+    }
+
     fn a_window(tag: &str) -> (Live, AskDesk) {
         use proxtrace_core::audit::Chain;
         use proxtrace_core::jail::Jail;
