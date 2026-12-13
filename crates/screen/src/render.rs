@@ -34,7 +34,11 @@ pub fn render(view: &View, size: Size, tick: u64) -> Frame {
 
     // Four rows of chrome: header, two rules, tabs, and the footer at the bottom.
     let body_top = 4;
-    let body_height = rows.saturating_sub(body_top + 2);
+    // An ask with an explanation takes a second line above the keys, and that line comes out of the body rather than
+    // out of the rule: a body whose last row is overwritten is a body that silently loses a line on the one screen
+    // where somebody is being asked to say yes to something.
+    let explained = view.ask.as_ref().map(|ask| ask.detail.is_some()).unwrap_or(false);
+    let body_height = rows.saturating_sub(body_top + 2 + usize::from(explained));
     match view.tab {
         Tab::Session => session(&mut frame, view, shape, body_top, body_height, tick),
         Tab::Policy => policy(&mut frame, view, shape, body_top, body_height, tick),
@@ -42,7 +46,6 @@ pub fn render(view: &View, size: Size, tick: u64) -> Frame {
         Tab::Settings => settings(&mut frame, view, shape, body_top, body_height, tick),
     }
 
-    frame.rule(rows - 2);
     if let Some(ask) = &view.ask {
         // A held request gets the line above the keys, on whatever tab is open, because an agent that is stopped is
         // stopped no matter what the person happens to be reading.
@@ -54,7 +57,19 @@ pub fn render(view: &View, size: Size, tick: u64) -> Frame {
             ACCENT,
             RESET
         );
-        footer_line(&mut frame, rows - 2, &line);
+        // Two lines when the agent explained itself, and the explanation above the command: a person reads top to
+        // bottom, and "it says: this lists the build folder" is the frame the command is read in. The rule is what
+        // gives way, because a rule is decoration and the claim about the command is not.
+        match ask.detail_line() {
+            Some(detail) => {
+                footer_line(&mut frame, rows - 3, &format!("{}{}{}", DIM, fit(&detail, columns), RESET));
+                footer_line(&mut frame, rows - 2, &line);
+            }
+            None => {
+                frame.rule(rows - 2);
+                footer_line(&mut frame, rows - 2, &line);
+            }
+        }
     } else if let Some(busy) = &view.busy {
         // Something with a length to it: a download. The same line as the ask, and for the same reason — it is not
         // finished, and the keys are not the point until it is. An ask outranks it, because an agent held is a person
@@ -1037,7 +1052,11 @@ mod tests {
     #[test]
     fn a_held_request_is_on_the_line_above_the_keys_on_every_tab() {
         let mut view = sample();
-        view.ask = Some(crate::view::AskRow { tool: "fs.write".into(), summary: "write docs/readme.md".into() });
+        view.ask = Some(crate::view::AskRow {
+            tool: "fs.write".into(),
+            summary: "write docs/readme.md".into(),
+            detail: None,
+        });
         for tab in [Tab::Session, Tab::Policy, Tab::Tools, Tab::Settings] {
             view.tab = tab;
             let frame = render(&view, Size::new(100, 30), 0);
@@ -1046,6 +1065,34 @@ mod tests {
             assert!(all.contains("y let it run"), "tab {:?}:\n{}", tab, all);
             assert!(all.contains("t refuse with a note"), "tab {:?}:\n{}", tab, all);
             assert_sound(&frame, Size::new(100, 30));
+        }
+    }
+
+    /// A shell call carries the agent's own sentence, and the person sees both lines: the command, and what the agent
+    /// claims it does. The claim is marked as the agent's, because the app has not checked it and cannot.
+    #[test]
+    fn an_explained_request_shows_the_command_and_the_sentence_about_it_without_eating_the_body() {
+        let mut view = sample();
+        view.ask = Some(crate::view::AskRow {
+            tool: "pwsh".into(),
+            summary: "run pwsh: Remove-Item -Recurse .\\build".into(),
+            detail: Some("deletes the build output so the next test run starts clean".into()),
+        });
+        for tab in [Tab::Session, Tab::Policy, Tab::Tools, Tab::Settings] {
+            view.tab = tab;
+            let frame = render(&view, Size::new(140, 30), 0);
+            let all: String = (0..30).map(|row| cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
+            assert!(all.contains("pwsh wants to run pwsh: Remove-Item -Recurse .\\build"), "tab {:?}:\n{}", tab, all);
+            assert!(
+                all.contains("it says: deletes the build output so the next test run starts clean"),
+                "the agent's sentence was not on the screen, tab {:?}:\n{}",
+                tab,
+                all
+            );
+            // The body gives up a row for it, so the two lines do not land on the last thing the person was reading.
+            let first = cells::plain(frame.line(3));
+            assert!(!first.contains("it says:"), "the sentence landed in the header: {}", first);
+            assert_sound(&frame, Size::new(140, 30));
         }
     }
 

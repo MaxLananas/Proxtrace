@@ -448,6 +448,9 @@ impl Live {
         }
         self.announced_ask = ask.id;
         self.output.push(format!("ask: {}", ask.line()));
+        if let Some(detail) = ask.detail_line() {
+            self.output.push(detail);
+        }
         self.hint.set(format!("{} — y lets it run, n refuses, t refuses with a note", ask.line()));
         // The tab is not changed. The question is drawn above the keys on every tab, and moving somebody away from the
         // policy row they were editing would be a bigger interruption than the question itself.
@@ -1464,7 +1467,11 @@ impl Screen for Live {
             agent,
             address: self.address.clone(),
             modes: self.tool_modes().iter().map(proxtrace_screen::ModeRow::from_row).collect(),
-            ask: self.desk.head().map(|ask| proxtrace_screen::AskRow { tool: ask.tool.clone(), summary: ask.summary.clone() }),
+            ask: self.desk.head().map(|ask| proxtrace_screen::AskRow {
+                tool: ask.tool.clone(),
+                summary: ask.summary.clone(),
+                detail: ask.detail.clone(),
+            }),
             ask_typing: matches!(self.typing, Some(Typing::DenyNote(_))),
             tunnel: self.tunnel.clone(),
             code: self.code.clone(),

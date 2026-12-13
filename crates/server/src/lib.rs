@@ -1081,8 +1081,32 @@ pub fn gate(
             &checked.id,
         )),
         Mode::Ask => {
+            let body: Value = serde_json::from_slice(&checked.parsed.body).unwrap_or(Value::Null);
+            // A shell is the one tool where a person saying yes is not being told what they are agreeing to unless the
+            // agent says it in words of its own. So an unexplained `pwsh` call is refused before anybody is asked:
+            // putting "run pwsh: Get-ChildItem ..\.." in front of somebody and letting them work out the consequences
+            // is how an ask teaches a person to press yes without reading. The tool refuses the same thing with the
+            // same code when it is called by hand; this is the copy that keeps the question from being asked at all.
+            if judged.as_deref() == Some("pwsh") && explanation(&body).is_none() {
+                return Some(tool_error_response(
+                    proxtrace_core::errors::ToolError::new(
+                        "px1.pwsh.no_explanation",
+                        "pwsh: this call did not say what the command does, so nobody was asked to approve it".to_string(),
+                    )
+                    .hint(
+                        "add \"explain\": one sentence in your own words about what the command does and why; \
+                         the person reads it before saying yes",
+                    ),
+                    now_ms,
+                    &checked.id,
+                ));
+            }
             let summary = what_it_wants(tool, &checked.parsed);
-            let answer = desk.raise(tool, &summary, now_ms);
+            let said = explanation(&body);
+            let answer = match &said {
+                Some(said) => desk.raise_with(tool, &summary, Some(said), now_ms),
+                None => desk.raise(tool, &summary, now_ms),
+            };
             if answer.is_accept() {
                 return None;
             }
@@ -1144,6 +1168,19 @@ fn what_it_wants(tool: &str, parsed: &Parsed) -> String {
     }
 }
 
+/// What the agent says the command does, when it says anything.
+///
+/// Only `pwsh` requires this, and only `pwsh` has it in the manifest. Read here as well so the question can show it
+/// beside the command rather than making a person go and look for it.
+fn explanation(body: &Value) -> Option<String> {
+    let said = body.get("args")?.get("explain")?.as_str()?;
+    let trimmed = said.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(shorten_with(trimmed, 220))
+}
+
 /// The one argument worth putting in the question, and not more than fits.
 ///
 /// A tool call carries whatever the tool asked for, and most of it is noise to a person deciding whether to say yes.
@@ -1157,24 +1194,27 @@ fn notable(body: &Value) -> Option<String> {
             if trimmed.is_empty() {
                 continue;
             }
-            return Some(shorten(trimmed));
+            // A shell command gets more room than a path: "Remove-Item -Recurse .\build -Force -ErrorAction Stop" is
+            // already past the old limit, and a command cut in the middle is a command a person cannot judge.
+            let budget = if key == "command" { 160 } else { 72 };
+            return Some(shorten_with(trimmed, budget));
         }
     }
     None
 }
 
-/// Enough of a value to recognise it, and an ellipsis rather than a promise that it is all of it.
-fn shorten(text: &str) -> String {
-    const MOST: usize = 72;
+/// Enough of a value to recognise it, and an ellipsis rather than a promise that it is all of it. The budget is the
+/// caller's: a path and a shell command do not need the same amount of room to be recognised.
+fn shorten_with(text: &str, most: usize) -> String {
     let one_line: String = text
         .chars()
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
         .collect();
     let squeezed = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if squeezed.chars().count() <= MOST {
+    if squeezed.chars().count() <= most {
         squeezed
     } else {
-        format!("{}…", squeezed.chars().take(MOST).collect::<String>())
+        format!("{}…", squeezed.chars().take(most).collect::<String>())
     }
 }
 

@@ -1141,11 +1141,19 @@ fn permitted(tag: &str) -> (Server, AgentKey, AskDesk, std::path::PathBuf) {
 
 /// Answer the next ask, whichever thread is waiting on it, and give back the line the person was shown.
 fn answer_next(desk: &AskDesk, answer: Answer) -> String {
+    let (line, _detail) = answer_next_both(desk, answer);
+    line
+}
+
+/// The same, keeping the second line as well: on a shell call a person reads two lines, and a test about the second
+/// one has to be able to see it.
+fn answer_next_both(desk: &AskDesk, answer: Answer) -> (String, Option<String>) {
     for _ in 0..600 {
         if let Some(ask) = desk.head() {
             let line = ask.line();
+            let detail = ask.detail_line();
             assert!(desk.answer(ask.id, answer), "the ask was gone before it could be answered");
-            return line;
+            return (line, detail);
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -1452,12 +1460,51 @@ fn a_tool_call_question_names_the_argument_that_decides_what_it_is() {
     let body = call_body(
         "pwsh",
         "run",
-        serde_json::json!({ "command": "Remove-Item -Recurse -Force ./src" }),
+        serde_json::json!({
+            "command": "Remove-Item -Recurse -Force ./src",
+            "explain": "deletes the source folder and everything in it so the tree can be re-created",
+        }),
     );
     let wire = envelope(&key, "POST", "/px1/tools/call", &body, NOW, "q1");
     let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
     let line = answer_next(&desk, Answer::Deny);
     assert_eq!(line, "tools.call wants to run pwsh: Remove-Item -Recurse -Force ./src", "{}", line);
+    let response = waiting.join().unwrap();
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// 2.2.0. A shell call has to say what it does. The person being asked to approve arbitrary code is the one who pays
+/// for a command they did not understand, so the refusal happens before the question rather than after it.
+#[test]
+fn a_shell_call_without_an_explanation_is_refused_and_nobody_is_asked() {
+    let (mut server, key, desk, base) = permitted("tools-unexplained");
+    let body = call_body("pwsh", "run", serde_json::json!({ "command": "Remove-Item -Recurse ." }));
+    let response = server.handle(&envelope(&key, "POST", "/px1/tools/call", &body, NOW, "e1"), NOW);
+    assert_eq!(response.status, 400, "{:?}", body_of(&response));
+    let said = body_of(&response).to_string();
+    assert!(said.contains("px1.pwsh.no_explanation"), "{}", said);
+    assert!(said.contains("did not say what the command does"), "{}", said);
+    assert!(desk.head().is_none(), "a person was asked about a command whose purpose nobody had been told");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// And when it does explain itself, the question carries both lines: the command, and the agent's claim about it. The
+/// claim is the agent's words on the wire, not the app's summary of them.
+#[test]
+fn an_explained_shell_call_shows_the_command_and_the_agents_own_sentence() {
+    let (mut server, key, desk, base) = permitted("tools-explained");
+    let said = "lists the build folder so I can see what the last run produced";
+    let body = call_body(
+        "pwsh",
+        "run",
+        serde_json::json!({ "command": "Get-ChildItem .\\build", "explain": said }),
+    );
+    let wire = envelope(&key, "POST", "/px1/tools/call", &body, NOW, "e2");
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    let (line, detail) = answer_next_both(&desk, Answer::Deny);
+    assert_eq!(line, "tools.call wants to run pwsh: Get-ChildItem .\\build", "{}", line);
+    assert_eq!(detail.as_deref(), Some(format!("it says: {}", said).as_str()));
     let response = waiting.join().unwrap();
     assert_eq!(response.status, 403, "{:?}", body_of(&response));
     std::fs::remove_dir_all(&base).ok();
@@ -1469,12 +1516,15 @@ fn a_tool_call_question_names_the_argument_that_decides_what_it_is() {
 fn a_long_argument_is_shortened_with_an_ellipsis() {
     let (mut server, key, desk, base) = permitted("tools-question-long");
     let long = "x".repeat(500);
-    let body = call_body("pwsh", "run", serde_json::json!({ "command": long }));
+    let body = call_body("pwsh", "run", serde_json::json!({ "command": long, "explain": "does something long" }));
     let wire = envelope(&key, "POST", "/px1/tools/call", &body, NOW, "q2");
     let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
     let line = answer_next(&desk, Answer::Deny);
     assert!(line.ends_with('…'), "{}", line);
-    assert!(line.chars().count() < 120, "the question is {} characters long", line.chars().count());
+    // A shell command is allowed more of the question than a path is, because "Remove-Item -Recurse .\build -Force
+    // -ErrorAction Stop" is past the old limit and a command cut in the middle is a command nobody can judge. It is
+    // still bounded, and the window cuts it to its own width after this.
+    assert!(line.chars().count() < 200, "the question is {} characters long", line.chars().count());
     let _ = waiting.join().unwrap();
     std::fs::remove_dir_all(&base).ok();
 }

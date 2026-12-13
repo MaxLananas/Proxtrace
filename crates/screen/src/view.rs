@@ -114,11 +114,19 @@ impl ModeRow {
 pub struct AskRow {
     pub tool: String,
     pub summary: String,
+    /// What the agent says the command does. `None` for tools that do not require an explanation, which is every tool
+    /// but `pwsh`: a sentence about a file write is the path repeated in worse words.
+    pub detail: Option<String>,
 }
 
 impl AskRow {
     pub fn line(&self) -> String {
         format!("{} wants to {}", self.tool, self.summary)
+    }
+
+    /// The agent's own sentence, marked as the agent's, so nobody reads it as the app's opinion of the command.
+    pub fn detail_line(&self) -> Option<String> {
+        self.detail.as_ref().map(|detail| format!("it says: {}", detail))
     }
 }
 

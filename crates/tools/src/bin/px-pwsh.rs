@@ -29,7 +29,7 @@ const MANIFEST: &str = r#"{
   "schema": 1,
   "name": "pwsh",
   "version": "0.1.0",
-  "summary": "Run PowerShell — arbitrary code, with your rights, able to leave the workspace. Every call asks first",
+  "summary": "Run PowerShell — arbitrary code, with your rights, able to leave the workspace. Every call says what it does and asks first",
   "access": "write",
   "timeout_ms": 180000,
   "commands": [
@@ -38,6 +38,7 @@ const MANIFEST: &str = r#"{
       "summary": "Run one PowerShell command line in the workspace",
       "args": [
         { "name": "command", "kind": "text", "summary": "the command, exactly as you would type it", "required": true },
+        { "name": "explain", "kind": "text", "summary": "what this command does and why, in your own words; the person reads it before saying yes", "required": true },
         { "name": "cwd", "kind": "path", "summary": "the folder to start in", "default": "." },
         { "name": "timeout", "kind": "number", "summary": "seconds to allow, up to 180", "default": 120 }
       ]
@@ -52,6 +53,9 @@ const MANIFEST: &str = r#"{
 
 pub const MISSING: &str = "px1.pwsh.missing";
 pub const NOTHING_TO_RUN: &str = "px1.pwsh.nothing";
+/// Refused because nobody said what the command does. The app uses the same code, so an agent that reads it once has
+/// read it everywhere.
+pub const NO_EXPLANATION: &str = "px1.pwsh.no_explanation";
 
 /// Where PowerShell is on this machine, if it is. Shared with `shot`, which captures the screen through it on windows.
 pub use proxtrace_tools::shell::find_powershell as find_shell;
@@ -76,6 +80,17 @@ impl Pwsh {
         if command.trim().is_empty() {
             return Err(ToolError::new(NOTHING_TO_RUN, "pwsh: the command is empty"));
         }
+        // Required, not optional. The person being asked to approve this is the one who pays for a command they did not
+        // understand, and an agent that cannot say what a line of PowerShell does has not finished thinking about it.
+        // The same check runs in the app before the question is raised; this one is for the tool called by hand.
+        let explain = text(args, "explain")?.trim().to_string();
+        if explain.is_empty() {
+            return Err(ToolError::new(
+                NO_EXPLANATION,
+                "pwsh: nothing said what this command does, so it was not run".to_string(),
+            )
+            .hint("pass \"explain\": one sentence in your own words about what it does and why; a person is being asked to allow it"));
+        }
         let cwd = self.place.existing(&optional_text(args, "cwd").unwrap_or_else(|| ".".to_string()))?;
         if !cwd.is_dir() {
             return Err(ToolError::new("px1.pwsh.not_a_folder", format!("pwsh: {}: that is a file", cwd.display())));
@@ -99,6 +114,7 @@ impl Pwsh {
         .map_err(|e| ToolError::new("px1.pwsh.cannot_start", format!("pwsh: {}", e)))?;
         Ok(json!({
             "command": command,
+            "explain": explain,
             "cwd": cwd.to_string_lossy(),
             "shell": shell.to_string_lossy(),
             "ok": outcome.ok,
@@ -217,7 +233,7 @@ mod tests {
     fn without_powershell_the_run_command_refuses_and_names_what_it_wanted() {
         let (place, _dir) = workspace("missing");
         let mut pwsh = Pwsh { place, shell: None };
-        let error = pwsh.call("run", &args(&[("command", json!("Get-Location"))])).unwrap_err();
+        let error = pwsh.call("run", &args(&[("command", json!("Get-Location")), ("explain", json!("prints where the shell is"))])).unwrap_err();
         assert_eq!(error.code, MISSING);
         let said = error.to_json().to_string();
         assert!(said.contains("pwsh"), "{}", said);
@@ -230,7 +246,7 @@ mod tests {
     fn an_empty_command_is_refused_rather_than_starting_a_shell_for_nothing() {
         let (place, _dir) = workspace("empty");
         let mut pwsh = Pwsh { place, shell: Some(PathBuf::from("/bin/true")) };
-        let error = pwsh.call("run", &args(&[("command", json!("   "))])).unwrap_err();
+        let error = pwsh.call("run", &args(&[("command", json!("   ")), ("explain", json!("nothing at all"))])).unwrap_err();
         assert_eq!(error.code, NOTHING_TO_RUN);
     }
 
@@ -245,11 +261,41 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut pwsh = Pwsh { place, shell: Some(script) };
-        let said = pwsh.call("run", &args(&[("command", json!("Get-Location")), ("cwd", json!("sub"))])).unwrap();
+        let said = pwsh.call(
+            "run",
+            &args(&[
+                ("command", json!("Get-Location")),
+                ("explain", json!("prints the folder the shell starts in")),
+                ("cwd", json!("sub")),
+            ]),
+        )
+        .unwrap();
         let out = said["stdout"].as_str().unwrap();
         assert!(out.starts_with("-NoProfile\n-NonInteractive\n-Command\nGet-Location\n"), "{}", out);
         assert!(out.contains(&format!("cwd={}", dir.join("sub").display())), "{}", out);
         assert!(said["note"].as_str().unwrap().contains("outside the workspace"), "{}", said);
+    }
+
+    /// 2.2.0. A shell call has to say what it does. The person approving a command is the one who pays for not
+    /// understanding it, so the tool refuses an unexplained one rather than running it or asking about it.
+    #[test]
+    fn a_command_nobody_explained_is_refused_and_the_answer_names_the_argument_to_add() {
+        let (place, _dir) = workspace("unexplained");
+        let mut pwsh = Pwsh { place, shell: Some(PathBuf::from("/bin/true")) };
+        let error = pwsh.call("run", &args(&[("command", json!("Get-Location"))])).unwrap_err();
+        assert!(
+            error.code == NO_EXPLANATION || error.code == proxtrace_core::tool::MISSING_ARG,
+            "{}",
+            error.code
+        );
+        let said = error.to_json().to_string();
+        assert!(said.contains("explain"), "the refusal did not name the argument to add: {}", said);
+        // The manifest marks it required, so an agent that reads the tool once knows before it calls.
+        let manifest = pwsh.manifest();
+        let run = manifest.commands.iter().find(|c| c.name == "run").expect("no run command");
+        let explain = run.args.iter().find(|arg| arg.name == "explain").expect("no explain argument");
+        assert!(explain.required, "explain is optional, so nothing makes an agent say what the command does");
+        assert!(explain.summary.contains("what this command does"), "{}", explain.summary);
     }
 
     /// A cwd that leaves the workspace is refused before the shell is started, which is the one part of the folder
@@ -258,7 +304,8 @@ mod tests {
     fn a_working_directory_outside_the_workspace_is_refused() {
         let (place, _dir) = workspace("cwd");
         let mut pwsh = Pwsh { place, shell: Some(PathBuf::from("/bin/true")) };
-        let error = pwsh.call("run", &args(&[("command", json!("x")), ("cwd", json!(".."))])).unwrap_err();
+        let error = pwsh.call("run", &args(&[("command", json!("x")), ("explain", json!("x")), ("cwd", json!(".."))]))
+            .unwrap_err();
         assert!(error.code.starts_with("px1.jail."), "{}", error.code);
     }
 }

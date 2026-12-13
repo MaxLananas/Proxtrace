@@ -815,6 +815,9 @@ fn serve_command(args: &[String]) -> Result<(), String> {
         // refusal rather than a yes, because a script with no terminal is exactly the case this must not get wrong.
         if let Some(ask) = built.live.desk.head() {
             println!("ask: {}   [y] let it run  [n] refuse  [n <why>] refuse with a note", ask.line());
+            if let Some(detail) = ask.detail_line() {
+                println!("     {}", detail);
+            }
             let _ = std::io::stdout().flush();
             let mut typed = String::new();
             let read = std::io::stdin().read_line(&mut typed).unwrap_or(0);

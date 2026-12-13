@@ -40,6 +40,10 @@ pub struct Ask {
     pub tool: String,
     /// What it wants to do, in the agent's own terms, e.g. `write docs/readme.md`. Short, because it is a question.
     pub summary: String,
+    /// The agent's own sentence about what the command does, when a tool demands one. `pwsh` demands one: a person is
+    /// being asked to approve arbitrary code, and "run pwsh: Remove-Item -Recurse .\build" asks them to work out the
+    /// consequences on their own. The sentence is the agent's claim, shown as its claim and not as the app's.
+    pub detail: Option<String>,
     pub asked_ms: u64,
 }
 
@@ -47,6 +51,11 @@ impl Ask {
     /// The line the window draws, and the line the printed mode prints.
     pub fn line(&self) -> String {
         format!("{} wants to {}", self.tool, self.summary)
+    }
+
+    /// The second line, when the agent said something about the first one.
+    pub fn detail_line(&self) -> Option<String> {
+        self.detail.as_ref().map(|detail| format!("it says: {}", detail))
     }
 }
 
@@ -147,6 +156,13 @@ impl AskDesk {
     /// accepted, refused, timed out or interrupted. There is no `Option`, because "nobody answered" and "no" are the
     /// same instruction to the agent and forcing every caller to remember that is how one of them forgets.
     pub fn raise(&self, tool: &str, summary: &str, now_ms: u64) -> Answer {
+        self.raise_with(tool, summary, None, now_ms)
+    }
+
+    /// The same, with the agent's own sentence about what it is about to do. A second line rather than a longer first
+    /// one: the command and the claim about the command are different kinds of thing, and a person deciding should be
+    /// able to see which is which.
+    pub fn raise_with(&self, tool: &str, summary: &str, detail: Option<&str>, now_ms: u64) -> Answer {
         let (id, behaviour) = {
             let mut state = self.lock();
             match &state.behaviour {
@@ -163,6 +179,7 @@ impl AskDesk {
                 id,
                 tool: tool.to_string(),
                 summary: summary.to_string(),
+                detail: detail.map(|d| d.to_string()),
                 asked_ms: now_ms,
             });
             (id, ())
