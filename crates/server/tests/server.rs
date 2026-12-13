@@ -1654,7 +1654,22 @@ fn host_full_mode_bypasses_asks_but_not_revocation_or_privilege() {
     let checked = server.precheck(&raw, NOW).ok().unwrap();
     assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_none());
     let response = server.answer(checked, NOW);
-    assert_eq!(response.status, if proxtrace_platform::controlled::elevated().unwrap() { 403 } else { 200 });
+    let elevated = proxtrace_platform::controlled::elevated().unwrap();
+    assert_eq!(response.status, if elevated { 403 } else { 200 });
+    if !elevated {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let status = host.lock().unwrap().status();
+            if status["job"]["state"] == "finished" {
+                assert_eq!(status["job"]["code"], 7);
+                assert_eq!(status["job"]["audit_completion"], true);
+                assert!(status["job"]["stdout"].as_str().unwrap().contains("host-ok"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "automatic command did not complete");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     host.lock().unwrap().revoke();
     std::fs::remove_dir_all(base).ok();
 }
