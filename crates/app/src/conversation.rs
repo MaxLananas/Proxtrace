@@ -122,6 +122,16 @@ impl<'a> Conversation<'a> {
                 self.say(format!("Bienvenue · 1/3 Dossier partagé : {}\n2/3 Agent : {}. Appairage : /setup cancel puis /pair si nécessaire.\n3/3 Choisissez : 1 dossier seulement ; 2 supervisé (approbations) ; 3 automatique (droits larges du compte). Entrez 1, 2 ou 3 ; aucun droit n’est encore ajouté.", self.live.workspace, self.live.view().agent.unwrap_or_else(|| "aucun agent admis".into())));
             }
             "/dashboard" => { self.dashboard = true; }
+            _ if text.starts_with("/recap export ") => {
+                let path = text.trim_start_matches("/recap export ").trim().trim_matches('"');
+                let snapshot = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).mission();
+                let audited = self.live.kernel.lock().unwrap_or_else(|p| p.into_inner()).note(crate::now_ms(), "mission.export.intent", "explicit local metadata export; path and content omitted").is_ok();
+                if !audited { self.say("Export refusé : journal indisponible.".into()); return; }
+                self.say(match proxtrace_server::mission::export_snapshot(&snapshot, std::path::Path::new(path)) {
+                    Ok(()) => "Carnet exporté en JSON par création exclusive. Aucun écrasement ; aucun contenu de capture/frappe/sortie. Gardez ce fichier dans un emplacement privé.".into(),
+                    Err(_) => "Export impossible : indiquez un chemin absolu privé dans un dossier existant et un nom neuf. Vérifiez les droits et l’espace disque ; un fichier partiel peut subsister si l’écriture a échoué.".into(),
+                });
+            }
             "/recap" => {
                 let mission = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).mission();
                 self.say(format!("Récapitulatif de mission · {} événements ; {} anciens hors mémoire. Vérifié = état précis relu, PAS réussite globale. Aucun secret/capture conservé ici.", mission["total_events"], mission["dropped_events"]));

@@ -1761,3 +1761,53 @@ fn host_window_observation_does_not_grant_focus_or_keyboard() {
     assert_eq!(server.answer(checked, NOW).status, 403);
     std::fs::remove_dir_all(base).ok();
 }
+
+#[test]
+fn host_interactive_signed_input_returns_real_output_and_revokes_pending_lines() {
+    let (mut server, key, base, _) = server_for("host-interactive", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(30, false).unwrap()).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&host_body(10000)).unwrap();
+    value["interactive"] = serde_json::json!(true);
+    #[cfg(windows)]
+    { value["args"] = serde_json::json!(["/D", "/C", "set /p value="]); }
+    #[cfg(not(windows))]
+    { value["args"] = serde_json::json!(["-c", "read line; printf 'received:%s' \"$line\""]); }
+    let body = serde_json::to_vec(&value).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &body, NOW, "interactive-start");
+    let response = server.handle(&raw, NOW);
+    if proxtrace_platform::controlled::elevated().unwrap() { assert_eq!(response.status, 403); return; }
+    assert_eq!(response.status, 200);
+    let job = body_of(&response)["result"]["job"].as_u64().unwrap();
+    let input = serde_json::to_vec(&serde_json::json!({"job":job,"text":"private-test-line"})).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/input", &input, NOW, "interactive-send");
+    assert_eq!(server.handle(&raw, NOW).status, 202);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let status = host.lock().unwrap().status();
+        if status["job"]["state"] == "finished" {
+            #[cfg(not(windows))]
+            assert!(status["job"]["stdout"].as_str().unwrap().contains("received:private-test-line"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!host.lock().unwrap().mission().to_string().contains("private-test-line"));
+    let raw = envelope(&key, "POST", "/px1/host/input", &input, NOW, "interactive-stale");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    host.lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_uia_invoke_needs_input_and_observation_cannot_send_process_input() {
+    let (mut server, key, base, _) = server_for("host-uia-grants", read_write_policy());
+    server.host().lock().unwrap().activate(proxtrace_core::access::Grant::supervised(60, "observe=auto", false).unwrap()).unwrap();
+    for (nonce, body) in [("uia-invoke-deny", br#"{"action":"accessibility_invoke","window":123,"runtime_id":[1,2]}"#.as_slice()), ("uia-guard-deny", br#"{"action":"text","text":"x"}"#.as_slice())] {
+        assert_eq!(server.handle(&envelope(&key, "POST", "/px1/host/desktop", body, NOW, nonce), NOW).status, 403);
+    }
+    let raw = envelope(&key, "POST", "/px1/host/input", br#"{"job":1,"text":"x"}"#, NOW, "uia-no-exec");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}

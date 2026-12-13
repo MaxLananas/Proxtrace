@@ -55,6 +55,7 @@ try {
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', 'host_')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'desktop::tests::')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'mission::tests::')
+    Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'accessibility::tests::')
     $syntaxTokens = $null
     $syntaxErrors = $null
     [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'spec/tools/try-windows.ps1'), [ref]$syntaxTokens, [ref]$syntaxErrors) | Out-Null

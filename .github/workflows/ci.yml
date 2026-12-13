@@ -88,6 +88,10 @@ jobs:
         shell: pwsh
         run: ./spec/tools/test-windows.ps1
 
+      - name: real isolated UI Automation fixture
+        shell: pwsh
+        run: powershell.exe -NoProfile -STA -File ./spec/tools/test-uia-windows.ps1
+
   archive:
     name: the archive stands alone
     runs-on: ubuntu-latest

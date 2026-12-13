@@ -64,6 +64,7 @@ impl Request {
             None => None,
             Some(value) => Some(value.as_u64().filter(|id| *id > 0 && *id <= usize::MAX as u64).ok_or("valid expected_window id required")?),
         };
+        if expected_window.is_some() && matches!(action, Action::Accessibility(_) | Action::AccessibilityInvoke(..)) { return Err("UIA uses window/runtime identity, not foreground guards"); }
         Ok(Self { action, capability, expected_window })
     }
     pub fn summary(&self) -> &'static str {
