@@ -184,6 +184,6 @@ ran it in a VM or not at all than ran it on faith. What it does offer, for the p
 believe:
 
 - the six files to read, in order, are listed in [`SECURITY.md`](SECURITY.md) §6 — about 1 200 lines in total;
-- `cargo test --workspace` runs 626 tests, named after the things they refuse;
+- `cargo test --workspace` runs 627 tests, named after the things they refuse;
 - the ten-minute attack checklist is in [`ADVERSARIAL-TESTING.md`](ADVERSARIAL-TESTING.md) §4;
 - and if you find something that is wrong, privately is the right way to say so: `../SECURITY.md`.

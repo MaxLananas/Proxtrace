@@ -15,7 +15,7 @@ testing and delivers assurances is worse than no document at all.
 
 ## 1. What is implemented
 
-**626 tests**, run by `cargo test --workspace` on Linux in CI and compiled on Windows, under `RUSTFLAGS=-D warnings`
+**627 tests**, run by `cargo test --workspace` on Linux in CI and compiled on Windows, under `RUSTFLAGS=-D warnings`
 (there is no such thing as a passing warning here). They are ordinary Rust tests, not the RT program: what they share
 with the RT program is the *naming* convention — a test is named after the thing it refuses.
 

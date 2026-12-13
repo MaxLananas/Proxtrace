@@ -374,6 +374,12 @@ CI has produced bytes. A release published without a signed manifest is not one 
 > `SECURITY.md` is how to report a problem privately, and `TRADEMARK.md` is about the name — the code is MIT/Apache-2.0,
 > the name is not part of that grant, and a modified build distributed to other people should carry its own name.
 
+> **Working on it.** [`CONTRIBUTING.md`](CONTRIBUTING.md) has the four rules that are not negotiable, what CI actually
+> runs (Linux tests, Windows build, `-D warnings`), where a test goes and the two traps that have cost time before.
+> [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) is short and specific to this project — it says that criticism of the
+> security posture is a contribution, and that sending somebody a program to run on trust is not what happens here. The
+> issue forms point a security report at the private channel instead of the tracker.
+
 > **The app carries no cloudflared.** The release is `proxtrace.exe`, `px-find.exe`, two licences and this README. The
 > helper is found in the order a person would look: `--helper`, then the one remembered in settings, then the one this
 > app installed, then a `cloudflared` already on your `PATH`. With none of those and a terminal attached, `serve` asks

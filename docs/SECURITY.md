@@ -159,7 +159,7 @@ rules for it, with no undo. It refuses a folder too close to the root of the dri
 ## 6. How to check this page instead of believing it
 
 ```bash
-cargo test --workspace                     # 626 tests; the security ones are named after what they refuse
+cargo test --workspace                     # 627 tests; the security ones are named after what they refuse
 cargo test -p proxtrace-core jail          # the folder line, kind by kind
 cargo test -p proxtrace-core auth          # signatures, skew, replay
 cargo test -p proxtrace-server --test server   # the gate, the questions, the refusals

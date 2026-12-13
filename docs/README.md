@@ -15,9 +15,12 @@ repository — where a document and the code disagree, the code is right and the
 | [`ADVERSARIAL-TESTING.md`](ADVERSARIAL-TESTING.md) | somebody who wants to break it | what is actually tested, what is only *planned*, and how to attack it yourself |
 | [`TRUST.md`](TRUST.md) | somebody whose antivirus lit up | why this is not malware, how to verify a download and a build, and how to run it with less trust than this page asks for |
 
-Two documents live outside this folder for reasons a person looking for them will guess:
-[`../SECURITY.md`](../SECURITY.md) is how to report a vulnerability privately, and [`../TRADEMARK.md`](../TRADEMARK.md)
-is about the name.
+Four pages live outside this folder, and a person looking for them will guess why:
+[`../SECURITY.md`](../SECURITY.md) is how to report a vulnerability privately,
+[`../TRADEMARK.md`](../TRADEMARK.md) is about the name,
+[`../CONTRIBUTING.md`](../CONTRIBUTING.md) is how to change the code — the four rules that are not negotiable, what CI
+runs, and where a test goes — and [`../CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) is how people are expected to treat
+each other here, which in this project includes not overstating what the program defends against.
 
 The design itself is not here. `spec/PROXTRACE-SPEC.md` is the specification, section by section, including the
 decisions that were reversed and why; `notes/DECISION-RECORD.md` is the reasoning behind each one;
@@ -52,7 +55,7 @@ LICENSE-MIT         the code is under MIT or Apache-2.0, at your choice
 LICENSE-APACHE
 ```
 
-About 33 000 lines of Rust in 98 files, and 626 tests. The split between `app` and everything else is deliberate:
+About 33 000 lines of Rust in 98 files, and 627 tests. The split between `app` and everything else is deliberate:
 the kernel can be tested without a filesystem, and the server without a socket.
 
 ## How it is built and released
