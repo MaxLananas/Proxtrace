@@ -24,6 +24,20 @@ fn px_find() -> Option<PathBuf> {
     }
 }
 
+/// A tool from the pack, by name. Same skip-if-not-built rule as above and the same reason.
+fn packed(name: &str) -> Option<PathBuf> {
+    let mut path = std::env::current_exe().expect("a test executable has a path");
+    path.pop();
+    path.pop();
+    path.push(format!("{}{}", name, std::env::consts::EXE_SUFFIX));
+    if path.exists() {
+        Some(path)
+    } else {
+        eprintln!("skipping: {} was not built, run cargo test --workspace", path.display());
+        None
+    }
+}
+
 fn workspace(tag: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!("proxtrace-runner-{}-{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -388,4 +402,96 @@ mod loop_through_the_app {
 
         std::fs::remove_dir_all(app.parent().unwrap()).ok();
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 2.1.0, the tool pack. The point of these is not that `edit` works — its own tests prove that — but that the app
+// starts it, reads its manifest, admits a path and gets an answer back, which is the part that has to agree.
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_edit_tool_describes_itself_to_the_app_as_a_write_tool_with_seven_commands() {
+    let root = workspace("edit-describe");
+    let Some(tool) = packed("px-edit") else { return };
+    let out = run(&["tool", tool.to_str().unwrap(), "--workspace", root.to_str().unwrap(), "--describe"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("\"name\": \"edit\""), "{}", out.stdout);
+    assert!(out.stdout.contains("\"access\": \"write\""), "{}", out.stdout);
+    for command in ["replace", "write", "insert", "mkdir", "move", "copy", "remove"] {
+        assert!(out.stdout.contains(command), "{} is missing from the manifest:\n{}", command, out.stdout);
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_edit_through_the_app_changes_the_file_it_named() {
+    let root = workspace("edit-call");
+    let Some(tool) = packed("px-edit") else { return };
+    let out = run(&[
+        "tool",
+        tool.to_str().unwrap(),
+        "--workspace",
+        root.to_str().unwrap(),
+        "--call",
+        "replace",
+        "path=src/two.rs",
+        "find=fn other()",
+        "with=fn renamed()",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let now = std::fs::read_to_string(root.join("src/two.rs")).unwrap();
+    assert!(now.contains("fn renamed()"), "{}", now);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The transfer pair, in the direction each is for: pull brings bytes out, push puts bytes in. Run against the same
+/// file so the round trip is the assertion.
+#[test]
+fn a_file_pulled_out_of_the_workspace_can_be_pushed_back_into_it() {
+    let root = workspace("transfer");
+    let (Some(pull), Some(push)) = (packed("px-pull"), packed("px-push")) else { return };
+    let out = run(&[
+        "tool", pull.to_str().unwrap(), "--workspace", root.to_str().unwrap(), "--call", "file", "path=src/one.rs",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("TODO"), "{}", out.stdout);
+
+    let out = run(&[
+        "tool",
+        push.to_str().unwrap(),
+        "--workspace",
+        root.to_str().unwrap(),
+        "--call",
+        "file",
+        "path=src/copied.rs",
+        "content=fn copied() {}",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(root.join("src/copied.rs")).unwrap(), "fn copied() {}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `run test` in a folder that is not a project refuses with the code that says why, through the whole stack. The
+/// fake workspace has a `src` folder and nothing else, which is exactly the case an agent will hit.
+#[test]
+fn the_run_tool_says_which_files_it_would_have_looked_for() {
+    let root = workspace("run-steps");
+    let Some(tool) = packed("px-run") else { return };
+    let out = run(&["tool", tool.to_str().unwrap(), "--workspace", root.to_str().unwrap(), "--call", "steps"]);
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("px1.run.no_project"), "{}", out.stderr);
+    assert!(out.stderr.contains("Cargo.toml"), "{}", out.stderr);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A screenshot cannot be taken in a container with no display, and the tool has to say that rather than pretending.
+/// What is being tested is the refusal path, not the picture.
+#[test]
+fn the_shot_tool_reports_whether_this_machine_can_capture_at_all() {
+    let root = workspace("shot-info");
+    let Some(tool) = packed("px-shot") else { return };
+    let out = run(&["tool", tool.to_str().unwrap(), "--workspace", root.to_str().unwrap(), "--call", "info"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("backend"), "{}", out.stdout);
+    std::fs::remove_dir_all(&root).ok();
 }

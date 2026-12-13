@@ -1442,3 +1442,39 @@ fn a_folder_that_said_auto_admits_on_the_code_alone_and_asks_nobody() {
     assert_eq!(proved.status, 200, "{:?}", body_of(&proved));
     assert!(desk.head().is_none(), "auto means auto: nobody should have been asked");
 }
+
+/// 2.1.0. The question about a tool call has to say what the call is. `pwsh` is the reason: a person being asked to
+/// allow "run pwsh run" is being asked nothing they can answer, and the whole safety of that tool is that the question
+/// is worth reading.
+#[test]
+fn a_tool_call_question_names_the_argument_that_decides_what_it_is() {
+    let (mut server, key, desk, base) = permitted("tools-question");
+    let body = call_body(
+        "pwsh",
+        "run",
+        serde_json::json!({ "command": "Remove-Item -Recurse -Force ./src" }),
+    );
+    let wire = envelope(&key, "POST", "/px1/tools/call", &body, NOW, "q1");
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    let line = answer_next(&desk, Answer::Deny);
+    assert_eq!(line, "tools.call wants to run pwsh: Remove-Item -Recurse -Force ./src", "{}", line);
+    let response = waiting.join().unwrap();
+    assert_eq!(response.status, 403, "{:?}", body_of(&response));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A long command is shortened rather than allowed to fill the window: a question nobody can read to the end is a
+/// question answered by pressing the first key that closes it.
+#[test]
+fn a_long_argument_is_shortened_with_an_ellipsis() {
+    let (mut server, key, desk, base) = permitted("tools-question-long");
+    let long = "x".repeat(500);
+    let body = call_body("pwsh", "run", serde_json::json!({ "command": long }));
+    let wire = envelope(&key, "POST", "/px1/tools/call", &body, NOW, "q2");
+    let waiting = std::thread::spawn(move || server.handle(&wire, NOW));
+    let line = answer_next(&desk, Answer::Deny);
+    assert!(line.ends_with('…'), "{}", line);
+    assert!(line.chars().count() < 120, "the question is {} characters long", line.chars().count());
+    let _ = waiting.join().unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}

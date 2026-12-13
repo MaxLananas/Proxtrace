@@ -10,7 +10,32 @@ publish = false
 name = "px-find"
 path = "src/bin/px-find.rs"
 
+[[bin]]
+name = "px-edit"
+path = "src/bin/px-edit.rs"
+
+[[bin]]
+name = "px-run"
+path = "src/bin/px-run.rs"
+
+[[bin]]
+name = "px-pwsh"
+path = "src/bin/px-pwsh.rs"
+
+[[bin]]
+name = "px-shot"
+path = "src/bin/px-shot.rs"
+
+[[bin]]
+name = "px-pull"
+path = "src/bin/px-pull.rs"
+
+[[bin]]
+name = "px-push"
+path = "src/bin/px-push.rs"
+
 [dependencies]
 proxtrace-core = { path = "../core" }
+proxtrace-tunnel = { path = "../tunnel" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

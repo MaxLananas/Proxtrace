@@ -1109,12 +1109,58 @@ fn what_it_wants(tool: &str, parsed: &Parsed) -> String {
     let command = string_field(&body, "command");
     let name = string_field(&body, "tool");
     match (tool, path, command) {
-        ("tools.call", _, Some(command)) => match name {
-            Some(name) => format!("run {} {}", name, command),
-            None => format!("run {}", command),
-        },
+        ("tools.call", _, Some(command)) => {
+            // The argument that decides what the call means, when there is one. "run pwsh run" asks a person nothing;
+            // "run pwsh run: Remove-Item -Recurse ." is a question somebody can answer. `notable` picks the one field
+            // worth showing and shortens it, because a question that fills the window is a question read carelessly.
+            let detail = notable(&body);
+            // "wants to run pwsh run: …" says run twice, and the second one is the tool's own word for a command.
+            // When the subcommand is the verb, the verb wins and the subcommand is dropped.
+            let echo = command == "run";
+            match (name, detail) {
+                (Some(name), Some(detail)) if echo => format!("run {}: {}", name, detail),
+                (Some(name), Some(detail)) => format!("run {} {}: {}", name, command, detail),
+                (Some(name), None) => format!("run {} {}", name, command),
+                (None, Some(detail)) => format!("run {}: {}", command, detail),
+                (None, None) => format!("run {}", command),
+            }
+        }
         (_, Some(path), _) => format!("{} {}", verb(tool), path),
         _ => verb(tool).to_string(),
+    }
+}
+
+/// The one argument worth putting in the question, and not more than fits.
+///
+/// A tool call carries whatever the tool asked for, and most of it is noise to a person deciding whether to say yes.
+/// These are the fields that change what the call is: a shell command, a path, the text being written, the content
+/// being pushed. Anything else (a limit, a flag, a timeout) does not decide whether somebody wants it to happen.
+fn notable(body: &Value) -> Option<String> {
+    let args = body.get("args")?;
+    for key in ["command", "path", "from", "text", "content"] {
+        if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            return Some(shorten(trimmed));
+        }
+    }
+    None
+}
+
+/// Enough of a value to recognise it, and an ellipsis rather than a promise that it is all of it.
+fn shorten(text: &str) -> String {
+    const MOST: usize = 72;
+    let one_line: String = text
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let squeezed = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if squeezed.chars().count() <= MOST {
+        squeezed
+    } else {
+        format!("{}…", squeezed.chars().take(MOST).collect::<String>())
     }
 }
 

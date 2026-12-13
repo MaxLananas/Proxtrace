@@ -18,9 +18,12 @@ pub const MANIFEST_SCHEMA: u32 = 1;
 /// How long a call may take when the manifest does not say. Most tools answer at once, and a tool that needs longer
 /// has to say so, because the app is holding a session open while it waits.
 pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
-/// The longest any manifest can ask for. A tool that wants an hour is not describing a call, it is describing a
-/// process that outlives the call, and that is not what a tool is here.
-pub const MAX_TIMEOUT_MS: u64 = 60_000;
+/// The longest any manifest can ask for.
+///
+/// Five minutes, and the number moved in 2.1.0 because it had to: a minute was chosen when the only tool was a search,
+/// and the first tool that runs a test suite (`run test`) made the ceiling the limit rather than the suite. A tool that
+/// wants an hour is still describing a process that outlives the call, and that is still not what a tool is here.
+pub const MAX_TIMEOUT_MS: u64 = 300_000;
 pub const BAD_MANIFEST: &str = "px1.tool.bad_manifest";
 pub const UNKNOWN_ARG: &str = "px1.tool.unknown_flag";
 pub const MISSING_ARG: &str = "px1.tool.missing_arg";
@@ -441,7 +444,9 @@ mod tests {
         value["timeout_ms"] = json!(3_600_000);
         let manifest = Manifest::parse(&value.to_string()).unwrap();
         assert_eq!(manifest.call_timeout_ms(), MAX_TIMEOUT_MS);
-        assert_eq!(manifest.call_timeout_ms(), 60_000);
+        // 2.1.0 moved the ceiling from a minute to five because `run test` is a call that takes minutes. The number is
+        // written here as well as in the constant, so moving it again is a decision somebody makes in two places.
+        assert_eq!(manifest.call_timeout_ms(), 300_000);
     }
 
     #[test]

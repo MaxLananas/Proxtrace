@@ -1426,3 +1426,45 @@ for a year with more than one release in it.
 
 **When this becomes urgent:** the first time we want to retire a key that might have been exposed. Until then the
 honest state is on the screen.
+
+---
+
+## O-27. The tool pack — six new programs in 2.1.0
+
+**Asked for** 2026-12-13: *"do edit and run.* and powershell. make a screenshot tool. make apull and push tool."*
+
+Six new tools beside `px-find`, so seven programs, each approved by the hash of its own bytes. The reasoning for each,
+and the one row that is a reversal, is in spec §8.2zs; this entry is the list of things that are still open about them.
+
+**What is built**
+
+| tool | what it settled |
+|---|---|
+| `edit` | `expect` makes every write a compare-and-swap; ambiguity refused; one level of damage per command |
+| `run` | four named acts, argv from this source, four project kinds, 240 s |
+| `pwsh` | the exec reversal: arbitrary code, asks every time, whitelisted environment, question names the command |
+| `shot` | the screen through PowerShell / `screencapture` / `grim`…, always written inside the folder |
+| `pull` | read-only, paged, base64 for bytes that are not text |
+| `push` | writes what the agent is holding, refuses to land on a file nobody read |
+
+**The two things the app had to change to make them usable**
+
+1. **The question names the argument.** `run pwsh run` was a question a person could not answer; it is now
+   `run pwsh: Remove-Item -Recurse -Force ./src`, shortened to 72 characters with an ellipsis. The field it picks is
+   `command`, then `path`, then `from`, `text`, `content` — the ones that change what the call *is*.
+2. **Tool codes stopped being flattened.** Every refusal from a tool used to reach an agent as `px1.tool.refused`, which
+   made "no project here" and "that file changed since you read it" the same answer. The codes this build's tools use
+   are now passed through by name, and `proxtrace tool --call` prints the hint as well as the message.
+
+**Still open**
+
+- **`shot` captures the whole screen**, which includes every other window. A region or a single-window capture would be
+  a smaller act, and neither is offered yet.
+- **`run` covers four project kinds.** No `make`, no `dotnet`, no `bundle`, no `mvn`. A project of one of those kinds
+  says `px1.run.no_project` and names what it looked for, which is honest and not the same as helpful.
+- **`pwsh` has no allowlist or denylist.** Every call is a person's decision, which is the safe end of the design and
+  also the tiring one: somebody who answers twenty `Get-ChildItem` questions will answer the twenty-first without
+  reading it. A pattern-based "always allow these three" is the obvious next thing, and it is a decision about trust
+  rather than a code change.
+- **No tool has been through the red team.** `crates/tools` has its own tests, including the escapes, but `shot` and
+  `pwsh` are the first tools whose authority is *outside* the folder and they deserve a pass in `spec/RED-TEAM.md`.

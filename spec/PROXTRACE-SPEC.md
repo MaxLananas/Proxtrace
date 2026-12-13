@@ -17,7 +17,7 @@ is half-built.
 | Spec says | What 1.0 does |
 |---|---|
 | §8.1 a table of built-in tools (`sys.info`, `fs.watch`, `exec.pwsh`, `reg.*`, `screen.capture`, …) | Four operations only: read, list, write, delete, inside one folder. A tool is a separate program the app talks to over `px1.tool`, not a built-in verb. The rest of the table was cut because each row is an authority this app would then have to defend, and the point of the folder line is that it does not have them. |
-| §8.1 `exec.pwsh` / `exec.cmd` | Not built, and not planned. An agent that can run PowerShell inside the folder can leave the folder; the jail would be decoration. |
+| §8.1 `exec.pwsh` / `exec.cmd` | **Reversed in 2.1.0, deliberately.** This row used to say "not built, and not planned", with the reason: an agent that can run PowerShell inside the folder can leave the folder, so the jail would be decoration. That reason is still true, and PowerShell shipped anyway — as a separate tool (`px-pwsh`) whose manifest says in its summary that it is arbitrary code with your rights, whose calls stop at the window by default (`tools.call` is `ask`), and whose question names the command rather than the word "pwsh". The jail is not decoration for the app's own file operations and never was; a shell is the one operation that opts out, and the app now says so in one line rather than pretending otherwise. See §8.2zs. |
 | §8.3 declarative YAML tools, hot reload, `requires` smuggling rules | Replaced by an approval list: a program is approved once, by the hash of its bytes, by a person, and only then does it exist as far as an agent is concerned (`crates/app/src/approval.rs`). A manifest that is code is still code; a hash at least says which code. |
 | §8.3 "first-run gate: a human clicks" | Built, without a click: `proxtrace tool PATH --trust` is the gate, the screen shows what is waiting, and a rebuilt tool needs approving again because the hash changed. |
 | §10 strikes, bans, pause, kill on an IP timeline | A per-session operation budget that refuses rather than counts, and the kill switch: closing the window stops the tunnel and the session with it. An IP is not an identity and a strike counter implies it is. |
@@ -1018,6 +1018,55 @@ a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
 `ensure_registered` on every run), and with it the guide line promising `r open the folder this program is in`, which no
 key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
 used for grants and patterns, and a path is the one thing nobody types reliably.
+
+### 8.2zs The tool pack: seven programs, and what each of them may do (2.1.0)
+
+A tool is a separate program, approved once by the hash of its bytes, speaking `pxtool1` one line at a time. The pack
+grew from one to seven, and the reason each is its *own* program rather than one binary with subcommands is approval
+granularity: approving `edit` must not approve `pwsh`.
+
+| tool | commands | access | authority beyond the folder | why it exists |
+|---|---|---|---|---|
+| `find` | `grep`, `files` | read | none | search without changing anything (1.x) |
+| `edit` | `replace`, `write`, `insert`, `mkdir`, `move`, `copy`, `remove` | write | none | change a file **without replacing what somebody else changed** |
+| `run` | `steps`, `test`, `build`, `format`, `lint` | write | runs the project's own code | the argv comes from this source, not from a model |
+| `pwsh` | `run`, `version` | write | **everything** | arbitrary PowerShell, and the only tool that can leave the folder |
+| `shot` | `screen`, `info` | write | the whole screen | the screen is not part of the folder either |
+| `pull` | `file`, `list` | **read** | none | bytes out of the workspace to wherever the agent keeps its work |
+| `push` | `file` | write | none | bytes into the workspace, from whatever the agent has been holding |
+
+**The three rules that make the writing tools safe**, and every one of them is a refusal rather than a warning:
+
+1. **`expect` is a compare-and-swap.** `replace`, `write`, `insert` and `push` take the blake3 the file had when it was
+   read. If the file changed since, the call is refused (`px1.edit.stale`, `px1.push.stale`). An agent that writes over
+   a file it never read is an agent deleting work while saying it updated it.
+2. **Ambiguity is refused.** `replace` with text that appears twice is `px1.edit.ambiguous` unless `all: true`, because
+   "replace `}`" is how the wrong brace gets replaced.
+3. **One level of damage per tool.** `remove` refuses a folder with anything in it — deleting a tree stays the app's
+   decision, with the app's own question. `move` and `push` refuse to land on something that exists unless a person
+   said `overwrite`.
+
+**`run` is not a shell, and the difference is the argv.** The model asks for `test`, `build`, `format` or `lint`; the
+program and its arguments come out of a table in `px-run`'s source, chosen by what kind of project is in the folder
+(`Cargo.toml`, `package.json`, `pyproject.toml`/`setup.py`/`pytest.ini`, `go.mod`). There is no argument an agent can
+pass that becomes part of the command line. It is still exec in the way that matters — a test suite runs the project's
+code — so it takes `write` access and it asks.
+
+**`pwsh` is the honest exception.** Arbitrary code, with the person's rights, able to leave the folder. Three things
+make it usable rather than a hole: the manifest says so in one line, the call stops at the window by default, and the
+question names the command (`run pwsh: Remove-Item -Recurse -Force ./src`) rather than the word "pwsh". The environment
+is whitelisted, because `$env:AWS_SECRET_ACCESS_KEY` is not part of a workspace. Its `cwd` is still admitted through the
+folder line, and a `cwd` outside is refused — the one part of the promise a shell can still be held to.
+
+**`pull` and `push` are two programs because access is per tool.** A pull only reads and belongs in a read-only session;
+a push writes. One program with both commands would have had to declare `write` and take a read session's reads with
+it. Direction, stated once so nobody has to guess: **`pull` reads the machine's workspace and returns bytes to the
+agent; `push` writes bytes the agent is holding into the machine's workspace.** Pull pages by `offset` and
+`max-bytes` and returns `next_offset`, so a 40 MB log is several calls rather than one hung one, and it returns base64
+for anything that is not text because the agent is going to write those bytes back somewhere.
+
+**A 240 second call.** The manifest ceiling moved from 60 s to 300 s, and `run` asks for 240: a test suite is a call that
+takes minutes, and the old ceiling made the limit the answer rather than the suite.
 
 ### 8.2zu An update is a signed sentence, and then a file (2.0.0)
 

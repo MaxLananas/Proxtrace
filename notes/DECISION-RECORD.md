@@ -3677,3 +3677,58 @@ that it has seen a key it never ran. So the order is: signature, version, hash, 
 
 The pin lives in the app's own folder and not in the workspace, for the reason `keys` has always given: an agent can
 write to the workspace.
+
+## Part 55 — the tool pack (2.1.0)
+
+### D-197. exec is admitted, and the reason it was refused is kept
+
+§8.1 said `exec.pwsh` was "not built, and not planned", because an agent that can run PowerShell inside the folder can
+leave the folder. 2.1.0 ships it. Both halves of that are worth recording, because the second does not undo the first.
+
+The reason was correct and is written into the tool's own manifest summary, into the question the window asks, and into
+the answer the agent gets back: *this ran with your rights and could reach outside the workspace*. What changed is not
+the analysis, it is what the app does with it. The folder line is kept by the app's own file operations, which is where
+it was always kept; a shell is the operation that opts out, and the choice was between an app that says so in one line
+and an agent that gets a person to run `pwsh` by hand in a terminal with none of the record.
+
+What makes it a decision rather than a hole: every call stops at the window (`tools.call` is `ask`), the question names
+the command, the environment is whitelisted, and `pwsh` is its own program so approving it does not approve `edit`.
+
+### D-198. A curated runner, because the argv is the whole argument
+
+`run` takes one of four words. The program and its arguments come from a table in the tool's own source, chosen by what
+kind of project is in the folder. Nothing a model says becomes part of a command line.
+
+That is the difference between this and a shell, and it is the difference that matters: a shell gives the agent
+authority it was never granted, and a runner gives it four named acts. The catching-up — that `cargo test` runs the
+project's code, which runs with the person's rights — is why `run` declares `write` and asks first.
+
+### D-199. `pull` and `push` are two programs, not one with two commands
+
+Access is a property of a tool, not of a command. One program holding both directions would have declared `write` and
+then a read-only session could not pull a file out, which is the one thing a read-only session should be able to do.
+Two programs, two hashes, two permission rows. The cost is two approvals for one idea; the benefit is that a folder
+somebody opened read-only can still hand files over.
+
+The direction, written down because it is the thing people get backwards: **pull** = machine's workspace → agent,
+**push** = agent → machine's workspace.
+
+### D-200. Every write is a compare-and-swap, and the hash comes back
+
+An agent that writes a file from memory is an agent that can silently delete a change somebody else made between the
+read and the write. So the writing tools take `expect` — the blake3 the file had when it was read — and refuse when it
+does not match, and every write returns the hash it produced, so a chain of edits can prove it saw each state.
+
+`expect` is optional, because requiring it would make creating a file impossible. Where it is absent, the rule becomes
+that a file which already exists needs `overwrite` instead: the two ways of being sure are both one word, and neither is
+a silent default.
+
+### D-201. A screenshot is authority, and it is small enough to grant
+
+The screen is not part of the folder. A capture is every window, every message, whatever was open — and it lands in a
+folder an agent reads. That is real, and it is smaller than a shell, so it is its own tool with its own line in its
+manifest rather than a command on one of the others.
+
+It always writes inside the workspace, which is the part of the promise that can be kept, and the answer carries the
+dimensions read out of the PNG header: a screenshot that "worked" and produced an empty image is something an agent
+will otherwise describe confidently to somebody who cannot see it.

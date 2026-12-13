@@ -53,7 +53,11 @@ jobs:
           $name = "proxtrace-x86_64-pc-windows-msvc"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/proxtrace.exe dist/
-          Copy-Item target/release/px-find.exe dist/
+          # The tool pack, beside the program. Each is a separate program on purpose: approving a tool approves one
+          # program, and a single binary that could act as all six would mean approving `pwsh` by approving `edit`.
+          foreach ($tool in "px-find", "px-edit", "px-run", "px-pwsh", "px-shot", "px-pull", "px-push") {
+            Copy-Item "target/release/$tool.exe" dist/
+          }
           Copy-Item README.md dist/
           Copy-Item LICENSE-MIT dist/
           Copy-Item LICENSE-APACHE dist/

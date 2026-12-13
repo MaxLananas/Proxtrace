@@ -332,12 +332,27 @@ cargo build --workspace --all-targets    # a warning is a failure
 cargo run -p proxtrace-app -- --help
 ```
 
-The binaries are `proxtrace` and the tool `px-find`. Tagged releases are built on Windows by
+The binaries are `proxtrace` and seven tools: `px-find`, `px-edit`, `px-run`, `px-pwsh`, `px-shot`, `px-pull`,
+`px-push`. Tagged releases are built on Windows by
 `.github/workflows/release.yml` and attached to the release with a hash beside them. **From 2.0.0 the release also
 carries `latest.json`**, a manifest naming the version and the blake3 of the program, signed by the release key whose
 public half is compiled into the app — fingerprint `04A9 0356`, shown on the Settings tab. The workflow cannot sign:
 the private half lives with whoever publishes, nothing in this repository can reproduce it, and signing is a step after
 CI has produced bytes. A release published without a signed manifest is not one 2.0.0 will install:
+
+> **Seven tools, each its own program.** `px-find` searches. `px-edit` changes a file and refuses when the file is not
+> the one that was read (every write takes the blake3 it saw, and returns the one it made). `px-run` runs a project's
+> `test`, `build`, `format` or `lint` — the command line comes out of the tool's own source, never out of a model.
+> `px-pull` brings a file out of the workspace to wherever the agent keeps its work, in pages if it is big; `px-push`
+> puts one back, and refuses to land on a file nobody read. `px-shot` captures the screen into the folder.
+>
+> **`px-pwsh` runs PowerShell, which is arbitrary code with your rights and can leave the folder.** It says so in its own
+> manifest, it stops at the window before every call, and the question names the command — `run pwsh: Remove-Item …` —
+> rather than the word "pwsh". Its environment is whitelisted, because `$env:SECRET` is not part of a workspace.
+>
+> **Approving a tool approves one program.** Tools live beside `proxtrace.exe`; a program that no person has approved
+> with `proxtrace tool PATH --trust` does not start and is not offered to an agent. That is also why the pack is seven
+> programs rather than one with subcommands: approving `edit` must not approve `pwsh`.
 
 > **The app carries no cloudflared.** The release is `proxtrace.exe`, `px-find.exe`, two licences and this README. The
 > helper is found in the order a person would look: `--helper`, then the one remembered in settings, then the one this

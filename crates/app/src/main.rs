@@ -2033,7 +2033,12 @@ fn tool_command(args: &[String]) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
             Ok(())
         }
-        Err(error) => Err(format!("{}: {}", error.code, error.message)),
+        // The hint too: a refusal that says which files were looked for is one an agent can act on, and this is the
+        // command a person runs to see what a tool would do.
+        Err(error) => Err(match error.hint.as_deref() {
+            Some(hint) if !hint.is_empty() => format!("{}: {} ({})", error.code, error.message, hint),
+            _ => format!("{}: {}", error.code, error.message),
+        }),
     }
 }
 
