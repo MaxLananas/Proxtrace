@@ -9,13 +9,19 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "deps"
     groups:
       cargo-minor:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+      # Majors arrive as one pull request, not one each. They are information rather than a queue — `sha2` 0.11 and
+      # `windows-sys` 0.101 will both fail CI until somebody reads them, and three red pull requests a week is how a
+      # maintainer learns to ignore the bot.
+      cargo-major:
+        patterns: ["*"]
+        update-types: ["major"]
 
   - package-ecosystem: github-actions
     directory: /
