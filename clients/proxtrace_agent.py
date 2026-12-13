@@ -270,7 +270,8 @@ def main(argv):
     host.add_argument("--address", required=True)
     host.add_argument("--key", required=True)
     host.add_argument("--session")
-    host.add_argument("action", choices=["status", "exec", "cancel"])
+    host.add_argument("action", choices=["status", "exec", "cancel", "mission"])
+    host.add_argument("--wait", action="store_true", help="poll this job until completion; detect replacement")
     host.add_argument("--program", help="absolute path on the remote host")
     host.add_argument("--cwd", help="absolute working directory on the remote host")
     host.add_argument("--args-json", default="[]", help="JSON array of program arguments")
@@ -281,14 +282,44 @@ def main(argv):
     desktop.add_argument("--address", required=True)
     desktop.add_argument("--key", required=True)
     desktop.add_argument("--session")
-    desktop.add_argument("action", choices=["capture", "move", "click", "text", "key"])
+    desktop.add_argument("action", choices=["capture", "region", "windows", "focus", "move", "click", "right_click", "double_click", "scroll", "shortcut", "text", "key"])
     desktop.add_argument("--x", type=int)
     desktop.add_argument("--y", type=int)
+    desktop.add_argument("--window", type=int)
+    desktop.add_argument("--expected-window", type=int, help="refuse input if the active window changed")
+    desktop.add_argument("--width", type=int)
+    desktop.add_argument("--height", type=int)
+    desktop.add_argument("--delta", type=int)
+    desktop.add_argument("--keys", help="e.g. ctrl+l, ctrl+shift+s, alt+f4")
     desktop.add_argument("--text")
     desktop.add_argument("--press", help="enter, tab, escape, backspace, delete, arrows, home, end")
     desktop.add_argument("--output", help="local destination for captured BMP; otherwise returns base64 JSON")
 
+    browser = verbs.add_parser("browser", help="submit an isolated browser mission through signed host execution (Node/Playwright required on host)")
+    browser.add_argument("--address", required=True)
+    browser.add_argument("--key", required=True)
+    browser.add_argument("--session")
+    browser.add_argument("--node", required=True, help="absolute Node executable path on host")
+    browser.add_argument("--script", required=True, help="absolute mission.mjs path on host")
+    browser.add_argument("--cwd", required=True, help="absolute working directory on host")
+    browser.add_argument("--plan", required=True, help="local JSON mission plan, max 4096 UTF-8 bytes after compact encoding")
+    browser.add_argument("--timeout-ms", type=int, default=180000)
+    browser.add_argument("--wait", action="store_true")
+
     args = parser.parse_args(argv)
+    if args.verb == "browser":
+        try:
+            with open(args.plan, encoding="utf-8-sig") as source:
+                plan = json.load(source)
+        except (OSError, ValueError):
+            parser.error("cannot read the local JSON plan")
+        compact = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
+        if len(compact.encode()) > 4096:
+            parser.error("plan exceeds the host per-argument limit of 4096 bytes")
+        args.verb, args.action, args.program = "host", "exec", args.node
+        args.args_json = json.dumps([args.script, compact])
+        args.explain = "Run an isolated temporary browser mission; inspect its assertions and result, not just the exit status."
+
 
     if args.verb == "keygen":
         seed = os.urandom(32)
@@ -347,14 +378,49 @@ def main(argv):
                 parser.error("--args-json must be a JSON array of strings")
             args.body = json.dumps({"program": args.program, "cwd": args.cwd, "args": arguments,
                                     "timeout_ms": args.timeout_ms, "privilege": "user", "explain": args.explain}).encode()
-        return show(*ask(args))
+        status, text = ask(args)
+        if args.action == "exec" and args.wait and status == 200:
+            job_id = json.loads(text)["result"]["job"]
+            args.method, args.path, args.body = "GET", "/px1/host/status", b""
+            deadline = time.monotonic() + args.timeout_ms / 1000 + 10
+            while time.monotonic() < deadline:
+                status, text = ask(args)
+                if status != 200:
+                    return show(status, text)
+                job = json.loads(text).get("result", {}).get("job", {})
+                if job.get("id") != job_id:
+                    sys.exit("job result was replaced; cannot verify this mission")
+                if job.get("state") == "finished":
+                    show(status, text)
+                    return 0 if job.get("code") == 0 and not job.get("cancelled") and not job.get("timed_out") else 1
+                time.sleep(0.25)
+            sys.exit("polling deadline reached; inspect host status or cancel; no success claimed")
+        return show(status, text)
     if args.verb == "desktop":
         args.method, args.path = "POST", "/px1/host/desktop"
         body = {"action": args.action}
-        if args.action in ("move", "click"):
+        if args.expected_window is not None:
+            body["expected_window"] = args.expected_window
+        if args.action in ("move", "click", "right_click", "double_click", "region"):
             if args.x is None or args.y is None:
                 parser.error("move/click requires --x and --y in original virtual-screen coordinates")
             body.update(x=args.x, y=args.y)
+        if args.action == "region":
+            if args.width is None or args.height is None:
+                parser.error("region requires --width and --height")
+            body.update(width=args.width, height=args.height)
+        if args.action == "focus":
+            if not args.window:
+                parser.error("focus requires --window from a recent windows observation")
+            body["window"] = args.window
+        if args.action == "scroll":
+            if not args.delta:
+                parser.error("scroll requires nonzero --delta (120 units per notch)")
+            body["delta"] = args.delta
+        if args.action == "shortcut":
+            if not args.keys:
+                parser.error("shortcut requires --keys, e.g. ctrl+l")
+            body["keys"] = args.keys
         if args.action == "text":
             if not args.text:
                 parser.error("text requires --text")
@@ -363,7 +429,7 @@ def main(argv):
             if not args.press:
                 parser.error("key requires --press")
             body["key"] = args.press
-        if args.output and args.action != "capture":
+        if args.output and args.action not in ("capture", "region"):
             parser.error("--output is only valid for capture")
         args.body = json.dumps(body).encode()
         status, text = ask(args)

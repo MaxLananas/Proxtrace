@@ -94,7 +94,7 @@ impl Host {
     }
     pub fn ticket(&self) -> Option<u64> { if self.rule() != Rule::Deny && !self.stopped { Some(self.generation) } else { None } }
     pub fn expire(&mut self) -> bool {
-        if self.lease.as_ref().is_some_and(|l| !l.active(Instant::now())) { self.revoke(); true } else { false }
+        if self.lease.as_ref().is_some_and(|l| !l.active(Instant::now())) { self.record("access", "expired", true, None); self.revoke(); true } else { false }
     }
     pub fn revoke(&mut self) {
         if self.lease.is_some() { self.record("access", "revoked-cancellation-requested", false, None); }
@@ -102,7 +102,7 @@ impl Host {
         self.generation += 1;
         self.cancel();
     }
-    pub fn emergency(&mut self) { self.revoke(); self.stopped = true; }
+    pub fn emergency(&mut self) { self.revoke(); self.stopped = true; self.record("session", "emergency-stopped", true, None); }
     pub fn cancel(&self) { if let Some(job) = &self.job { job.cancel.store(true, Ordering::SeqCst); } }
     pub fn record(&self, action: &str, state: &str, verified: bool, job: Option<u64>) {
         self.mission.lock().unwrap_or_else(|p| p.into_inner()).record(action, state, verified, job);

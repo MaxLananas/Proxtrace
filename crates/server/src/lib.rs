@@ -277,7 +277,7 @@ impl Server {
                 return permission_refusal("host.desktop", "revoked, expired or elevated process", "check /access", now_ms, &checked.id);
             }
             if kernel.note(now_ms, "host.desktop.intent", request.summary()).is_err() { return plain(503, "Unavailable", codes::POLICY_DENIED, now_ms); }
-            let result = proxtrace_platform::desktop::perform(&request.action);
+            let result = proxtrace_platform::desktop::perform_checked(&request.action, request.expected_window);
             authority.record(request.summary(), if result.is_ok() { "os-completed" } else { "os-failed" }, result.as_ref().is_ok_and(|r| r.verified), None);
             let audit_ok = kernel.note(now_ms, "host.desktop.finished", if result.is_ok() { "OS call completed; application effect unverified" } else { "OS call failed" }).is_ok();
             return match result {

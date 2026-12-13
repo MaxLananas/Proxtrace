@@ -2609,4 +2609,30 @@ mod tests {
         assert!(host.lock().unwrap().ticket().is_none());
     }
 
+    #[test]
+    fn conversation_setup_and_dashboard_are_real_local_controls_not_remote_consent() {
+        use proxtrace_screen::{Panel, Size};
+        let (mut live, _desk) = a_window("product-dashboard");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let host = live.host.clone();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        let send = |ui: &mut crate::conversation::Conversation<'_>, text: &str| {
+            for c in text.chars() { ui.key(Key::Character(c)); } ui.key(Key::Enter);
+        };
+        send(&mut ui, "/setup"); send(&mut ui, "3"); send(&mut ui, "60");
+        assert!(host.lock().unwrap().ticket().is_none(), "wizard must not silently activate");
+        send(&mut ui, "/access confirm-profile");
+        assert_eq!(host.lock().unwrap().ticket().is_some(), !proxtrace_platform::controlled::elevated().unwrap());
+        send(&mut ui, "/dashboard");
+        let frame = ui.frame(Size { columns: 100, rows: 30 }, 0);
+        assert!(frame.line(0).contains("POSTE DE CONTRÔLE"));
+        assert!(frame.line(1).contains("token="));
+        ui.key(Key::RevokeHost);
+        assert!(host.lock().unwrap().ticket().is_none());
+        ui.key(Key::Escape);
+        send(&mut ui, "/recap");
+        ui.key(Key::Emergency);
+        assert!(host.lock().unwrap().mission()["total_events"].as_u64().unwrap() > 0);
+    }
+
 }

@@ -8,9 +8,10 @@ pub struct Window { pub id: u64, pub title: String, pub pid: u32, pub active: bo
 pub struct Report { pub capture: Option<Capture>, pub windows: Vec<Window>, pub verified: bool }
 #[derive(Debug)]
 pub struct Capture { pub bmp: Vec<u8>, pub width: i32, pub height: i32, pub left: i32, pub top: i32, pub screen_width: i32, pub screen_height: i32 }
-pub fn perform(action: &Action) -> Result<Report, String> {
-    #[cfg(windows)] { native::perform(action) }
-    #[cfg(not(windows))] { let _ = action; Err("desktop requires an interactive Windows session".into()) }
+pub fn perform(action: &Action) -> Result<Report, String> { perform_checked(action, None) }
+pub fn perform_checked(action: &Action, expected_window: Option<u64>) -> Result<Report, String> {
+    #[cfg(windows)] { native::perform(action, expected_window) }
+    #[cfg(not(windows))] { let _ = (action, expected_window); Err("desktop requires an interactive Windows session".into()) }
 }
 #[cfg(windows)]
 mod native {
@@ -126,7 +127,8 @@ mod native {
         bmp.extend_from_slice(&0u32.to_le_bytes()); bmp.extend_from_slice(&(size as u32).to_le_bytes()); bmp.extend_from_slice(&[0; 16]); bmp.extend_from_slice(&pixels);
         Ok(Capture { bmp, width, height, left, top, screen_width: sw, screen_height: sh })
     } }
-    pub fn perform(action: &Action) -> Result<Report, String> {
+    pub fn perform(action: &Action, expected_window: Option<u64>) -> Result<Report, String> {
+        if expected_window.is_some_and(|id| unsafe { GetForegroundWindow() } as usize as u64 != id) { return Err("focus changed: no input sent; observe windows and retry with the new intended window".into()); }
         let _dpi = DpiScope::enter()?;
         // UIPI still applies; we never switch to the UAC secure desktop.
         match action {

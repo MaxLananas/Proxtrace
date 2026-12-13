@@ -37,6 +37,14 @@ class HostClientTests(unittest.TestCase):
         _, _, body = self.invoke(["desktop", "text", "--text", "Bonjour é !"])
         self.assertEqual(json.loads(body)["text"], "Bonjour é !")
 
+    def test_guarded_window_region_and_shortcut_requests(self):
+        _, path, body = self.invoke(["desktop", "shortcut", "--keys", "ctrl+l", "--expected-window", "42"])
+        self.assertEqual(path, "/px1/host/desktop")
+        self.assertEqual(json.loads(body), {"action": "shortcut", "keys": "ctrl+l", "expected_window": 42})
+        _, _, body = self.invoke(["desktop", "region", "--x", "-100", "--y", "0", "--width", "200", "--height", "100"])
+        self.assertEqual(json.loads(body)["width"], 200)
+        self.assertEqual(self.invoke(["host", "mission"]), ("GET", "/px1/host/mission", b""))
+
     def test_missing_parameters_fail_before_transport(self):
         with patch.object(agent, "ask") as transport, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):

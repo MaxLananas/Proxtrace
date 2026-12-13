@@ -3,7 +3,7 @@ use proxtrace_core::access::Capability;
 use proxtrace_platform::desktop::Action;
 use serde_json::Value;
 #[derive(Clone, Debug)]
-pub struct Request { pub action: Action, pub capability: Capability }
+pub struct Request { pub action: Action, pub capability: Capability, pub expected_window: Option<u64> }
 impl Request {
     pub fn parse(body: &[u8]) -> Result<Self, &'static str> {
         let v: Value = serde_json::from_slice(body).map_err(|_| "invalid JSON")?;
@@ -53,7 +53,11 @@ impl Request {
             _ => return Err("unknown desktop action"),
         };
         let capability = if matches!(action, Action::Capture | Action::Region(..) | Action::Windows) { Capability::Observe } else { Capability::Input };
-        Ok(Self { action, capability })
+        let expected_window = match v.get("expected_window") {
+            None => None,
+            Some(value) => Some(value.as_u64().filter(|id| *id > 0 && *id <= usize::MAX as u64).ok_or("valid expected_window id required")?),
+        };
+        Ok(Self { action, capability, expected_window })
     }
     pub fn summary(&self) -> &'static str {
         match self.action { Action::Windows => "Liste des fenêtres visibles (titres privés)", Action::Focus(..) => "Activation de fenêtre avec vérification du premier plan", Action::Region(..) => "Capture de région du bureau", Action::RightClick(..) => "Clic droit", Action::DoubleClick(..) => "Double clic", Action::Scroll(..) => "Défilement", Action::Shortcut(..) => "Raccourci clavier", Action::Capture => "Capture du bureau entier (secrets visibles inclus)", Action::Move(..) => "Déplacement du pointeur", Action::Click(..) => "Clic gauche sur le bureau", Action::Text(..) => "Saisie de texte dans la fenêtre active (contenu non journalisé)", Action::Key(..) => "Touche clavier dans la fenêtre active" }
@@ -62,6 +66,16 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn richer_observation_input_and_focus_guards_are_classified() {
+        for body in [r#"{"action":"windows"}"#, r#"{"action":"region","x":-100,"y":0,"width":200,"height":100}"#] {
+            assert_eq!(Request::parse(body.as_bytes()).unwrap().capability, Capability::Observe);
+        }
+        for action in [r#"{"action":"focus","window":123}"#, r#"{"action":"scroll","delta":-120}"#, r#"{"action":"shortcut","keys":"ctrl+shift+s"}"#, r#"{"action":"right_click","x":0,"y":0,"expected_window":123}"#] {
+            assert_eq!(Request::parse(action.as_bytes()).unwrap().capability, Capability::Input);
+        }
+        for body in [r#"{"action":"region","x":0,"y":0,"width":0,"height":2}"#, r#"{"action":"shortcut","keys":"ctrl+ctrl+a"}"#, r#"{"action":"scroll","delta":999999}"#, r#"{"action":"text","text":"a","expected_window":0}"#] { assert!(Request::parse(body.as_bytes()).is_err()); }
+    }
     #[test]
     fn bounded_actions_and_separate_capabilities() {
         assert_eq!(Request::parse(br#"{"action":"capture"}"#).unwrap().capability, Capability::Observe);
