@@ -13,6 +13,7 @@
 //! Every judgement belongs to the kernel, so there is one place where a refusal can be reasoned about.
 
 pub mod ask;
+pub mod accessibility;
 pub mod chat;
 pub mod desktop;
 pub mod host;
@@ -292,6 +293,19 @@ impl Server {
         if let Some((ticket, request, _)) = checked.desktop_ticket {
             let mut kernel = self.kernel();
             if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            let uia = match &request.action {
+                proxtrace_platform::desktop::Action::Accessibility(window) => Some((*window, None)),
+                proxtrace_platform::desktop::Action::AccessibilityInvoke(window, ids) => Some((*window, Some(ids.as_slice()))),
+                _ => None,
+            };
+            if let Some((window, target)) = uia {
+                let spec = match accessibility::specification(window, target) { Ok(spec) => spec, Err(reason) => return json_response(409, "Conflict", err(&checked.id, now_ms, json!({"code":"px1.uia.unavailable","detail":reason}))) };
+                if kernel.note(now_ms, "host.uia.intent", "bounded worker; values omitted").is_err() { return plain(503, "Unavailable", codes::POLICY_DENIED, now_ms); }
+                return match self.host.lock().unwrap_or_else(|p| p.into_inner()).start_capability(ticket, request.capability, spec, self.kernel.clone()) {
+                    Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running","kind":"uia-observation","application_effect_verified":false}))),
+                    Err(reason) => permission_refusal("host.uia", &reason, "check observation lease, token and current job", now_ms, &checked.id),
+                };
+            }
             let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
             if authority.ticket_for(request.capability) != Some(ticket) || proxtrace_platform::controlled::elevated() != Ok(false) {
                 return permission_refusal("host.desktop", "revoked, expired or elevated process", "check /access", now_ms, &checked.id);

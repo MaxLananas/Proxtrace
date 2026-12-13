@@ -114,7 +114,10 @@ impl Host {
     }
     pub fn mission(&self) -> Value { self.mission.lock().unwrap_or_else(|p| p.into_inner()).view() }
     pub fn start(&mut self, ticket: u64, spec: Spec, kernel: Arc<Mutex<proxtrace_core::kernel::Kernel>>) -> Result<u64, String> {
-        if self.ticket() != Some(ticket) { return Err("permission revoked or changed during approval".into()); }
+        self.start_capability(ticket, Capability::Execute, spec, kernel)
+    }
+    pub fn start_capability(&mut self, ticket: u64, capability: Capability, spec: Spec, kernel: Arc<Mutex<proxtrace_core::kernel::Kernel>>) -> Result<u64, String> {
+        if self.ticket_for(capability) != Some(ticket) { return Err("permission revoked or changed during approval".into()); }
         if self.job.as_ref().is_some_and(Job::running) { return Err("one command is already running".into()); }
         if controlled::elevated()? { return Err("Proxtrace is elevated: relaunch it without administrator privileges; UAC execution is not implemented".into()); }
         let process = Controlled::spawn_mode(&spec.program, &spec.args, &spec.cwd, spec.interactive)?;

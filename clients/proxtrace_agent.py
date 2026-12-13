@@ -285,10 +285,11 @@ def main(argv):
     desktop.add_argument("--address", required=True)
     desktop.add_argument("--key", required=True)
     desktop.add_argument("--session")
-    desktop.add_argument("action", choices=["capture", "region", "windows", "focus", "move", "click", "right_click", "double_click", "scroll", "shortcut", "text", "key"])
+    desktop.add_argument("action", choices=["capture", "region", "windows", "accessibility", "accessibility_invoke", "focus", "move", "click", "right_click", "double_click", "scroll", "shortcut", "text", "key"])
     desktop.add_argument("--x", type=int)
     desktop.add_argument("--y", type=int)
     desktop.add_argument("--window", type=int)
+    desktop.add_argument("--runtime-id", help="JSON integer array from a recent UIA observation")
     desktop.add_argument("--expected-window", type=int, help="refuse input if the active window changed")
     desktop.add_argument("--width", type=int)
     desktop.add_argument("--height", type=int)
@@ -445,10 +446,15 @@ def main(argv):
             if args.width is None or args.height is None:
                 parser.error("region requires --width and --height")
             body.update(width=args.width, height=args.height)
-        if args.action == "focus":
+        if args.action in ("focus", "accessibility", "accessibility_invoke"):
             if not args.window:
                 parser.error("focus requires --window from a recent windows observation")
             body["window"] = args.window
+        if args.action == "accessibility_invoke":
+            try:
+                body["runtime_id"] = json.loads(args.runtime_id or "null")
+            except ValueError:
+                parser.error("--runtime-id must be an integer JSON array from UIA observation")
         if args.action == "scroll":
             if not args.delta:
                 parser.error("scroll requires nonzero --delta (120 units per notch)")

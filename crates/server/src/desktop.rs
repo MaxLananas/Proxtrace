@@ -18,6 +18,13 @@ impl Request {
                     _ => Action::Click(x, y),
                 }
             }
+            Some("accessibility_invoke") => {
+                let window = v.get("window").and_then(Value::as_u64).filter(|id| *id > 0 && *id <= i64::MAX as u64).ok_or("positive window handle required")?;
+                let ids = v.get("runtime_id").and_then(Value::as_array).filter(|a| !a.is_empty() && a.len() <= 16).ok_or("bounded runtime_id array required")?;
+                let ids: Result<Vec<i32>, _> = ids.iter().map(|n| n.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("runtime_id must contain 32-bit integers")).collect();
+                Action::AccessibilityInvoke(window, ids?)
+            }
+            Some("accessibility") => Action::Accessibility(v.get("window").and_then(Value::as_u64).filter(|id| *id > 0 && *id <= i64::MAX as u64).ok_or("positive window handle required")?),
             Some("windows") => Action::Windows,
             Some("focus") => Action::Focus(v.get("window").and_then(Value::as_u64).filter(|id| *id > 0 && *id <= usize::MAX as u64).ok_or("valid window id required")?),
             Some("scroll") => Action::Scroll(v.get("delta").and_then(Value::as_i64).filter(|n| *n != 0 && (-12000..=12000).contains(n)).ok_or("scroll delta must be nonzero and within +/-12000")? as i32),
@@ -52,7 +59,7 @@ impl Request {
             }
             _ => return Err("unknown desktop action"),
         };
-        let capability = if matches!(action, Action::Capture | Action::Region(..) | Action::Windows) { Capability::Observe } else { Capability::Input };
+        let capability = if matches!(action, Action::Capture | Action::Region(..) | Action::Windows | Action::Accessibility(..)) { Capability::Observe } else { Capability::Input };
         let expected_window = match v.get("expected_window") {
             None => None,
             Some(value) => Some(value.as_u64().filter(|id| *id > 0 && *id <= usize::MAX as u64).ok_or("valid expected_window id required")?),
@@ -60,7 +67,7 @@ impl Request {
         Ok(Self { action, capability, expected_window })
     }
     pub fn summary(&self) -> &'static str {
-        match self.action { Action::Windows => "Liste des fenêtres visibles (titres privés)", Action::Focus(..) => "Activation de fenêtre avec vérification du premier plan", Action::Region(..) => "Capture de région du bureau", Action::RightClick(..) => "Clic droit", Action::DoubleClick(..) => "Double clic", Action::Scroll(..) => "Défilement", Action::Shortcut(..) => "Raccourci clavier", Action::Capture => "Capture du bureau entier (secrets visibles inclus)", Action::Move(..) => "Déplacement du pointeur", Action::Click(..) => "Clic gauche sur le bureau", Action::Text(..) => "Saisie de texte dans la fenêtre active (contenu non journalisé)", Action::Key(..) => "Touche clavier dans la fenêtre active" }
+        match self.action { Action::AccessibilityInvoke(..) => "Invoquer un élément UIA par identité ; effet applicatif non vérifié", Action::Accessibility(_) => "Observation UI Automation isolée ; noms privés, valeurs omises", Action::Windows => "Liste des fenêtres visibles (titres privés)", Action::Focus(..) => "Activation de fenêtre avec vérification du premier plan", Action::Region(..) => "Capture de région du bureau", Action::RightClick(..) => "Clic droit", Action::DoubleClick(..) => "Double clic", Action::Scroll(..) => "Défilement", Action::Shortcut(..) => "Raccourci clavier", Action::Capture => "Capture du bureau entier (secrets visibles inclus)", Action::Move(..) => "Déplacement du pointeur", Action::Click(..) => "Clic gauche sur le bureau", Action::Text(..) => "Saisie de texte dans la fenêtre active (contenu non journalisé)", Action::Key(..) => "Touche clavier dans la fenêtre active" }
     }
 }
 #[cfg(test)]

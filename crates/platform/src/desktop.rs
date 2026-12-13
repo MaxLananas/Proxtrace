@@ -1,7 +1,7 @@
 //! Bounded, one-shot interaction with the current interactive Windows desktop.
 //! No secure-desktop access, elevation or persistent key/button holds.
 #[derive(Clone, Debug)]
-pub enum Action { Capture, Region(i32, i32, i32, i32), Windows, Focus(u64), Move(i32, i32), Click(i32, i32), RightClick(i32, i32), DoubleClick(i32, i32), Scroll(i32), Shortcut(Vec<u16>), Text(String), Key(u16) }
+pub enum Action { Accessibility(u64), AccessibilityInvoke(u64, Vec<i32>), Capture, Region(i32, i32, i32, i32), Windows, Focus(u64), Move(i32, i32), Click(i32, i32), RightClick(i32, i32), DoubleClick(i32, i32), Scroll(i32), Shortcut(Vec<u16>), Text(String), Key(u16) }
 #[derive(Debug)]
 pub struct Window { pub id: u64, pub title: String, pub pid: u32, pub active: bool, pub bounds: [i32; 4], pub dpi: u32 }
 #[derive(Debug, Default)]
@@ -133,6 +133,7 @@ mod native {
         let _dpi = DpiScope::enter()?;
         // UIPI still applies; we never switch to the UAC secure desktop.
         match action {
+            Action::Accessibility(_) | Action::AccessibilityInvoke(..) => return Err("UIA must run in the isolated server worker".into()),
             Action::Capture => return capture(None).map(|c| Report { capture: Some(c), ..Report::default() }),
             Action::Region(x, y, w, h) => return capture(Some((*x, *y, *w, *h))).map(|c| Report { capture: Some(c), ..Report::default() }),
             Action::Windows => return Ok(Report { windows: windows()?, verified: true, ..Report::default() }),
