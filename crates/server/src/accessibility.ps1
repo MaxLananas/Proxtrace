@@ -28,7 +28,8 @@ try {
         $element = $item[0]
         $depth = [int]$item[1]
         $phase = 'properties'
-        $password = [bool]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsPasswordProperty)
+        $passwordValue = $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsPasswordProperty)
+        $password = ($passwordValue -is [bool]) -and ($passwordValue -eq $true)
         $role = $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
         $class = [string]$element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::ClassNameProperty)
         # Legacy providers may expose an edit's contents as its Name while IsPassword is false.
