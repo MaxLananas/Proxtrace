@@ -273,6 +273,7 @@ def main(argv):
     host.add_argument("action", choices=["status", "exec", "cancel", "mission", "input"])
     host.add_argument("--interactive", action="store_true", help="explicitly open bounded line input for this job")
     host.add_argument("--job", type=int)
+    host.add_argument("--input-file", help="local UTF-8 JSON request file (recommended on Windows)")
     host.add_argument("--input-json", help="one JSON object for a running interactive worker; never automatically retried")
     host.add_argument("--wait", action="store_true", help="poll this job until completion; detect replacement")
     host.add_argument("--program", help="absolute path on the remote host")
@@ -306,24 +307,35 @@ def main(argv):
     browser.add_argument("--node", required=True, help="absolute Node executable path on host")
     browser.add_argument("--script", required=True, help="absolute mission.mjs path on host")
     browser.add_argument("--cwd", required=True, help="absolute working directory on host")
-    browser.add_argument("--plan", required=True, help="local JSON mission plan, max 4096 UTF-8 bytes after compact encoding")
+    browser.add_argument("--keep-open", action="store_true", help="start a revocable multi-turn browser worker instead of one mission")
+    browser.add_argument("--visible", action="store_true")
+    browser.add_argument("--plan", help="local JSON mission plan, max 4096 UTF-8 bytes after compact encoding")
     browser.add_argument("--timeout-ms", type=int, default=180000)
     browser.add_argument("--wait", action="store_true")
 
     args = parser.parse_args(argv)
     if args.verb == "browser":
-        try:
-            with open(args.plan, encoding="utf-8-sig") as source:
-                plan = json.load(source)
-        except (OSError, ValueError):
-            parser.error("cannot read the local JSON plan")
-        compact = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
-        if len(compact.encode()) > 4096:
-            parser.error("plan exceeds the host per-argument limit of 4096 bytes")
+        if args.keep_open:
+            if args.wait or args.plan:
+                parser.error("--keep-open returns the job id; use host input --wait for subsequent turns, not --plan/--wait here")
+            args.args_json = json.dumps([args.script, "--session"] + (["--visible"] if args.visible else []))
+        else:
+            if not args.plan:
+                parser.error("browser requires --plan or --keep-open")
+            try:
+                with open(args.plan, encoding="utf-8-sig") as source:
+                    plan = json.load(source)
+            except (OSError, ValueError):
+                parser.error("cannot read the local JSON plan")
+            if args.visible:
+                plan["visible"] = True
+            compact = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
+            if len(compact.encode()) > 4096:
+                parser.error("plan exceeds the host per-argument limit of 4096 bytes")
+            args.args_json = json.dumps([args.script, compact])
         args.verb, args.action, args.program = "host", "exec", args.node
-        args.interactive = False
-        args.args_json = json.dumps([args.script, compact])
-        args.explain = "Run an isolated temporary browser mission; inspect its assertions and result, not just the exit status."
+        args.interactive = args.keep_open
+        args.explain = "Owned temporary browser; no personal profile; lease/cancel closes its job. Inspect assertions, not just exit status."
 
 
     if args.verb == "keygen":
@@ -384,12 +396,16 @@ def main(argv):
             args.body = json.dumps({"program": args.program, "cwd": args.cwd, "args": arguments,
                                     "timeout_ms": args.timeout_ms, "privilege": "user", "explain": args.explain, "interactive": args.interactive}).encode()
         if args.action == "input":
-            if not args.job or not args.input_json:
-                parser.error("host input requires --job and --input-json")
+            if not args.job or bool(args.input_json) == bool(args.input_file):
+                parser.error("host input requires --job and exactly one of --input-json / --input-file")
             try:
-                message = json.loads(args.input_json)
-            except ValueError:
-                parser.error("--input-json must be JSON")
+                if args.input_file:
+                    with open(args.input_file, encoding="utf-8-sig") as source:
+                        message = json.load(source)
+                else:
+                    message = json.loads(args.input_json)
+            except (OSError, ValueError):
+                parser.error("cannot read the JSON input request")
             args.body = json.dumps({"job": args.job, "text": json.dumps(message, separators=(",", ":"))}).encode()
             if args.wait and (not isinstance(message, dict) or type(message.get("id")) is not int):
                 parser.error("--wait for worker input requires an integer correlation id")

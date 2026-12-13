@@ -180,6 +180,19 @@ impl Drop for Host { fn drop(&mut self) { self.cancel(); } }
 mod tests {
     use super::*;
     #[test]
+    fn host_interactive_ids_are_unique_bounded_and_epoch_bound() {
+        let mut host = Host::default(); host.activate(Grant::full(60, false).unwrap()).unwrap();
+        let ticket = host.ticket().unwrap(); let (send, receive) = std::sync::mpsc::sync_channel(2);
+        host.job = Some(Job { id: 1, epoch: ticket, last_input_id: 0, input: Some(send), progress: controlled::LiveOutput::default(), cancel: Arc::new(AtomicBool::new(false)), result: Arc::new(Mutex::new(None)) });
+        host.send_input(ticket, 1, r#"{"id":1}"#).unwrap();
+        assert!(host.send_input(ticket, 1, r#"{"id":1}"#).unwrap_err().contains("correlation"));
+        assert_eq!(receive.recv().unwrap(), b"{\"id\":1}\n");
+        assert!(host.send_input(ticket, 2, "wrong job").is_err());
+        assert!(host.send_input(ticket, 1, "two\nlines").is_err());
+        assert!(host.send_input(ticket, 1, &"x".repeat(8193)).is_err());
+        host.revoke(); assert!(host.send_input(ticket, 1, r#"{"id":2}"#).is_err());
+    }
+    #[test]
     fn host_authority_is_off_volatile_and_epoch_bound() {
         let mut host = Host::default();
         assert_eq!(host.ticket(), None);
