@@ -236,9 +236,10 @@ impl Server {
         let host_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/exec" {
             // Never hold Host while taking Kernel: activation/execution use Kernel -> Host.
             if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
-            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
-            let generation = authority.ticket();
-            let automatic = authority.rule() == proxtrace_core::access::Rule::Auto;
+            let (generation, automatic) = {
+                let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+                (authority.ticket(), authority.rule() == proxtrace_core::access::Rule::Auto)
+            }; // Filesystem canonicalization below must not hold the revoke lock.
             match generation {
                 Some(generation) => {
                     let spec = match host::Spec::parse(&parsed.body) {

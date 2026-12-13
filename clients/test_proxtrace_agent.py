@@ -79,6 +79,13 @@ class HostClientTests(unittest.TestCase):
         _, _, body = self.invoke(["desktop", "accessibility_invoke", "--window", "123", "--runtime-id", '[42,-1]'])
         self.assertEqual(json.loads(body)["runtime_id"], [42, -1])
 
+    def test_browser_keep_open_is_explicit_interactive_without_a_plan_argument(self):
+        _, route, body = self.invoke(["browser", "--keep-open", "--visible", "--node", "C:\\node.exe", "--script", "C:\\mission.mjs", "--cwd", "C:\\work"])
+        value = json.loads(body)
+        self.assertEqual(route, "/px1/host/exec")
+        self.assertTrue(value["interactive"])
+        self.assertEqual(value["args"], ["C:\\mission.mjs", "--session", "--visible"])
+
     def test_missing_parameters_fail_before_transport(self):
         with patch.object(agent, "ask") as transport, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):

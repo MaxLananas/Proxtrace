@@ -48,7 +48,7 @@ try {
         if ($status.Text -ne 'Invoked') { throw 'WinForms UIA invoke did not change fixture state' }
     } else {
         $result = Worker 'invoke' ($target[0].runtime_id -join ',') -AllowFailure
-        if ($result.ok -eq $true) { throw 'Unsupported legacy InvokePattern incorrectly succeeded' }
+        if ($result.ok -eq $true -or $result.phase -ne 'invoke-pattern' -or $status.Text -ne 'Waiting') { throw 'Legacy unsupported-pattern refusal was not specifically verified' }
         Write-Host 'Legacy WinForms provider has no InvokePattern: refusal verified.'
     }
     Add-Type -AssemblyName PresentationFramework

@@ -190,6 +190,8 @@ mod tests {
         assert!(host.send_input(ticket, 2, "wrong job").is_err());
         assert!(host.send_input(ticket, 1, "two\nlines").is_err());
         assert!(host.send_input(ticket, 1, &"x".repeat(8193)).is_err());
+        host.send_input(ticket, 1, "line-a").unwrap(); host.send_input(ticket, 1, "line-b").unwrap();
+        assert!(host.send_input(ticket, 1, "line-c").unwrap_err().contains("queue"));
         host.revoke(); assert!(host.send_input(ticket, 1, r#"{"id":2}"#).is_err());
     }
     #[test]
