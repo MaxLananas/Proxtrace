@@ -172,8 +172,8 @@ mod tests {
         // '&' is asynchronous on Unix; use an explicit sequential script there.
         #[cfg(not(windows))] let (program, args) = { let _ = (program, args); shell("echo hello; exit 7") };
         let result = Controlled::spawn(&program, &args, &std::env::temp_dir()).unwrap().wait(&AtomicBool::new(false), Duration::from_secs(5));
-        assert_eq!(result.code, Some(7));
-        assert!(result.stdout.contains("hello"));
+        assert_eq!(result.code, Some(7), "{:?}", result);
+        assert!(result.stdout.contains("hello"), "{:?}", result);
         assert!(!result.timed_out);
     }
     #[test]
@@ -183,7 +183,7 @@ mod tests {
         let (program, args) = shell(script);
         let started = Instant::now();
         let result = Controlled::spawn(&program, &args, &std::env::temp_dir()).unwrap().wait(&AtomicBool::new(false), Duration::from_millis(100));
-        assert!(result.timed_out);
+        assert!(result.timed_out, "{:?}", result);
         assert!(started.elapsed() < Duration::from_secs(5));
         let result = Controlled::spawn(&program, &args, &std::env::temp_dir()).unwrap().wait(&AtomicBool::new(true), Duration::from_secs(30));
         assert!(result.cancelled);
