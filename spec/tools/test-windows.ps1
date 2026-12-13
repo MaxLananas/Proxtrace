@@ -15,14 +15,23 @@ param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 if (-not $IsWindows) { throw 'Run this script on Windows; it does not emulate Windows.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
     Write-Host "> $Program $($Arguments -join ' ')"
-    & $Program @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
+    $output = & $Program @Arguments 2>&1
+    $code = $LASTEXITCODE
+    Write-Host ($output -join "`n")
+    if ($code -ne 0) {
+        $diagnostic = (($output | Select-Object -Last 80) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Host "::error title=Windows validation failed::$diagnostic"
+        throw "$Program failed with exit code $code"
+    }
+    $summary = (($output | Select-String 'test result:') -join ' ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    if ($summary) { Write-Host "::notice title=Windows tests::$summary" }
 }
 
 Push-Location $root
@@ -39,6 +48,9 @@ try {
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--test', 'server', 'chat_signed_roundtrip_replay_tampering_and_pause', '--', '--exact')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', '--lib', 'chat::tests::')
     Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-app', '--locked', 'conversation_', '--', '--test-threads=1')
+
+    Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-platform', '--locked', '--lib', 'controlled::tests::')
+    Invoke-Checked -Program 'cargo' -Arguments @('test', '-p', 'proxtrace-server', '--locked', 'host_')
 
     $testDir = Join-Path $root 'target/validation'
     New-Item -ItemType Directory -Force $testDir | Out-Null

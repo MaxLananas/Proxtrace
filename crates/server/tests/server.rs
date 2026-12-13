@@ -1580,3 +1580,59 @@ fn chat_signed_roundtrip_replay_tampering_and_pause() {
     assert_eq!(server.handle(&paused, NOW).status, 403);
     std::fs::remove_dir_all(base).ok();
 }
+
+fn host_body(timeout_ms: u64) -> Vec<u8> {
+    #[cfg(windows)]
+    let (program, args) = (std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe"), vec!["/D", "/C", "echo host-ok & exit 7"]);
+    #[cfg(not(windows))]
+    let (program, args) = (std::path::PathBuf::from("/bin/sh"), vec!["-c", "echo host-ok; exit 7"]);
+    serde_json::to_vec(&serde_json::json!({"program":program,"args":args,"cwd":std::env::temp_dir(),"privilege":"user","timeout_ms":timeout_ms,"explain":"print a fixed test message and return 7"})).unwrap()
+}
+
+#[test]
+fn host_disabled_by_default_and_revoked_approval_cannot_be_reused() {
+    let (mut server, key, base, _) = server_for("host-epoch", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "host-disabled");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    let host = server.host();
+    host.lock().unwrap().grant().unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "host-approved");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(server.gate(&checked, NOW).is_none());
+    host.lock().unwrap().revoke();
+    host.lock().unwrap().grant().unwrap();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    assert!(host.lock().unwrap().status()["job"].is_null());
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_always_asks_and_signed_command_returns_real_output() {
+    let (mut server, key, base, _) = server_for("host-real", read_write_policy());
+    server.host().lock().unwrap().grant().unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "host-exec");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    let deny = AskDesk::always(Answer::Deny);
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_some());
+    assert!(server.host().lock().unwrap().status()["job"].is_null());
+    assert!(server.gate(&checked, NOW).is_none());
+    let response = server.answer(checked, NOW);
+    if proxtrace_platform::controlled::elevated().unwrap() {
+        assert_eq!(response.status, 403, "an elevated host must not accept remote execution");
+    } else {
+        assert_eq!(response.status, 200, "{:?}", body_of(&response));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let raw = envelope(&key, "GET", "/px1/host/status", b"", NOW, &format!("host-poll-{:?}", std::time::Instant::now()));
+            let status = body_of(&server.handle(&raw, NOW));
+            if status["result"]["job"]["state"] == "finished" {
+                assert_eq!(status["result"]["job"]["code"], 7);
+                assert!(status["result"]["job"]["stdout"].as_str().unwrap().contains("host-ok"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "command failed to finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    std::fs::remove_dir_all(base).ok();
+}

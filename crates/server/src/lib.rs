@@ -14,6 +14,7 @@
 
 pub mod ask;
 pub mod chat;
+pub mod host;
 pub mod http1;
 pub mod pairing;
 pub mod tools;
@@ -55,10 +56,12 @@ pub const PAIR_SESSION: &str = "pair";
 pub struct Prechecked {
     parsed: Parsed,
     id: String,
+    host_ticket: Option<(u64, host::Spec)>,
 }
 
 pub struct Server {
     chat: Arc<Mutex<chat::Chat>>,
+    host: Arc<Mutex<host::Host>>,
     /// Shared with the screen, because a person at the keyboard may take a write back without an agent asking.
     /// One kernel, one lock, and every entry point goes through it.
     kernel: Arc<Mutex<Kernel>>,
@@ -111,6 +114,7 @@ impl Server {
         let admitted = room.paired().is_some();
         let server = Server {
             chat: Arc::new(Mutex::new(chat::Chat::default())),
+            host: Arc::new(Mutex::new(host::Host::default())),
             kernel,
             room,
             session_id: session_id.to_string(),
@@ -130,6 +134,8 @@ impl Server {
         }
         server
     }
+
+    pub fn host(&self) -> Arc<Mutex<host::Host>> { self.host.clone() }
 
     pub fn chat(&self) -> Arc<Mutex<chat::Chat>> { self.chat.clone() }
 
@@ -222,12 +228,34 @@ impl Server {
             return Err(refusal);
         }
 
-        Ok(Prechecked { parsed, id })
+        let host_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/exec" {
+            let generation = self.host.lock().unwrap_or_else(|p| p.into_inner()).ticket();
+            match generation {
+                Some(generation) if self.kernel().state() == proxtrace_core::session::State::Admitted => {
+                    let spec = match host::Spec::parse(&parsed.body) {
+                        Ok(spec) => spec,
+                        Err(_) => return Err(plain(400, "Bad Request", codes::BAD_REQUEST, now_ms)),
+                    };
+                    Some((generation, spec))
+                }
+                _ => return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)),
+            }
+        } else { None };
+        Ok(Prechecked { parsed, id, host_ticket })
     }
 
     /// The second half: do the thing. It trusts the request, because it was checked in [`Server::precheck`] and the
     /// gate has already been asked about it.
     pub fn answer(&mut self, checked: Prechecked, now_ms: u64) -> Response {
+        if let Some((ticket, spec)) = checked.host_ticket {
+            let mut kernel = self.kernel();
+            if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            let result = self.host.lock().unwrap_or_else(|p| p.into_inner()).start(ticket, spec, self.kernel.clone());
+            return match result {
+                Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running"}))),
+                Err(reason) => permission_refusal("host.exec", &reason, "check /access and the current process privilege", now_ms, &checked.id),
+            };
+        }
         self.route(&checked.parsed, &checked.id, now_ms)
     }
 
@@ -425,6 +453,13 @@ impl Server {
 
 
         match path {
+            "/px1/host/status" | "/px1/host/cancel" => {
+                if (path.ends_with("status") && parsed.method != "GET") || (path.ends_with("cancel") && !post) { return method_only(); }
+                if self.kernel().state() != proxtrace_core::session::State::Admitted { return plain(403, "Forbidden", codes::POLICY_DENIED, now_ms); }
+                let host = self.host.lock().unwrap_or_else(|p| p.into_inner());
+                if path.ends_with("cancel") { host.cancel(); }
+                json_response(200, "OK", ok(id, now_ms, host.status()))
+            }
             "/px1/chat/poll" | "/px1/chat/send" => {
                 if !post { return method_only(); }
                 // Authentication alone is not admission to a paused or revoked session.
@@ -711,7 +746,7 @@ impl Server {
                         json!({
                             "version": env!("CARGO_PKG_VERSION"),
                             "protocol": PROTOCOL,
-                            "extensions": ["chat-v1"],
+                            "extensions": ["chat-v1", "host-exec-v1"],
                             "session": self.session_id,
                             "state": state,
                             "left": left,
@@ -1075,6 +1110,13 @@ pub fn gate(
     let path = checked.parsed.target.split('?').next().unwrap_or("");
     if checked.parsed.method != "POST" {
         return None;
+    }
+    if path == "/px1/host/exec" {
+        let Some((_, spec)) = checked.host_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        let answer = desk.raise_with("host.exec", &spec.summary(), Some(&spec.explain), now_ms);
+        return if answer.is_accept() { None } else {
+            Some(permission_refusal("host.exec", &answer.detail("host.exec"), "explicit human approval is required for every command", now_ms, &checked.id))
+        };
     }
     let tool = tool_for(path)?;
     // A tool call is judged by the name of the tool, not by the route it arrived on. Until 2.1.0 every program shared

@@ -99,6 +99,7 @@ fn said(read: bool, write: bool) -> &'static str {
 
 pub struct Live {
     pub server: Arc<Mutex<Server>>,
+    pub host: Arc<Mutex<proxtrace_server::host::Host>>,
     pub notices: Receiver<Notice>,
     pub supervisor: Option<Supervisor<ProcessLauncher>>,
     pub feed: Vec<FeedLine>,
@@ -200,7 +201,9 @@ impl Live {
         // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
         // nobody waits for an agent that cannot arrive.
         let local_only = supervisor.is_none();
+        let host = server.lock().unwrap_or_else(|p| p.into_inner()).host();
         let mut live = Live {
+            host,
             server,
             notices,
             supervisor,
@@ -1324,7 +1327,26 @@ impl Live {
     }
 
     /// Stop the tunnel. Called when the window closes, so nothing outlives the session a person was watching.
+    pub fn revoke_host(&mut self) {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).revoke();
+        for ask in self.desk.open() {
+            if ask.tool == "host.exec" { self.desk.answer(ask.id, Answer::Deny); }
+        }
+        let _ = self.kernel.lock().unwrap_or_else(|p| p.into_inner()).note(crate::now_ms(), "host.access.revoked", "permission removed; cancellation requested");
+    }
+
+    pub fn emergency(&mut self) {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).emergency();
+        self.desk.close();
+        let mut kernel = self.kernel.lock().unwrap_or_else(|p| p.into_inner());
+        kernel.set_state(proxtrace_core::session::State::Revoked);
+        let _ = kernel.note(crate::now_ms(), "session.emergency", "access revoked; controlled processes cancelled");
+        self.done = true;
+    }
+
     pub fn stop(&mut self) {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).revoke();
+        self.desk.close();
         if let Some(supervisor) = self.supervisor.as_mut() {
             let _ = supervisor.stop();
         }
@@ -1532,6 +1554,8 @@ impl Screen for Live {
     }
 
     fn key(&mut self, key: Key) {
+        if key == Key::Emergency { self.emergency(); return; }
+        if key == Key::RevokeHost { self.revoke_host(); return; }
         // While a line is being typed every key belongs to it: a `q` in a path is a letter, not "quit".
         if self.typing.is_some() {
             self.type_key(key);
@@ -2514,6 +2538,24 @@ mod tests {
             ui.key(Key::Escape);
             assert!(ui.frame(proxtrace_screen::Size::new(120, 30), 0).text().contains("chat-v1 requis"));
         }
+    }
+
+    #[test]
+    fn conversation_emergency_outranks_text_and_revokes_authority() {
+        use proxtrace_screen::Panel;
+        let (mut live, desk) = a_window("host-stop");
+        let host = live.host.clone();
+        host.lock().unwrap().grant().unwrap();
+        live.typing = Some(Typing::KeptOut("draft".into()));
+        {
+            let mut ui = crate::conversation::Conversation::new(&mut live);
+            ui.key(Key::Emergency);
+            assert!(ui.done());
+        }
+        assert!(desk.is_closed());
+        assert!(host.lock().unwrap().ticket().is_none());
+        assert!(host.lock().unwrap().grant().is_err());
+        assert_eq!(live.kernel.lock().unwrap().state(), proxtrace_core::session::State::Revoked);
     }
 
 }

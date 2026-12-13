@@ -88,3 +88,5 @@ the kernel can be tested without a filesystem, and the server without a socket.
 - [Interface terminal et extension chat-v1](TERMINAL-CHAT.md) : commandes, raccourcis, intégration distante et limites.
 
 - [Validation préalable à l’accès PC étendu](ACCESS-VALIDATION.md) : résultats réels, blocages et tests Windows reproductibles.
+
+- [Exécution PC explicite](HOST-EXECUTION.md) : permission temporaire, commandes contrôlées, révocation et limites.

@@ -1,0 +1,140 @@
+//! Explicit, volatile authority to execute at the Windows user's scope.
+//! Independent from workspace file permissions. Never a claim of filesystem isolation.
+use proxtrace_platform::controlled::{self, Controlled, Outcome};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    pub args: Vec<String>,
+    pub timeout_ms: u64,
+    pub explain: String,
+}
+impl Spec {
+    pub fn parse(body: &[u8]) -> Result<Self, &'static str> {
+        let v: Value = serde_json::from_slice(body).map_err(|_| "invalid JSON")?;
+        if v.get("privilege").and_then(Value::as_str) != Some("user") { return Err("only privilege=user is supported; UAC is not implemented"); }
+        fn text(v: &Value, key: &str) -> Result<String, &'static str> {
+            let s = v.get(key).and_then(Value::as_str).ok_or("missing text field")?;
+            if s.is_empty() || s.len() > 4096 || s.chars().any(char::is_control) { return Err("invalid text or terminal controls"); }
+            Ok(s.into())
+        }
+        let program = PathBuf::from(text(&v, "program")?);
+        let cwd = PathBuf::from(text(&v, "cwd")?);
+        if !program.is_absolute() || !cwd.is_absolute() { return Err("program and cwd must be absolute"); }
+        let program = program.canonicalize().map_err(|_| "program not found")?;
+        let cwd = cwd.canonicalize().map_err(|_| "cwd not found")?;
+        if program.to_string_lossy().chars().any(char::is_control) || cwd.to_string_lossy().chars().any(char::is_control) { return Err("canonical paths contain controls"); }
+        if !program.is_file() || !cwd.is_dir() { return Err("program must be a file and cwd a directory"); }
+        #[cfg(windows)]
+        if !program.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("exe")) { return Err("use an explicit .exe interpreter for scripts"); }
+        let explain = text(&v, "explain")?;
+        if explain.len() > 512 { return Err("explanation too long"); }
+        let values = v.get("args").and_then(Value::as_array).ok_or("args must be an array")?;
+        if values.len() > 64 { return Err("too many arguments"); }
+        let mut args = Vec::new();
+        for arg in values {
+            let arg = arg.as_str().ok_or("argument must be text")?;
+            if arg.len() > 4096 || arg.chars().any(char::is_control) { return Err("invalid argument"); }
+            args.push(arg.to_string());
+        }
+        if args.iter().map(String::len).sum::<usize>() > 16 * 1024 { return Err("arguments too long"); }
+        let timeout_ms = v.get("timeout_ms").and_then(Value::as_u64).ok_or("timeout_ms required")?;
+        if !(100..=300_000).contains(&timeout_ms) { return Err("timeout must be 100..300000 ms"); }
+        Ok(Self { program, cwd, args, timeout_ms, explain })
+    }
+    pub fn summary(&self) -> String {
+        format!("EXÉCUTION HORS DOSSIER — programme {} ; arguments {} ; dossier {} ; processus initial non élevé (UAC non géré) ; délai {} ms", self.program.display(), json!(self.args), self.cwd.display(), self.timeout_ms)
+    }
+}
+
+struct Job {
+    id: u64,
+    cancel: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Outcome>>>,
+}
+impl Job {
+    fn running(&self) -> bool { self.result.lock().unwrap_or_else(|p| p.into_inner()).is_none() }
+}
+
+#[derive(Default)]
+pub struct Host {
+    enabled: bool,
+    stopped: bool,
+    generation: u64,
+    next: u64,
+    job: Option<Job>,
+}
+impl Host {
+    pub fn grant(&mut self) -> Result<(), &'static str> {
+        if self.stopped { return Err("emergency stop is terminal; open a new session"); }
+        self.generation += 1;
+        self.enabled = true;
+        Ok(())
+    }
+    pub fn ticket(&self) -> Option<u64> { if self.enabled && !self.stopped { Some(self.generation) } else { None } }
+    pub fn revoke(&mut self) {
+        self.enabled = false;
+        self.generation += 1;
+        self.cancel();
+    }
+    pub fn emergency(&mut self) { self.revoke(); self.stopped = true; }
+    pub fn cancel(&self) { if let Some(job) = &self.job { job.cancel.store(true, Ordering::SeqCst); } }
+    pub fn start(&mut self, ticket: u64, spec: Spec, kernel: Arc<Mutex<proxtrace_core::kernel::Kernel>>) -> Result<u64, String> {
+        if self.ticket() != Some(ticket) { return Err("permission revoked or changed during approval".into()); }
+        if self.job.as_ref().is_some_and(Job::running) { return Err("one command is already running".into()); }
+        if controlled::elevated()? { return Err("Proxtrace is elevated: relaunch it without administrator privileges; UAC execution is not implemented".into()); }
+        let process = Controlled::spawn(&spec.program, &spec.args, &spec.cwd)?;
+        self.next += 1;
+        let id = self.next;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = Arc::new(Mutex::new(None));
+        let worker_cancel = cancel.clone();
+        let worker_result = result.clone();
+        std::thread::spawn(move || {
+            let outcome = process.wait(&worker_cancel, Duration::from_millis(spec.timeout_ms));
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            let _ = kernel.lock().unwrap_or_else(|p| p.into_inner()).note(at, "host.command.finished", &format!("job={}; code={:?}; cancelled={}; timeout={}", id, outcome.code, outcome.cancelled, outcome.timed_out));
+            *worker_result.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
+        });
+        self.job = Some(Job { id, cancel, result });
+        Ok(id)
+    }
+    pub fn status(&self) -> Value {
+        let job = self.job.as_ref().map(|job| {
+            let result = job.result.lock().unwrap_or_else(|p| p.into_inner());
+            match result.as_ref() {
+                None => json!({"id":job.id,"state":"running"}),
+                Some(r) => json!({"id":job.id,"state":"finished","code":r.code,"cancelled":r.cancelled,"timed_out":r.timed_out,"stdout":r.stdout,"stderr":r.stderr,"truncated":r.truncated}),
+            }
+        });
+        json!({"execution_enabled":self.enabled,"emergency_stopped":self.stopped,"scope":"current-user-outside-workspace","approval":"every-command","persistent":false,"admin":false,"desktop":false,"browser":false,"job":job})
+    }
+}
+impl Drop for Host { fn drop(&mut self) { self.cancel(); } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn host_authority_is_off_volatile_and_epoch_bound() {
+        let mut host = Host::default();
+        assert_eq!(host.ticket(), None);
+        host.grant().unwrap(); let first = host.ticket().unwrap();
+        host.revoke(); assert_eq!(host.ticket(), None);
+        host.grant().unwrap(); assert_ne!(host.ticket(), Some(first));
+        host.emergency(); assert_eq!(host.ticket(), None);
+        assert!(host.grant().is_err());
+        assert_eq!(Host::default().ticket(), None);
+    }
+    #[test]
+    fn host_rejects_implicit_privilege_and_relative_paths() {
+        assert!(Spec::parse(br#"{"program":"cmd.exe","cwd":".","args":[],"privilege":"user","explain":"x","timeout_ms":100}"#).is_err());
+        assert!(Spec::parse(br#"{"privilege":"admin"}"#).is_err());
+        assert!(Spec::parse(b"{}").is_err());
+    }
+}

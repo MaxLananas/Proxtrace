@@ -4,7 +4,7 @@ use proxtrace_screen::{cells, Frame, Key, Panel, Screen, Size, Tab};
 use proxtrace_server::chat::{Chat, TEXT_LIMIT};
 use std::sync::{Arc, Mutex};
 
-const COMMANDS: &[&str] = &["/help", "/status", "/folder", "/pair", "/permissions", "/journal", "/clear", "/quit", "/panels"];
+const COMMANDS: &[&str] = &["/help", "/status", "/folder", "/pair", "/permissions", "/journal", "/clear", "/quit", "/panels", "/access", "/stop"];
 
 #[derive(Default)]
 struct Editor {
@@ -48,6 +48,9 @@ pub struct Conversation<'a> {
     lines: Vec<String>,
     scroll: usize,
     panels: bool,
+    pending_execution: bool,
+    approval_scroll: usize,
+    approval_id: Option<u64>,
     seen_feed: Vec<(String, String, String)>,
 }
 
@@ -74,7 +77,7 @@ impl<'a> Conversation<'a> {
             "Proxtrace — conversation sécurisée et actions distantes".into(),
             "Système · Aucun modèle intégré. L’agent doit utiliser chat-v1 (poll/send).".into(),
             "Système · Ne saisissez aucun secret. /help pour les commandes ; Échap pour les panneaux.".into(),
-        ], scroll: 0, panels: false, seen_feed: Vec::new() }
+        ], scroll: 0, panels: false, pending_execution: false, approval_scroll: 0, approval_id: None, seen_feed: Vec::new() }
     }
     fn say(&mut self, text: String) {
         for (index, line) in text.lines().enumerate() {
@@ -87,7 +90,33 @@ impl<'a> Conversation<'a> {
         if text.is_empty() { return; }
         self.scroll = 0;
         match text {
-            "/help" => self.say(format!("Système · {}\nEntrée envoyer · ↑/↓ historique · Tab compléter · ←/→ défiler\nÉchap panneaux/retour · Ctrl-C fermer.\nApprobation : saisie suspendue ; y accepter, n refuser, t motiver.\nMessages en mémoire seulement ; aucun accusé de lecture implicite.", COMMANDS.join("  "))),
+            "/access" => {
+                let enabled = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).ticket().is_some();
+                self.say(format!("Permissions PC · exécution hors dossier : {} (session seulement, chaque commande demande confirmation).\n/access request-execution : demander l’élargissement ; /access revoke : révoquer et interrompre.\n/stop ou Ctrl-X : arrêt d’urgence de la session.\nLecture/création/modification/suppression hors dossier séparées : non implémentées. Bureau/navigateur/UAC : non implémentés. Outils historiques : permissions indépendantes dans /permissions.", if enabled { "AUTORISÉE" } else { "désactivée" }));
+            }
+            "/access request-execution" => {
+                self.pending_execution = true;
+                self.say("DANGER · Autoriser un programme donne les droits du compte Windows, au-delà du dossier : lecture de secrets accessibles, création, écrasement, suppression, réseau et lancement de programmes peuvent en découler. Ce n’est pas une sandbox, ni un accès administrateur. Aucun retour arrière garanti.\nPermission temporaire, non enregistrée. Chaque lancement demandera encore une approbation.\nPour confirmer cet élargissement, tapez /access confirm-execution ; /access revoke pour annuler.".into());
+            }
+            "/access confirm-execution" => {
+                let result: Result<(), String> = (|| {
+                    if !self.pending_execution { return Err("Demandez d’abord /access request-execution et lisez l’avertissement.".into()); }
+                    if proxtrace_platform::controlled::elevated()? { return Err("Relancez Proxtrace sans administrateur. L’élévation UAC n’est pas implémentée.".into()); }
+                    let mut kernel = self.live.kernel.lock().unwrap_or_else(|p| p.into_inner());
+                    if kernel.state() != proxtrace_core::session::State::Admitted { return Err("Un agent doit être admis avant l’élargissement.".into()); }
+                    kernel.note(crate::now_ms(), "host.access.grant-intent", "session only; current-user execution; always ask").map_err(|e| format!("audit: {:?}", e))?;
+                    self.live.host.lock().unwrap_or_else(|p| p.into_inner()).grant().map_err(str::to_string)
+                })();
+                self.pending_execution = false;
+                self.say(match result { Ok(()) => "Permissions PC · Exécution hors dossier AUTORISÉE pour cette session ; chaque commande demande confirmation.".into(), Err(reason) => format!("Refus · {}", reason) });
+            }
+            "/access revoke" => {
+                self.pending_execution = false;
+                self.live.revoke_host();
+                self.say("Permissions PC · Exécution révoquée, interruption demandée. Les effets déjà produits ne sont pas annulés. Les autres outils gardent leurs permissions ; /stop coupe la session.".into());
+            }
+            "/stop" => self.live.emergency(),
+            "/help" => self.say(format!("Système · {}\nEntrée envoyer · ↑/↓ historique · Tab compléter · ←/→ défiler\nÉchap panneaux/retour · Ctrl-C fermer · Ctrl-X arrêt d’urgence. /access pour les droits PC.\nApprobation : saisie suspendue ; y accepter, n refuser, t motiver.\nMessages en mémoire seulement ; aucun accusé de lecture implicite.", COMMANDS.join("  "))),
             "/status" => { let v = self.live.view(); let polled = self.chat.lock().unwrap_or_else(|p| p.into_inner()).polled; self.say(format!("Système · État : {} · agent : {} · tunnel : {} · chat interrogé : {} (pas une garantie de présence)", v.state, v.agent.unwrap_or_else(|| "aucun".into()), v.tunnel, polled)); }
             "/folder" => self.say(format!("Dossier · {}", self.live.workspace)),
             "/pair" => { self.panels = true; self.live.tab = Tab::Session; self.say("Système · L’agent doit démarrer pair/begin ; le code reste dans le panneau Session, jamais dans le chat.".into()); }
@@ -111,14 +140,42 @@ impl<'a> Conversation<'a> {
 }
 impl Panel for Conversation<'_> {
     fn frame(&self, size: Size, tick: u64) -> Frame {
-        if self.panels || self.live.typing.is_some() { return proxtrace_screen::render::render(&self.live.view(), size, tick); }
+        if self.live.typing.is_none() {
+            if let Some(ask) = self.live.desk.head() {
+                let (w, h) = (size.columns as usize, size.rows as usize);
+                let mut f = Frame::new(w, h);
+                if w < 48 || h < 12 { f.set(0, "Approbation suspendue : agrandir. Ctrl-X arrêt."); return f; }
+                f.set(0, " APPROBATION PRIORITAIRE — Ctrl-X : arrêt d’urgence");
+                f.rule(1);
+                let text = format!("{}\nDéclaration de l’agent : {}", ask.line(), ask.detail.as_deref().unwrap_or("aucune"));
+                let rows: Vec<_> = text.lines().flat_map(|s| wrap(&safe(s), w - 2)).collect();
+                let visible = h - 5;
+                let start = self.approval_scroll.min(rows.len().saturating_sub(visible));
+                for (i, row) in rows.iter().skip(start).take(visible).enumerate() { f.set(i + 2, &format!(" {}", row)); }
+                f.rule(h - 3);
+                f.set(h - 2, " y oui · n non · t motif · ↑↓ défiler · Ctrl-R révoquer");
+                f.set(h - 1, &format!(" lignes {}–{}/{} · brouillon conservé · Ctrl-X arrêt", start + 1, (start + visible).min(rows.len()), rows.len()));
+                return f;
+            }
+        }
+        if self.panels || self.live.typing.is_some() {
+            let mut f = proxtrace_screen::render::render(&self.live.view(), size, tick);
+            if self.live.host.lock().unwrap_or_else(|p| p.into_inner()).ticket().is_some() { f.set(0, " Proxtrace · EXÉCUTION PC ACTIVE (session, toujours demander)"); }
+            if f.height() > 0 { let last = f.height() - 1; let old = f.line(last).to_string(); f.set(last, &format!("Ctrl-X ARRÊT | {}", old)); }
+            return f;
+        }
         let (w, h) = (size.columns as usize, size.rows as usize);
         let mut f = Frame::new(w, h);
         if w < 48 || h < 12 { f.set(0, "Agrandissez le terminal (48 × 12 minimum)."); return f; }
         let v = self.live.view();
         f.set(0, &format!("\x1b[38;5;173m Proxtrace\x1b[0m  {}  · {}", safe(&v.state), safe(v.agent.as_deref().unwrap_or("en attente d’agent"))));
         f.set(1, &format!(" {} · tunnel {}", safe(&v.workspace), safe(&v.tunnel)));
-        f.rule(2);
+        let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
+        let enabled = host["execution_enabled"].as_bool().unwrap_or(false);
+        let running = host["job"]["state"].as_str() == Some("running");
+        f.set(2, if running { " EXÉCUTION PC EN COURS · Ctrl-X ARRÊT · /access revoke" }
+            else if enabled { " EXÉCUTION PC AUTORISÉE · session · chaque commande demande" }
+            else { " Exécution PC désactivée · /access · Ctrl-X arrêt d’urgence" });
         let rows: Vec<_> = self.lines.iter().flat_map(|line| wrap(line, w.saturating_sub(2))).collect();
         let count = h - 9;
         let end = rows.len().saturating_sub(self.scroll.min(rows.len().saturating_sub(count)));
@@ -138,15 +195,22 @@ impl Panel for Conversation<'_> {
         f.rule(h - 3);
         f.set(h - 2, if waiting { " y accepter · n refuser · t motiver le refus" }
             else { " /help · Tab compléter · ↑↓ historique · ←→ défiler" });
-        f.set(h - 1, " Échap panneaux · Ctrl-C quitter · chat-v1 requis côté agent");
+        f.set(h - 1, " Échap panneaux · Ctrl-X ARRÊT · Ctrl-R révoquer · chat-v1 requis");
         f
     }
     fn key(&mut self, key: Key) {
+        if key == Key::Emergency { self.live.emergency(); return; }
+        if key == Key::RevokeHost { self.pending_execution = false; self.live.revoke_host(); return; }
         if key == Key::Interrupt { self.live.done = true; return; }
         // A pending approval is a modal interaction, never a character in the message draft.
         if self.live.typing.is_some() { self.live.key(key); return; }
         if self.live.desk.head().is_some() {
-            if matches!(key, Key::Character('y' | 'n' | 't')) || self.panels { self.live.key(key); }
+            match key {
+                Key::Down | Key::Left => self.approval_scroll = self.approval_scroll.saturating_add(1),
+                Key::Up | Key::Right => self.approval_scroll = self.approval_scroll.saturating_sub(1),
+                Key::Character('y' | 'n' | 't') => self.live.key(key),
+                _ => {}
+            }
             return;
         }
         if key == Key::Escape { self.panels = !self.panels; return; }
@@ -164,6 +228,8 @@ impl Panel for Conversation<'_> {
     }
     fn tick(&mut self) {
         self.live.tick();
+        let ask_id = self.live.desk.head().map(|a| a.id);
+        if self.approval_id != ask_id { self.approval_scroll = 0; self.approval_id = ask_id; }
         let incoming = self.chat.lock().unwrap_or_else(|p| p.into_inner()).drain();
         for text in incoming { self.say(format!("Agent · {}", text)); }
         let current: Vec<_> = self.live.feed.iter().map(|f| (f.at.clone(), f.kind.clone(), f.detail.clone())).collect();

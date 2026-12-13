@@ -160,3 +160,12 @@ UTF-8 bytes each. Invalid requests and full queues return the existing bad-reque
 The channel is volatile, separate from the operation audit, and requires an agent-side polling integration;
 there is still no server-initiated network connection or automatic LLM integration.
 See [terminal chat](TERMINAL-CHAT.md) for cursor/retry semantics, examples and limitations.
+
+## Optional extension: host-exec-v1
+
+Explicit, session-only authority to execute a program outside the shared folder. Disabled by default and always
+requires per-command approval; no automatic mode, persistence or UAC broker. `POST /px1/host/exec` starts an
+asynchronous job after approval; `GET /px1/host/status` returns the last job and bounded output;
+`POST /px1/host/cancel` requests cancellation. All routes use the existing authentication and replay gate.
+See [the complete contract and risks](HOST-EXECUTION.md). `privilege: "user"` describes the initial process,
+not an OS sandbox. Workspace filesystem routes are unchanged.

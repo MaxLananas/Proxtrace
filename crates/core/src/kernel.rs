@@ -1020,6 +1020,14 @@ impl Kernel {
         self.chain.begin(at_ms, kind, detail).map(|_| ()).map_err(KernelError::Audit)
     }
 
+    /// Separate, explicitly granted session authority; never widens workspace policy.
+    /// Command arguments and output may contain secrets and are not audit details.
+    pub fn begin_host_execution(&mut self, at_ms: u64) -> Result<(), KernelError> {
+        self.gate()?;
+        self.spend()?;
+        self.note(at_ms, "host.command.intent", "current-user; always-ask; command/output omitted")
+    }
+
     pub fn begin_tool_call(&mut self, at_ms: u64, tool: &str, command: &str, cap: Cap) -> Result<(), KernelError> {
         self.gate()?;
         self.spend()?;

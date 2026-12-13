@@ -1,3 +1,5 @@
+> **Exécution PC optionnelle** : `/access` propose une autorisation temporaire, désactivée par défaut, pour exécuter un programme au-delà du dossier avec approbation à chaque lancement. Ctrl-R révoque ce droit ; Ctrl-X révoque et ferme la session. Ce n’est pas un accès total ni une sandbox Windows. Voir [le contrat et les risques](docs/HOST-EXECUTION.md).
+
 > **Interface terminal conversationnelle** : l’ouverture interactive dispose d’une saisie, de commandes `/help`, `/status`, `/permissions`, `/journal`, et d’un transport de messages signé optionnel `chat-v1`. Aucun modèle ni lien automatique vers un service d’agent n’est intégré. Voir [utilisation, raccourcis et limites](docs/TERMINAL-CHAT.md).
 
 <picture>

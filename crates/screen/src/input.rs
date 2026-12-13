@@ -14,6 +14,10 @@ pub enum Key {
     Backspace,
     /// Ctrl-C. Handled as a key so the terminal can be put back before the process ends.
     Interrupt,
+    /// Ctrl-X: emergency revocation, even inside an approval or text prompt.
+    Emergency,
+    /// Ctrl-R: revoke extended execution without ending the workspace session.
+    RevokeHost,
 }
 
 /// Translate the bytes a terminal sends into keys.
@@ -26,6 +30,8 @@ pub fn parse(bytes: &[u8]) -> Vec<Key> {
     while at < bytes.len() {
         let byte = bytes[at];
         match byte {
+            0x12 => { keys.push(Key::RevokeHost); at += 1; }
+            0x18 => { keys.push(Key::Emergency); at += 1; }
             0x03 => {
                 keys.push(Key::Interrupt);
                 at += 1;
@@ -144,6 +150,7 @@ mod tests {
         assert_eq!(parse(b"u"), vec![Key::Character('u')]);
         assert_eq!(parse(b"q\t\r"), vec![Key::Character('q'), Key::Tab, Key::Enter]);
         assert_eq!(parse(&[0x03]), vec![Key::Interrupt]);
+        assert_eq!(parse(&[0x18]), vec![Key::Emergency]);
     }
 
     #[test]

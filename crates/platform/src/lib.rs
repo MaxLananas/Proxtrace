@@ -185,3 +185,6 @@ impl proxtrace_core::kernel::Platform for ThisMachine {
         std::fs::remove_file(absolute.replace('\\', "/")).map_err(|e| e.kind().to_string())
     }
 }
+
+/// Controlled, cancellable processes for explicit session-scoped execution.
+pub mod controlled;
