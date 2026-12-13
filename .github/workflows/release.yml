@@ -66,6 +66,10 @@ jobs:
           Copy-Item -Recurse docs dist/docs
           Copy-Item SECURITY.md dist/
           Copy-Item TRADEMARK.md dist/
+          # The community files travel too, because `docs/README.md` points at them and a link that resolves in the
+          # repository has to resolve in the archive, or the archive is a worse document than the repository.
+          Copy-Item CONTRIBUTING.md dist/
+          Copy-Item CODE_OF_CONDUCT.md dist/
           Copy-Item README.md dist/
           Copy-Item LICENSE-MIT dist/
           Copy-Item LICENSE-APACHE dist/
