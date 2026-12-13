@@ -99,8 +99,10 @@ impl<'a> Conversation<'a> {
         let text = text.trim();
         if text.is_empty() { return; }
         self.scroll = 0;
+        if text == "/stop" { self.live.emergency(); return; }
+        if text == "/quit" { self.live.done = true; return; }
         if let Some(full) = self.setup {
-            if text == "/setup cancel" || text == "/access revoke" { self.setup = None; self.say("Assistant annulé ; aucun droit ajouté.".into()); if text == "/access revoke" { self.live.revoke_host(); } return; }
+            if text == "/setup cancel" || text == "/access revoke" { self.setup = None; self.say("Assistant annulé ; aucun droit ajouté.".into()); if text == "/access revoke" { self.pending_profile = None; self.pending_execution = false; self.live.revoke_host(); } return; }
             if text == "1" || text == "2" || text == "3" {
                 if text == "1" { self.setup = None; self.live.revoke_host(); self.say("Dossier seulement. /dashboard pour suivre ; /pair pour appairer. Outils historiques : /permissions.".into()); return; }
                 self.setup = Some(text == "3");
@@ -115,6 +117,7 @@ impl<'a> Conversation<'a> {
         }
         match text {
             "/setup" => {
+                self.pending_profile = None; self.pending_execution = false;
                 self.setup = Some(false);
                 self.say(format!("Bienvenue · 1/3 Dossier partagé : {}\n2/3 Agent : {}. Appairage : /setup cancel puis /pair si nécessaire.\n3/3 Choisissez : 1 dossier seulement ; 2 supervisé (approbations) ; 3 automatique (droits larges du compte). Entrez 1, 2 ou 3 ; aucun droit n’est encore ajouté.", self.live.workspace, self.live.view().agent.unwrap_or_else(|| "aucun agent admis".into())));
             }
