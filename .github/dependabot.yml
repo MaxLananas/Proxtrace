@@ -1,0 +1,29 @@
+# The pins have to be moved by somebody, or pinning is only a slower way of going stale.
+#
+# Two ecosystems, both weekly, both arriving as a pull request that CI judges: the 71 crates in Cargo.lock, and the three
+# actions pinned to commits in the workflows. Grouped so a week of minor bumps is one review rather than seven — a
+# dependency update nobody reads is worse than one nobody proposes.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "deps"
+    groups:
+      cargo-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]

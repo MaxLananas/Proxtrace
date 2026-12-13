@@ -1,5 +1,8 @@
 name: ci
 
+# Actions are pinned to a commit, not a moving major tag: `@v7` is a branch that can be repointed, and a workflow that
+# trusts a ref is a workflow that can be made to run somebody else's code with this repository's token. The comment
+# beside each pin says which release it is, so bumping one is a deliberate act with a version in the diff.
 on:
   push:
     branches: [main]
@@ -14,7 +17,7 @@ jobs:
     name: tests on linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # Pinned by rust-toolchain.toml, so the toolchain here is the toolchain a person gets locally.
       - name: toolchain
@@ -24,7 +27,7 @@ jobs:
           cargo --version
           rustc --version
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -46,14 +49,14 @@ jobs:
     name: build on windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: toolchain
         run: |
           rustup show
           cargo --version
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -73,7 +76,7 @@ jobs:
     name: the archive stands alone
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # The same script the release uses, with empty files where the Windows programs would be. It stages the archive,
       # resolves every relative link inside it, and writes the zip — in seconds, on every push, instead of once on a tag
