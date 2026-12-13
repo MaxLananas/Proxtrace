@@ -1653,3 +1653,22 @@ all `#[cfg(unix)]`, so on Windows the import was unused and `-D warnings` made i
 the Windows job failed. The shipped binaries were unaffected — a test-only import cannot change a build — so 2.1.0's
 artifacts were correct and 2.1.1 is that fix with nothing else in it. It is recorded here because "the release is green"
 is one of the promises, and a tag whose check is red is a tag that gets explained once rather than noticed later.
+
+## O-34. The archive was a set of documents with links that went nowhere — **fixed in 2.2.3**
+
+**Found** 2026-12-13, by extracting the 2.2.2 archive and running the same link rule the broken-link test runs on the
+repository. Fifteen relative links in the archive pointed at files that are not shipped: `spec/PROXTRACE-SPEC.md`,
+`notes/DECISION-RECORD.md`, the schemas, the ledger. The README had been doing that since the first release, and nobody
+noticed because the repository is where links are checked and the repository has everything.
+
+**Fixed** by shipping `spec/` and `notes/` in the archive — about 150 KB zipped, and the reasoning behind every decision
+is now readable in the download by somebody who will not clone anything. `CONTRIBUTING.md` points at the release
+workflow as a code span rather than a link, because that file is machinery for the repository and not something a person
+running the program needs.
+
+**Guarded** in the release job itself: after staging `dist`, every `](…)` in every markdown file is resolved against the
+file's own folder, and the job fails if one goes nowhere. The archive is a document, so it now has to stand alone.
+
+**What it still does not cover.** The check runs on Windows in the release job, so a broken link is found at release time
+rather than at pull-request time. Moving it into `ci.yml` would cost one more job on every push, and the honest reason it
+is not there yet is that a release-time failure is loud enough for a project that releases rarely.

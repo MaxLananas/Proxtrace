@@ -149,4 +149,5 @@ Not because the work is bad, but because the answer is a decision this project a
 
 Releases are not delegated: they are signed with a key that is not in this repository, and `latest.json` is published by
 whoever holds it. [`docs/README.md`](docs/README.md) describes the release path and
-[`.github/workflows/release.yml`](.github/workflows/release.yml) is the build half of it.
+the workflow `.github/workflows/release.yml` is the build half of it, and it is the one file the documents name that
+is not in the archive — it is machinery for this repository, not something a person running the program needs.

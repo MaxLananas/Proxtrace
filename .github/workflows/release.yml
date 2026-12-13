@@ -73,6 +73,30 @@ jobs:
           Copy-Item README.md dist/
           Copy-Item LICENSE-MIT dist/
           Copy-Item LICENSE-APACHE dist/
+          # The spec and the working record travel too, because the README points at both and because the reasoning is
+          # the argument: a person checking a claim about the folder line should be able to read the section that
+          # decided it without cloning anything. They are text, and they cost about 150 KB zipped.
+          Copy-Item -Recurse spec dist/spec
+          Copy-Item -Recurse notes dist/notes
+          # The archive is a document, so it has to stand alone: every relative link inside it resolves, or the build
+          # fails. `docs/README.md` points at `../CONTRIBUTING.md`, `README.md` points at `spec/…` and `notes/…`, and a
+          # download whose links go nowhere is a worse answer than no download.
+          $broken = @()
+          Get-ChildItem dist -Recurse -Filter *.md | ForEach-Object {
+            $here = $_.DirectoryName
+            $name = $_.FullName.Substring((Resolve-Path dist).Path.Length)
+            foreach ($m in [regex]::Matches((Get-Content $_.FullName -Raw), '\]\(([^)]+)\)')) {
+              $target = $m.Groups[1].Value
+              if ($target -match '^(https?:|mailto:|#)' -or -not $target) { continue }
+              $file = $target.Split('#')[0]
+              if ($file -and -not (Test-Path (Join-Path $here $file))) { $broken += "$name -> $target" }
+            }
+          }
+          if ($broken.Count -gt 0) {
+            $broken | ForEach-Object { Write-Host "broken link: $_" }
+            throw "$($broken.Count) link(s) in the archive go nowhere"
+          }
+          Write-Host "every relative link in the archive resolves"
           Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
           # A hash beside the archive, so anybody can pin what they downloaded without a second tool. It is not a
           # signature, and the release notes say so.
