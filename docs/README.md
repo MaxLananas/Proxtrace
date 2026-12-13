@@ -84,3 +84,7 @@ the kernel can be tested without a filesystem, and the server without a socket.
 3. [`TOOLS.md`](TOOLS.md), because tools are the part that can act outside the folder, and `pwsh` is the whole of
    that argument.
 4. [`PROTOCOL.md`](PROTOCOL.md), if you are going to write anything that talks to it.
+
+- [Interface terminal et extension chat-v1](TERMINAL-CHAT.md) : commandes, raccourcis, intégration distante et limites.
+
+- [Validation préalable à l’accès PC étendu](ACCESS-VALIDATION.md) : résultats réels, blocages et tests Windows reproductibles.

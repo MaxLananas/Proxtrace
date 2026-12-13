@@ -147,3 +147,16 @@ program never sends is a document that sends an agent looking for something that
 No websocket, no streaming, no long poll, no push, no callback, no upload endpoint, no way for the machine to contact
 the agent first. The agent asks and the machine answers. When nothing is asking, the server is a thread waiting on
 `accept` and the tunnel is a pipe with nothing in it.
+
+## Optional extension: chat-v1
+
+`GET /px1/self` advertises `extensions: ["chat-v1"]`. Existing clients need not use it.
+Authenticated, admitted sessions may `POST /px1/chat/poll` with `{"after":0}` to retrieve
+`result.messages: [{"id":1,"text":"…"}]`, then confirm the last handled id with the next cursor.
+`POST /px1/chat/send` with `{"text":"…"}` queues a real remote message for the terminal.
+Both requests use all existing signed headers and fresh nonces. Paused/revoked/ended sessions are refused.
+No execution or filesystem permission is granted by chat. Both directions are bounded to 128 messages of 4096
+UTF-8 bytes each. Invalid requests and full queues return the existing bad-request envelope.
+The channel is volatile, separate from the operation audit, and requires an agent-side polling integration;
+there is still no server-initiated network connection or automatic LLM integration.
+See [terminal chat](TERMINAL-CHAT.md) for cursor/retry semantics, examples and limitations.

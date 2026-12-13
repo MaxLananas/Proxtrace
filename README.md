@@ -1,3 +1,5 @@
+> **Interface terminal conversationnelle** : l’ouverture interactive dispose d’une saisie, de commandes `/help`, `/status`, `/permissions`, `/journal`, et d’un transport de messages signé optionnel `chat-v1`. Aucun modèle ni lien automatique vers un service d’agent n’est intégré. Voir [utilisation, raccourcis et limites](docs/TERMINAL-CHAT.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
   <img src="assets/logo-256.png" alt="Proxtrace" width="96" height="96" align="right">

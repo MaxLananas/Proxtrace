@@ -13,6 +13,7 @@
 //! Every judgement belongs to the kernel, so there is one place where a refusal can be reasoned about.
 
 pub mod ask;
+pub mod chat;
 pub mod http1;
 pub mod pairing;
 pub mod tools;
@@ -57,6 +58,7 @@ pub struct Prechecked {
 }
 
 pub struct Server {
+    chat: Arc<Mutex<chat::Chat>>,
     /// Shared with the screen, because a person at the keyboard may take a write back without an agent asking.
     /// One kernel, one lock, and every entry point goes through it.
     kernel: Arc<Mutex<Kernel>>,
@@ -108,6 +110,7 @@ impl Server {
     ) -> Server {
         let admitted = room.paired().is_some();
         let server = Server {
+            chat: Arc::new(Mutex::new(chat::Chat::default())),
             kernel,
             room,
             session_id: session_id.to_string(),
@@ -127,6 +130,8 @@ impl Server {
         }
         server
     }
+
+    pub fn chat(&self) -> Arc<Mutex<chat::Chat>> { self.chat.clone() }
 
     pub fn room(&self) -> &PairingRoom {
         &self.room
@@ -420,6 +425,33 @@ impl Server {
 
 
         match path {
+            "/px1/chat/poll" | "/px1/chat/send" => {
+                if !post { return method_only(); }
+                // Authentication alone is not admission to a paused or revoked session.
+                if self.kernel().state() != proxtrace_core::session::State::Admitted {
+                    return plain(403, "Forbidden", codes::POLICY_DENIED, now_ms);
+                }
+                let body: Value = match serde_json::from_slice(&parsed.body) {
+                    Ok(body) => body,
+                    Err(_) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                };
+                let mut chat = self.chat.lock().unwrap_or_else(|p| p.into_inner());
+                let result = if path.ends_with("/poll") {
+                    match body.get("after").and_then(Value::as_u64) {
+                        Some(after) => chat.poll(after).map(|messages| json!({"messages": messages.into_iter().map(|(id, text)| json!({"id": id, "text": text})).collect::<Vec<_>>()})),
+                        None => Err("after doit être un entier positif ou nul."),
+                    }
+                } else {
+                    match body.get("text").and_then(Value::as_str) {
+                        Some(text) => chat.receive(text.to_string()).map(|_| json!({"received": true})),
+                        None => Err("text doit être une chaîne."),
+                    }
+                };
+                match result {
+                    Ok(value) => json_response(200, "OK", ok(id, now_ms, value)),
+                    Err(_) => plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                }
+            }
             "/px1/hello" => {
                 if parsed.method != "GET" {
                     return method_only();
@@ -679,6 +711,7 @@ impl Server {
                         json!({
                             "version": env!("CARGO_PKG_VERSION"),
                             "protocol": PROTOCOL,
+                            "extensions": ["chat-v1"],
                             "session": self.session_id,
                             "state": state,
                             "left": left,

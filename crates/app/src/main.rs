@@ -19,6 +19,7 @@
 
 mod approval;
 mod config;
+mod conversation;
 mod feed;
 mod fetch;
 mod guide;
@@ -863,7 +864,8 @@ fn open_command(args: &[String]) -> Result<(), String> {
     if let Some(first) = built.lines.first() {
         let _ = first;
     }
-    let outcome = proxtrace_screen::run(&mut built.live, live::tick_period());
+    let outcome = proxtrace_screen::run_panel(
+        &mut conversation::Conversation::new(&mut built.live), live::tick_period());
     // Whatever happened, the tunnel goes with the window. A session nobody is watching is a session nobody is
     // guarding, and the whole promise of this app is that it stops when you close it.
     built.live.stop();

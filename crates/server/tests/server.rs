@@ -1554,3 +1554,29 @@ fn two_tools_can_have_two_answers_because_the_gate_asks_about_the_tool_by_name()
     assert!(said.contains("pwsh is set to deny"), "the refusal named the route rather than the tool: {}", said);
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn chat_signed_roundtrip_replay_tampering_and_pause() {
+    let (mut server, key, base, _root) = server_for("chat", read_write_policy());
+    let chat = server.chat();
+    chat.lock().unwrap().send("Bonjour, vérifie les accents.".into()).unwrap();
+    let poll = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":0}"#, NOW, "chat-poll");
+    let response = server.handle(&poll, NOW);
+    assert_eq!(response.status, 200);
+    assert_eq!(body_of(&response)["result"]["messages"][0]["text"], "Bonjour, vérifie les accents.");
+    assert_eq!(server.handle(&poll, NOW).status, 401);
+    let reply = envelope(&key, "POST", "/px1/chat/send", "{\"text\":\"Reçu, je vérifie.\"}".as_bytes(), NOW, "chat-reply");
+    assert_eq!(server.handle(&reply, NOW).status, 200);
+    assert_eq!(chat.lock().unwrap().drain(), vec!["Reçu, je vérifie."]);
+    let ack = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":1}"#, NOW, "chat-ack");
+    assert_eq!(body_of(&server.handle(&ack, NOW))["result"]["messages"], serde_json::json!([]));
+    let mut tampered = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":0}"#, NOW, "chat-tamper");
+    *tampered.last_mut().unwrap() = b' ';
+    assert_eq!(server.handle(&tampered, NOW).status, 401);
+    let escape = envelope(&key, "POST", "/px1/chat/send", br#"{"text":"\u001b[2J"}"#, NOW, "chat-escape");
+    assert_eq!(server.handle(&escape, NOW).status, 400);
+    server.kernel().set_state(State::Paused);
+    let paused = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":1}"#, NOW, "chat-paused");
+    assert_eq!(server.handle(&paused, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}

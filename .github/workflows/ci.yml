@@ -5,7 +5,7 @@ name: ci
 # beside each pin says which release it is, so bumping one is a deliberate act with a version in the diff.
 on:
   push:
-    branches: [main]
+    branches: [main, arena/b552d913-proxtrace]
   pull_request:
   workflow_dispatch:
 
@@ -68,13 +68,11 @@ jobs:
             target
           key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
 
-      # This is the only job that compiles the Windows half of the platform crate: the job object, the verbatim
-      # path handling, and the separator translation. It builds the tests too, without running them, because the
-      # test suite drives shell scripts and those are not what this job is for.
-      - name: build without warnings
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo build --workspace --all-targets --locked
+      # Compile every target, then execute the platform-independent and chat
+      # integration tests on Windows. Unix-only shell fixtures remain Linux-tested.
+      - name: build and selected Windows tests
+        shell: pwsh
+        run: ./spec/tools/test-windows.ps1
 
   archive:
     name: the archive stands alone

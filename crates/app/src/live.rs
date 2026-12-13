@@ -2471,4 +2471,49 @@ mod tests {
         assert_eq!(saved.tools.get("pwsh"), Some(&Mode::Deny), "{:?}", saved.tools);
         assert_eq!(saved.tools.len(), 1, "only the tool that was refused should be stored");
     }
+    #[test]
+    fn conversation_commands_preserve_audit_and_close_cleanly() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("chat-ui");
+        let count = live.feed.len();
+        {
+            let mut chat = crate::conversation::Conversation::new(&mut live);
+            for command in ["/help", "/status", "/folder", "/clear", "/unknown"] {
+                for c in command.chars() { chat.key(Key::Character(c)); }
+                chat.key(Key::Enter);
+            }
+            let frame = chat.frame(proxtrace_screen::Size::new(100, 24), 0);
+            assert!(frame.text().contains("Commande inconnue"));
+            let tiny = chat.frame(proxtrace_screen::Size::new(20, 5), 0);
+            assert_eq!(tiny.height(), 5);
+            for c in "/quit".chars() { chat.key(Key::Character(c)); }
+            chat.key(Key::Enter);
+            assert!(chat.done());
+        }
+        assert_eq!(live.feed.len(), count, "/clear must not erase the audit feed");
+    }
+
+    #[test]
+    fn conversation_routes_real_messages_and_opens_existing_panels() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("chat-routing");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let transport = live.server.lock().unwrap().chat();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        for c in "Bonjour à l’agent".chars() { ui.key(Key::Character(c)); }
+        ui.key(Key::Enter);
+        assert_eq!(transport.lock().unwrap().poll(0).unwrap(), vec![(1, "Bonjour à l’agent".into())]);
+        transport.lock().unwrap().receive("Réponse vraiment distante".into()).unwrap();
+        ui.tick();
+        assert!(ui.frame(proxtrace_screen::Size::new(120, 30), 0).text().contains("Agent · Réponse vraiment distante"));
+        for command in ["/permissions", "/journal", "/pair"] {
+            for c in command.chars() { ui.key(Key::Character(c)); }
+            ui.key(Key::Enter);
+            let frame = ui.frame(proxtrace_screen::Size::new(120, 30), 0);
+            assert!(frame.text().contains("Policy"));
+            ui.key(Key::Escape);
+            assert!(ui.frame(proxtrace_screen::Size::new(120, 30), 0).text().contains("chat-v1 requis"));
+        }
+    }
+
 }
