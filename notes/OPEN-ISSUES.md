@@ -1113,3 +1113,41 @@ What is left typed, and why:
   file dialog can express.
 - **the export path** — nothing is typed: the file is written into the app's own folder and the hint names it.
 
+---
+
+## O-19. The arrow keys did nothing on Session and Tools — **fixed in 1.10.1**
+
+**Reported by** the owner, 2026-12-13, minutes after 1.10.0: *"weird why cant i use arrow keys up and down in sessions and
+tools? note this"*. Not weird at all — **1.10.0 broke it**, and this entry is the record of how.
+
+### What happened
+
+O-13 made the Policy tab one section per page and taught the arrows to stay inside the page they are on. The handler it
+replaced was the old one-list code:
+
+```rust
+Key::Up => { self.section_cursor = None; self.selected = self.selected.saturating_sub(1); }
+```
+
+The new one asks `active_page()` where the page starts and ends — and `active_page()` is built on `active_section()`,
+which answers `None` for a tab with **no sections**. Session and Tools have no sections (that is deliberate: a session is
+a session). So both arrows fell into `None` and did nothing on exactly the two tabs that had never asked for pages.
+
+The worse half is Tools. `a` and `x` act on the row under the cursor, so with the cursor frozen at row 0 there was no way
+to approve or remove anything but the first built-in row — the fault O-15 had just fixed the *visibility* of.
+
+### The fix, and the shape of the mistake
+
+The arrows now ask whether there is a page at all: inside one they clamp to its edges, and on a tab with no sections
+they are the plain list they always were, with `section_cursor` cleared and the row count as the end stop.
+
+The mistake is worth naming because it is a pattern rather than a slip: **the new rule was written as the only rule.** A
+paged tab was added and the shared handler was rewritten in terms of pages, without asking what "pages" means on the
+tabs that have none. The test that would have caught it is three lines long and now exists
+(`the_arrows_move_on_the_two_tabs_that_have_no_sections`), moving the cursor on both tabs and checking it stops at the
+end — the kind of test that only gets written when somebody notices the key does nothing, which is exactly what happened.
+
+### Counting
+
+One handler, two `match` arms, one test. 1.10.1, a patch: nothing new, nothing removed, and no file format touched.
+

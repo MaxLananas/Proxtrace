@@ -1572,20 +1572,34 @@ impl Screen for Live {
             // O-13 (1.10.0): one section per page, so the arrows stay inside the page they are on. A parked cursor
             // (an empty section) has no rows to move to, and the arrows leave it where it is — the rail and `]`/`[`
             // are how a person changes page, which is the whole point of a page.
-            Key::Up => {
-                if let Some((first, _)) = self.active_page() {
+            // Inside a page the arrows stop at the page's edges; on a tab that is one list — Session, Tools — there
+            // are no pages, and the arrows are the plain list they always were. 1.10.0 shipped the first half of that
+            // and forgot the second: `active_page()` answers `None` when the tab has no sections, so both arrows did
+            // nothing at all on Session and Tools (O-19, fixed in 1.10.1).
+            Key::Up => match self.active_page() {
+                Some((first, _)) => {
                     if self.selected > first {
                         self.selected -= 1;
                     }
                 }
-            }
-            Key::Down => {
-                if let Some((first, count)) = self.active_page() {
+                None => {
+                    self.section_cursor = None;
+                    self.selected = self.selected.saturating_sub(1);
+                }
+            },
+            Key::Down => match self.active_page() {
+                Some((first, count)) => {
                     if count > 0 && self.selected + 1 < first + count {
                         self.selected += 1;
                     }
                 }
-            }
+                None => {
+                    let count = self.view().row_count();
+                    if count > 0 && self.selected + 1 < count {
+                        self.selected += 1;
+                    }
+                }
+            },
             Key::Character('c') => {
                 if self.handoff_note.is_empty() {
                     self.hand_over();
@@ -2064,6 +2078,45 @@ mod tests {
         let all: String =
             (0..30).map(|row| proxtrace_screen::cells::plain(frame.line(row))).collect::<Vec<_>>().join("\n");
         assert!(!all.contains("open the folder this program is in"), "the false guide line is still drawn:\n{}", all);
+    }
+
+    /// O-19 (1.10.1). The arrows are a plain list on the two tabs that have no sections. 1.10.0 made them page-clamped
+    /// and `active_page()` answers `None` when a tab has no sections — so on Session and Tools both arrows did nothing,
+    /// which on Tools meant `a` and `x` had no reachable target at all.
+    #[test]
+    fn the_arrows_move_on_the_two_tabs_that_have_no_sections() {
+        let (mut live, _desk) = a_window("arrows");
+        // Session: a feed of two lines.
+        for (at, kind) in [("0:01", "write.done"), ("0:02", "read.done")] {
+            live.feed.push(FeedLine {
+                at: at.to_string(),
+                kind: kind.to_string(),
+                detail: "notes.md".to_string(),
+                facts: Vec::new(),
+            });
+        }
+        live.tab = Tab::Session;
+        live.selected = 0;
+        live.key(Key::Down);
+        assert_eq!(live.selected, 1, "Down did nothing on the Session tab");
+        live.key(Key::Up);
+        assert_eq!(live.selected, 0, "Up did nothing on the Session tab");
+        // And it stops at the ends rather than wrapping.
+        for _ in 0..5 {
+            live.key(Key::Down);
+        }
+        assert!(live.selected < live.view().row_count().max(1), "the Session cursor ran off the list");
+        let end = live.selected;
+        live.key(Key::Down);
+        assert_eq!(live.selected, end, "the Session cursor went past the last line");
+
+        // Tools: built-in tools are rows, so the cursor has somewhere to go and `a`/`x` have a target.
+        live.tab = Tab::Tools;
+        live.selected = 0;
+        live.key(Key::Down);
+        assert_eq!(live.selected, 1, "Down did nothing on the Tools tab");
+        live.key(Key::Up);
+        assert_eq!(live.selected, 0, "Up did nothing on the Tools tab");
     }
 
     /// O-13 (1.10.0). The Policy tab draws one section per page, so the last page is the tools and nothing else: its

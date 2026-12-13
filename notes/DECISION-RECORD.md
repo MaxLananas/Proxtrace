@@ -3499,3 +3499,18 @@ rewritten around `expect`, the server's two folder tests become one plus the "a 
 `auto`" test), the window batch adds six, and the picker adds none because it is the same function it always was. 502 →
 509, and the tools count went 12 → 10.
 
+## Part 49a — the rule that was written as the only rule (1.10.1)
+
+### D-186. A paged tab is not every tab
+
+1.10.0 taught the arrow keys to stay inside the page they are on, and wrote that as the handler rather than as a case
+inside it. The handler asks `active_page()` where a page begins and ends, and `active_page()` is built on the thing that
+names sections — which Session and Tools do not have. Both arrows therefore did nothing on the two tabs that never asked
+for pages, and on Tools that meant `a` and `x` had no reachable target: the exact fault O-15 had just fixed the
+visibility of, one release later, through a different door.
+
+The fix is two `match` arms and a sentence. The lesson is the shape: a rule introduced for one kind of screen gets
+written as *the* rule for the shared handler, and the screens it does not describe go quiet instead of falling back. The
+test that catches it is three lines and was written after the report rather than before — `the_arrows_move_on_the_two_tabs_that_have_no_sections`, which also asserts the cursor stops at the end of the list, because "did nothing" and
+"nothing to do" have to be distinguishable.
+
