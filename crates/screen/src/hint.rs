@@ -1,12 +1,30 @@
 //! The one line at the bottom of the window: a moment, not a mode.
 //!
-//! The line under the rule is where the keys live. When something happens it is replaced by a sentence about what
-//! happened — `the file was taken back`, `that folder is not there any more` — and the replacement was, for a while,
-//! permanent: the guide never came back, so a person who read one hint had to remember the keys. A hint now ages out
-//! and the guide returns, which is what the line is for.
+//! The line under the rule is where the keys live. When something happens it is replaced by a sentence — `the file was
+//! taken back`, `that folder is not there any more` — and the replacement was, for a while, permanent: the guide never
+//! came back, so a person who read one hint had to remember the keys. A hint now ages out and the guide returns, which
+//! is what the line is for.
 //!
 //! Aged in ticks rather than seconds, because the driver calls once per tick and six seconds of frames is the same
-//! six seconds by either clock. Both screens use this, so the two behave the same way.
+//! six seconds by either clock. Both screens use this.
+//!
+//! # What may go on the line (O-20)
+//!
+//! Two things, and only two:
+//!
+//! 1. **What to type next.** A prompt while something is being typed is the only thing the next keystroke can be about.
+//! 2. **Why the last key did nothing.** A refusal, a name that is not the word, a value that is not a fingerprint.
+//!
+//! Everything else is noise, and the noise was the fault: the program announcing what the screen already shows — a
+//! switch that flipped, a grant that appeared in the list, a folder that was read again, a dialog that was cancelled, a
+//! page that turned — reads like somebody talking to be reassuring, and it takes the keys away for six seconds at a
+//! time to say something the person could see. Those say nothing now. The rule is not "use shorter sentences": it is
+//! that a line which is only a report of the visible is a line that has nothing to say, however short.
+//!
+//! A sentence about a no-op is not a report, so it stays: pressing a key on a row that has no row under it, or a key
+//! whose target is a built-in that cannot be approved, leaves the screen exactly as it was and must say why. Fragments,
+//! lowercase, no trailing full stop — `not a switch`, `no rows in this section` — because a fragment is what this line
+//! is: not a voice with opinions, a label.
 
 use std::time::Duration;
 
@@ -114,6 +132,22 @@ mod tests {
             hint.age();
         }
         assert!(hint.is_empty());
+    }
+
+    /// O-20: the shape the line is allowed to take. Fragments, not sentences: no trailing full stop, and short enough
+    /// to read in one glance on a narrow window.
+    #[test]
+    fn a_hint_is_a_fragment_and_not_a_paragraph() {
+        for text in [
+            "not a switch",
+            "no rows in this section",
+            "not the word; nothing deleted",
+            "outside this workspace",
+            "note copied; paste it to the agent",
+        ] {
+            assert!(!text.ends_with('.'), "a full sentence on the keys line: {text}");
+            assert!(text.chars().count() <= 48, "too long for a glance: {text}");
+        }
     }
 
     #[test]

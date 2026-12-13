@@ -324,9 +324,9 @@ impl Live {
             )
         });
         self.hint.set(if copied {
-            "the note is on the clipboard. paste it to the agent; it will ask you for the code."
+            "note copied; paste it to the agent"
         } else {
-            "the note is on the screen below; it could not be copied. select it and copy it."
+            "nothing could be copied; the note is below, select it"
         });
         self.output.push("handoff: everything below is for the agent. paste it as it is.".to_string());
         for line in self.handoff_note.lines() {
@@ -347,7 +347,7 @@ impl Live {
                 Notice::Asking { name, code } => {
                     self.code = Some(code.clone());
                     self.copy_door();
-                    self.hint.set(format!("{} is asking. the three lines are on the clipboard.", name));
+                    self.hint.set(format!("{} is asking; copied", name));
                     self.output.push(format!("pairing: {} is asking. the code is {}", name, code));
                     self.output
                         .push("pairing: read that code to the agent you are talking to. nobody is admitted yet.".to_string());
@@ -360,12 +360,12 @@ impl Live {
                     let said = if self.settings.sound {
                         proxtrace_platform::notice::tell().to_string()
                     } else {
-                        "the sound is off, so nothing was heard. it is on the settings tab.".to_string()
+                        "sound off".to_string()
                     };
                     self.output.push(format!("pairing: {}", said));
                     // On the screen too, not only in the printed record: "I do not think the sound works" is what
                     // somebody concludes when the app decides not to make one and never says so.
-                    self.hint.set(format!("{} is asking. {} the three lines are on the clipboard.", name, said));
+                    self.hint.set(format!("{} is asking; {}", name, said));
                 }
                 Notice::Refused { name, code } => {
                     self.hint.set(format!("{} was refused ({})", name, code));
@@ -382,7 +382,6 @@ impl Live {
                 Notice::Paired { name, public } => {
                     self.agent_name = Some(name.clone());
                     self.code = None;
-                    self.hint.set(format!("{} is in", name));
                     self.output.push(format!("paired: {}", name));
                     self.output.push("session: admitted".to_string());
                     match crate::paths::save_paired(&self.app_dir, &self.workspace, &name, &public) {
@@ -455,7 +454,7 @@ impl Live {
     /// silently dropped, because the two ways it can go — timed out, or answered twice — matter to the person.
     pub fn answer_ask(&mut self, answer: Answer) {
         let Some(ask) = self.desk.head() else {
-            self.hint.set("there is no question waiting");
+            self.hint.set("no question waiting");
             return;
         };
         if self.desk.answer(ask.id, answer.clone()) {
@@ -463,7 +462,7 @@ impl Live {
             self.output.push(format!("ask: {}", said));
             self.hint.set(said);
         } else {
-            self.hint.set(format!("{} was already answered or has gone", ask.tool));
+            self.hint.set(format!("too late: {} was answered", ask.tool));
         }
         self.announced_ask = 0;
     }
@@ -485,7 +484,7 @@ impl Live {
             // allowed it; a request carrying `expect` — a folder — always asks, whatever this row says. The row still
             // cannot be set to `auto` at all, because a mode that is only sometimes true is not a mode.
             self.hint.set(
-                "fs.delete always asks for a folder. it can be allowed or denied on the policy row, and it cannot be made to run unasked",
+                "a folder always asks; the row can refuse it, not silence it",
             );
             return;
         }
@@ -497,7 +496,7 @@ impl Live {
             self.policy.tools = perms.to_map();
         }
         self.save_and_apply_policy();
-        self.hint.set(format!("{}: {}. {}", tool, mode.as_str(), mode.means()));
+        self.hint.set(format!("{}: {}", tool, mode.as_str()));
         self.output.push(format!("permission: {} is {}", tool, mode.as_str()));
     }
 
@@ -545,7 +544,6 @@ impl Live {
         if self.hint.text().starts_with("not saved") {
             return;
         }
-        self.hint.set(format!("{} is now {}", capability, if on { "allowed" } else { "not allowed" }));
     }
 
     /// Save the policy and put it into force. One function, because a policy that is only saved is a policy that looks
@@ -570,7 +568,7 @@ impl Live {
         // The path has to be there, because a grant on nothing describes nothing and would read as protection that
         // is not protecting anything.
         if !Path::new(&self.workspace).join(&path).exists() {
-            self.hint.set(format!("{} is not in this folder, so a grant on it would describe nothing", path));
+            self.hint.set(format!("{} is not in this folder", path));
             return;
         }
         match self.policy.grants.iter_mut().find(|held| held.path == path) {
@@ -581,21 +579,19 @@ impl Live {
             None => self.policy.grants.push(settings::PathGrant { path: path.clone(), read, write }),
         }
         self.save_and_apply_policy();
-        self.hint.set(format!("{} is {} inside this folder", path, said(read, write)));
     }
 
     /// Take a path grant away. The rows above decide again, which is the whole reason a grant is not a restriction.
     pub fn take_grant_back(&mut self, path: &str) {
         self.policy.grants.retain(|held| held.path != path);
         self.save_and_apply_policy();
-        self.hint.set(format!("{} is decided by the rows above again", path));
     }
 
     /// Keep a pattern out of the agent's reach, or stop keeping it out.
     pub fn ignore(&mut self, pattern: &str, keep_out: bool) {
         let pattern = pattern.trim().to_string();
         if pattern.is_empty() {
-            self.hint.set("a pattern is not an empty line");
+            self.hint.set("an empty pattern");
             return;
         }
         self.policy.ignore.retain(|held| held != &pattern);
@@ -603,11 +599,6 @@ impl Live {
             self.policy.ignore.push(pattern.clone());
         }
         self.save_and_apply_policy();
-        self.hint.set(if keep_out {
-            format!("{} is kept out, and written down as kept out", pattern)
-        } else {
-            format!("{} is not kept out any more", pattern)
-        });
     }
 
     /// Accept a new release key by hand, having typed its fingerprint out. The typing is the confirmation: this is
@@ -616,18 +607,17 @@ impl Live {
     fn accept_key(&mut self, typed: &str) {
         let wanted = crate::keys::tidy(typed);
         if !crate::keys::is_fingerprint(&wanted) {
-            self.hint.set(format!("{} is not a fingerprint. they look like 4F2C 9AB1", wanted));
+            self.hint.set(format!("{} is not a fingerprint; they look like 4F2C 9AB1", wanted));
             return;
         }
         let seen = crate::keys::load(&self.app_dir);
         if seen.fingerprint.as_deref() == Some(wanted.as_str()) {
-            self.hint.set(format!("{} is already the one this machine accepts. nothing changed.", wanted));
+            self.hint.set("already accepted");
             return;
         }
         match crate::keys::remember(&self.app_dir, &wanted) {
             Ok(()) => {
                 let replaced = seen.fingerprint.unwrap_or_else(|| "nothing".to_string());
-                self.hint.set(format!("{} is now the key this machine accepts, in place of {}", wanted, replaced));
                 self.output.push(format!("keys: {} accepted by hand, replacing {}", wanted, replaced));
             }
             Err(reason) => self.hint.set(format!("not saved: {}", reason)),
@@ -652,7 +642,7 @@ impl Live {
         let report = match settings::import(&text, &self.settings, Some(&self.policy)) {
             Ok(report) => report,
             Err(reason) => {
-                self.hint.set(format!("nothing was imported: {}", reason));
+                self.hint.set(format!("nothing imported: {}", reason));
                 return;
             }
         };
@@ -660,7 +650,7 @@ impl Live {
         if let Some(settings_now) = report.settings {
             self.settings = settings_now;
             if let Err(reason) = settings::save_settings(&self.app_dir, &self.settings) {
-                self.hint.set(format!("the settings were read and not saved: {}", reason));
+                self.hint.set(format!("not saved: {}", reason));
                 return;
             }
             applied.push("the machine's settings".to_string());
@@ -677,9 +667,9 @@ impl Live {
             self.output.push(format!("import: less safe: {}", line));
         }
         self.hint.set(if applied.is_empty() {
-            "that file had nothing in it this build could apply".to_string()
+            "nothing in that file to apply".to_string()
         } else {
-            format!("imported {}. the record says what changed.", applied.join(" and "))
+            format!("imported {}", applied.join(", "))
         });
         self.output.push(format!(
             "import: {} (less safe: {}, kept mine: {})",
@@ -699,10 +689,9 @@ impl Live {
             Ok(()) => {
                 // O-10 item 8: the path is the message. The sentence about sharing was also not quite true — an export
                 // holds the record, and the record names paths in this folder.
-                self.hint.set(format!("written: {}", path.display()));
                 self.output.push(format!("export: {}", path.display()));
             }
-            Err(reason) => self.hint.set(format!("the file was not written: {}", reason)),
+            Err(reason) => self.hint.set(format!("not written: {}", reason)),
         }
     }
 
@@ -710,7 +699,7 @@ impl Live {
     /// the record it is reading is part of what goes; that is said on the line before it happens.
     fn uninstall(&mut self, typed: &str) {
         if typed.trim().to_lowercase() != "uninstall" {
-            self.hint.set("that is not the word, so nothing was deleted");
+            self.hint.set("not the word; nothing deleted");
             return;
         }
         let exe = match std::env::current_exe() {
@@ -739,7 +728,7 @@ impl Live {
     /// switch and are flipped with `r` and `w`.
     fn toggle_grant_flag(&mut self, reading: bool) {
         let Some(PolicyRowRef::Grant(index)) = self.policy_row() else {
-            self.hint.set("put the cursor on a path first: up and down move, and `g` adds one");
+            self.hint.set("no row under the cursor; g adds one");
             return;
         };
         let (path, read, write) = {
@@ -768,12 +757,12 @@ impl Live {
         match proxtrace_platform::picker::pick(proxtrace_platform::picker::Ask::Folder) {
             Some(chosen) => match proxtrace_platform::picker::relative_to(&chosen, Path::new(&self.workspace)) {
                 Some(relative) if relative.is_empty() => {
-                    self.hint.set("that is the folder itself, so it is already the whole policy")
+                    self.hint.set("that is the folder itself")
                 }
                 Some(relative) => self.grant(&relative, true, true),
-                None => self.hint.set("that folder is outside this workspace, so it cannot be granted here"),
+                None => self.hint.set("outside this workspace"),
             },
-            None => self.hint.set("nothing was chosen"),
+            None => {}
         }
     }
 
@@ -790,8 +779,8 @@ impl Live {
                     let pattern = relative.clone();
                     self.ignore(&pattern, true);
                 }
-                Some(_) => self.hint.set("that is the folder itself; keeping the whole folder out would close the session"),
-                None => self.hint.set("that file is outside this workspace, so there is nothing here to keep out"),
+                Some(_) => self.hint.set("the folder itself; that would close the session"),
+                None => self.hint.set("outside this workspace"),
             },
             None => self.hint.set("nothing was chosen"),
         }
@@ -811,7 +800,7 @@ impl Live {
         }
         match proxtrace_platform::picker::pick(proxtrace_platform::picker::Ask::File) {
             Some(chosen) => self.import(&chosen.to_string_lossy()),
-            None => self.hint.set("nothing was chosen"),
+            None => {}
         }
     }
 
@@ -840,7 +829,7 @@ impl Live {
                 self.grant(&path, next_read, next_write);
             }
             Some(PolicyRowRef::KeptOut(_)) => {
-                self.hint.set("a pattern has no value to change; x takes it away")
+                self.hint.set("a pattern has no value; x takes it away")
             }
             // Stricter first: a single Enter can make a tool ask, and can never make it run unasked in one press.
             Some(PolicyRowRef::Tool(name)) => {
@@ -857,7 +846,7 @@ impl Live {
             }
             None => {
                 if self.section_cursor.is_some() {
-                    self.hint.set("this section is empty, so there is no row to change");
+                    self.hint.set("no rows in this section");
                 }
             }
         }
@@ -873,16 +862,16 @@ impl Live {
             "Motion" => self.toggle_setting("motion"),
             "Sound" => self.toggle_setting("sound"),
             "Admission" => self.toggle_setting("admission"),
-            "Session" => self.hint.set("the session id is not a switch: c copies the note that carries it"),
-            "Address" => self.hint.set("the address is not a switch: c copies it with the code and the session"),
-            "Folder" => self.hint.set("the folder is the workspace: open another one from the launcher"),
-            "Tunnel helper" => self.hint.set("h fetches Cloudflare's release, and puts it where this program can find it"),
-            "Problem" => self.hint.set("that is what went wrong, not a switch: the keys line names what fixes it"),
+            "Session" => self.hint.set("not a switch; c copies it"),
+            "Address" => self.hint.set("not a switch; c copies it"),
+            "Folder" => self.hint.set("not a switch; open another folder from the launcher"),
+            "Tunnel helper" => self.hint.set("not a switch; h fetches it"),
+            "Problem" => self.hint.set("not a switch"),
             _ if row.name.starts_with("Release key") || row.name.starts_with("Accepted key") => {
-                self.hint.set("a key is not a switch: k types one")
+                self.hint.set("not a switch; k types one")
             }
-            _ if row.name == "Tools" => self.hint.set("the tools folder is read again with r on the Tools tab"),
-            _ => self.hint.set("there is nothing to change on that row"),
+            _ if row.name == "Tools" => self.hint.set("not a switch; r rereads the tools folder, on Tools"),
+            _ => self.hint.set("not a switch"),
         }
     }
 
@@ -903,7 +892,6 @@ impl Live {
             // nothing and the only way out was Control-C — a key nobody had been told about.
             Key::Interrupt | Key::Escape => {
                 self.typing = None;
-                self.hint.set("cancelled. nothing was changed.");
             }
             Key::Enter => {
                 self.typing = None;
@@ -917,7 +905,7 @@ impl Live {
                         if text.trim().is_empty() {
                             // An empty note is a plain refusal, which is a different thing and has its own key. Saying
                             // so beats storing a note that says nothing.
-                            self.hint.set("nothing was typed, so it was refused without a note");
+                            self.hint.set("refused without a note");
                             self.answer_ask(Answer::Deny);
                         } else {
                             self.answer_ask(Answer::DenyNote(text));
@@ -1031,12 +1019,12 @@ impl Live {
                     // the machine is quiet, which is exactly the situation somebody cannot arrange to test.
                     let made = proxtrace_platform::notice::beep();
                     self.hint.set(if made {
-                        "the sound is on, and it just made one. an agent asking may make it again, if the machine has been quiet"
+                        "sound on"
                     } else {
-                        "the sound is on, but this machine would not make it: nothing was heard just now, and nothing will be later"
+                        "sound on, but this machine makes no sound"
                     });
                 } else {
-                    self.hint.set("the sound is off. an agent asking still writes the code on the screen and in the record");
+                    self.hint.set("sound off");
                 }
             }
             "admission" => {
@@ -1064,17 +1052,14 @@ impl Live {
     /// found out that nothing outside this machine can reach them.
     pub fn fetch_helper(&mut self) {
         if self.fetching.is_some() {
-            self.hint.set("the helper is already being fetched. it is about 55 MB.");
+            self.hint.set("already fetching");
             return;
         }
         if self.helper.is_there() {
-            self.hint.set("there is already a helper, so nothing was fetched.");
             return;
         }
         self.fetching = Some(fetch::spawn(self.app_dir.clone()));
-        self.hint.set(
-            "fetching Cloudflare's release for this platform, about 55 MB. the window keeps drawing; the tunnel starts on the next session, because this one was built without one.",
-        );
+        self.hint.set("fetching, about 55 MB");
     }
 
     fn poll_helper(&mut self) {
@@ -1083,13 +1068,13 @@ impl Live {
         while let Ok(progress) = receiver.try_recv() {
             match progress {
                 Progress::Reading { .. } | Progress::Read { .. } => {}
-                Progress::Installed { version, blake3, bytes } => {
+                Progress::Installed { version, .. } => {
                     self.helper = fetch::status(&self.app_dir);
-                    self.hint.set(format!("the tunnel helper is installed: {} ({} bytes, blake3 {}).", version, bytes, blake3));
+                    self.hint.set(format!("helper installed: {}", version));
                     finished = true;
                 }
                 Progress::Failed(reason) => {
-                    self.hint.set(format!("the helper was not fetched: {}", reason));
+                    self.hint.set(format!("not fetched: {}", reason));
                     finished = true;
                 }
             }
@@ -1156,7 +1141,7 @@ impl Live {
             None
         };
         let Some(target) = target else {
-            self.hint.set("there is no section that way");
+            self.hint.set("no section that way");
             return;
         };
         // Remember where the cursor was on the page being left, so coming back is a round trip (O-13).
@@ -1174,7 +1159,6 @@ impl Live {
             let last = first + sections[target].count - 1;
             self.selected = remembered.map(|at| at.clamp(first, last)).unwrap_or(first);
         }
-        self.hint.set(format!("{}: {}", sections[target].name.to_lowercase(), sections[target].hint));
     }
 
     /// Which rows the page the cursor is on holds: where the first one starts, and how many there are. Empty sections
@@ -1223,7 +1207,7 @@ impl Live {
     /// pane with nothing in it reads as a fault.
     pub fn open_line(&mut self) {
         if self.feed.is_empty() {
-            self.hint.set("nothing has happened in this session yet, so there is nothing to open.");
+            self.hint.set("nothing yet");
             return;
         }
         // O-9 items 3 and 4: no hint either way. The detail appearing under the line, and disappearing again, is the
@@ -1239,12 +1223,12 @@ impl Live {
         let builtin = proxtrace_core::caps::BUILTIN.len();
         let Some(row) = self.tool_rows.get(self.selected).cloned() else { return };
         if self.selected < builtin {
-            self.hint.set("built-in tools are part of the program. there is nothing to approve.");
+            self.hint.set("a built-in; nothing to approve");
             return;
         }
         let Some(each) = found.iter().find(|each| each.name == row.name) else { return };
         if each.state == toolbox_folder::State::Gone {
-            self.hint.set("that program is not in the folder any more, so there is nothing to approve.");
+            self.hint.set("not in the folder any more");
             return;
         }
         match toolbox_folder::approve(each, &self.app_dir, proxtrace_server::now_ms()) {
@@ -1263,7 +1247,7 @@ impl Live {
     pub fn forget_selected_tool(&mut self) {
         let builtin = proxtrace_core::caps::BUILTIN.len();
         if self.selected < builtin {
-            self.hint.set("built-in tools are part of the program and cannot be taken off the list.");
+            self.hint.set("a built-in; it cannot be taken off the list");
             return;
         }
         let Some(row) = self.tool_rows.get(self.selected).cloned() else { return };
@@ -1271,7 +1255,6 @@ impl Live {
         let Some(each) = found.iter().find(|each| each.name == row.name) else { return };
         match toolbox_folder::forget(&each.path, &self.app_dir) {
             Ok(()) => {
-                self.hint.set(format!("{} is no longer approved. the program itself was not touched.", each.name));
                 self.rescan_tools();
             }
             Err(reason) => self.hint.set(format!("not changed: {}", reason)),
@@ -1297,14 +1280,14 @@ impl Live {
             return;
         }
         self.reported = Some(path.clone());
-        self.hint.set(format!("{} was written. send it to {} — nothing has been sent.", path.display(), crate::report::ISSUES));
+        self.hint.set(format!("report written; nothing sent. it goes to {}", crate::report::ISSUES));
     }
 
     pub fn forget_agent(&mut self) {
         self.lock().forget_agent();
         self.agent_name = None;
         self.code = None;
-        self.hint.set("forgotten. the next agent has to pair from the beginning.");
+        self.hint.set("forgotten");
     }
 
     /// Start the app with a policy read from disk. Called once, before anything is served.
@@ -1606,9 +1589,9 @@ impl Screen for Live {
                 } else {
                     let copied = proxtrace_platform::clipboard::set_text(&self.handoff_note);
                     self.hint.set(if copied {
-                        "copied again. the note has not changed since it was made."
+                        "note copied"
                     } else {
-                        "nothing could be copied on this machine; select the note and copy it by hand."
+                        "nothing could be copied; the note is below, select it"
                     });
                     self.output.push("handoff: the note was copied again".to_string());
                 }
@@ -1650,7 +1633,7 @@ impl Screen for Live {
                     let pattern = self.policy.ignore[index].clone();
                     self.ignore(&pattern, false);
                 }
-                _ => self.hint.set("that row is not a path or a pattern, so there is nothing to take away"),
+                _ => self.hint.set("not a path or a pattern"),
             },
             Key::Character('f') => self.forget_agent(),
             Key::Character('a') if self.tab == Tab::Settings => self.toggle_setting("admission"),
@@ -1679,7 +1662,6 @@ impl Screen for Live {
             Key::Character('x') if self.tab == Tab::Tools => self.forget_selected_tool(),
             Key::Character('r') if self.tab == Tab::Tools => {
                 self.rescan_tools();
-                self.hint.set("the tools folder was read again.");
             }
             _ => {}
         }
@@ -1820,7 +1802,8 @@ mod tests {
         live.typing = Some(Typing::KeptOut(String::new()));
         live.key(Key::Escape);
         assert!(live.typing.is_none(), "escape did not close the prompt");
-        assert!(live.hint.text().contains("cancelled"), "{}", live.hint.text());
+        // O-20: cancelling is not news. The prompt goes, the line stays quiet, and the keys are still there.
+        assert!(live.hint.text().is_empty(), "a cancellation was narrated: {}", live.hint.text());
 
         // Control-C still works, because it always did and somebody's fingers know it.
         live.typing = Some(Typing::Grant { text: "docs".to_string(), read: true, write: true });
@@ -1992,7 +1975,7 @@ mod tests {
         live.key(Key::Character(']'));
         assert_eq!(live.view().active_section(), Some(1), "the empty section was stepped over again");
         assert_eq!(live.section_cursor, Some(1));
-        assert!(live.hint.text().contains("paths"), "{}", live.hint.text());
+        assert!(live.hint.text().is_empty(), "a page turn said something: {}", live.hint.text());
         // And nothing is under the cursor, so a key that acts on "the row" has no row to act on.
         assert_eq!(live.policy_row(), None);
 
@@ -2061,7 +2044,31 @@ mod tests {
         live.selected = at;
         live.hint.set("");
         live.key(Key::Enter);
-        assert!(live.hint.text().contains("copies the note"), "{}", live.hint.text());
+        assert!(live.hint.text().contains("c copies it"), "{}", live.hint.text());
+    }
+
+    /// O-20. The line at the bottom is not a narrator. A switch that flipped, a folder that was read again and a page
+    /// that turned are all on the screen already; saying so takes the keys away for six seconds to repeat them.
+    #[test]
+    fn what_happened_in_front_of_you_is_not_announced() {
+        let (mut live, _desk) = a_window("quiet");
+        live.tab = Tab::Settings;
+        live.section_cursor = None;
+        let at = live.view().settings.iter().position(|row| row.name == "Motion").expect("no motion row");
+        live.selected = at;
+        live.key(Key::Enter);
+        assert!(live.hint.text().is_empty(), "a switch that flipped was narrated: {}", live.hint.text());
+
+        // Reading the tools folder again repaints the rows it read; the line has nothing to add.
+        live.tab = Tab::Tools;
+        live.key(Key::Character('r'));
+        assert!(live.hint.text().is_empty(), "reading the folder again was narrated: {}", live.hint.text());
+
+        // A page turn puts a heading and a sentence at the top of the page. Not at the bottom as well.
+        live.tab = Tab::Policy;
+        live.section_cursor = Some(0);
+        live.key(Key::Character(']'));
+        assert!(live.hint.text().is_empty(), "a page turn said something: {}", live.hint.text());
     }
 
     /// O-16 (1.10.0). The program registers itself in installed apps before anything else on every run, so the key that
@@ -2271,7 +2278,8 @@ mod tests {
         let before = live.policy.allows("delete");
         live.key(Key::Enter);
         assert_eq!(live.policy.allows("delete"), !before, "Enter did not flip the delete row");
-        assert!(live.hint.text().contains("delete"), "{}", live.hint.text());
+        // O-20: the row's value is the answer, drawn on the row. The bottom line is not asked to repeat it.
+        assert!(live.hint.text().is_empty(), "a switch that flipped itself was narrated: {}", live.hint.text());
         // And back again, so the test leaves nothing behind in the policy it just wrote.
         live.key(Key::Enter);
         assert_eq!(live.policy.allows("delete"), before);

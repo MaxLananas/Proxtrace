@@ -3514,3 +3514,29 @@ written as *the* rule for the shared handler, and the screens it does not descri
 test that catches it is three lines and was written after the report rather than before — `the_arrows_move_on_the_two_tabs_that_have_no_sections`, which also asserts the cursor stops at the end of the list, because "did nothing" and
 "nothing to do" have to be distinguishable.
 
+
+## Part 50 — the window stops talking about what it can see (1.10.1)
+
+### D-187. A line that only reports the visible has nothing to say, however short
+
+The instruction was *"de ai ify the app"*, and it arrived attached to a specific complaint about the footer. That is the
+useful kind of report: not "make it less wordy" but *this* line, *this* text.
+
+Two faults, one shape. The Settings body drew a key guide one row above the footer's key guide — two answers to "what
+does this key do", stacked, disagreeing. And the footer, whenever anything happened, replaced the keys with a sentence
+describing what had just visibly changed: a folder read again, a switch flipped, a dialog cancelled, a page turned. The
+second fault is the one that reads as generated, and it is not a length problem: *the tools folder was read again.* is
+nine words and still wrong, because the answer is on the screen twice already.
+
+So the rule is a scope rule, not a style rule. **The bottom line carries what to type next, or why the last key did
+nothing. Nothing else gets on it.** A success is silent. A cancellation is silent. A page turn is silent — the page has
+a heading and a sentence at its top, which is where a person is already looking.
+
+The exception is worth stating because it looks like a contradiction: **a no-op speaks.** Pressing a key whose target is
+not there leaves the frame identical, and silence there is indistinguishable from a dead key — which is exactly the
+fault O-19 recorded one day earlier, from the other direction. So refusals stay, as fragments: `not a switch`, `no rows
+in this section`, `outside this workspace`. Lowercase, no full stop, no sentence that explains itself.
+
+The same rule has a rendering half. Keys are named **once**, in the footer, where they are always in the same place; a
+body never repeats them. Facts that are not keys — `Limits:` on Tools, `▾ 5 more lines` on Policy — are untouched, since
+they say things the frame cannot.

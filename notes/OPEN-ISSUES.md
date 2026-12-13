@@ -1151,3 +1151,58 @@ end — the kind of test that only gets written when somebody notices the key do
 
 One handler, two `match` arms, one test. 1.10.1, a patch: nothing new, nothing removed, and no file format touched.
 
+
+---
+
+## O-20. Two key guides stacked on each other, and a window that talks — **v1.10.1**
+
+**Asked for** 2026-12-13: *"remove `p privacy m motion s sound` … and keep the rest … please de ai ify the app. you can
+tell that i hate this footer stuff. so figure something out. note this"*. Two things, one after the other.
+
+### 1. The Settings body printed a second key guide
+
+Under the last row of whatever section was open, the body drew `p privacy   m motion   s sound` (`a admission`,
+`h fetch a helper   e write a report`, `k type a key   x export   i import   U uninstall`). One row above a footer that
+already says `P M S A switches   K key   H helper   X export`. Two guides, one above the other, disagreeing about how
+much of their own sentence they each spend on the same keys.
+
+It existed for a real reason, once: one guide for all twelve switches named keys that did nothing on the row the person
+was looking at. But the answer to that is the footer's job, and the footer does it per tab. The body line is gone
+(`render.rs`, `settings_body`), and the Settings tab now draws its rows and stops — the test
+`the_settings_body_draws_its_rows_and_then_stops` walks all four sections and fails if anything answers to a key guide.
+**The footer is the only place keys are named.** Everything else in the list stays: the Tools `Limits:` line, the
+Policy `▾ N more lines`, the Session block, the ask line, the typing prompt.
+
+### 2. The window narrated, and that is the AI part
+
+The other half of the same complaint, and it is not about length. The bottom line said things like:
+
+- *the tools folder was read again.* — after `r`, on a tab whose rows had just been redrawn in front of you
+- *nothing was chosen* — after cancelling a file dialog that closed visibly
+- *cancelled. nothing was changed.* — after pressing Escape, having been told Escape would cancel
+- *the section you are on: what may be done here* — on every `[`/`]`, under a heading that says the same words
+- *`R W` is `R W` inside this folder* — under a row that now reads `R W`
+- *the sound is on, and it just made one. an agent asking may make it again, if the machine has been quiet*
+
+That voice — reassuring, explanatory, narrating its own actions, adding a sentence where a fact would do — is what makes
+a program read as *generated*. Nobody asked it to be friendly; it was the default of writing sentences instead of labels.
+
+**The rule now written at the top of `hint.rs`, because that is where the next person will be tempted:** the line may
+carry two things and only two — **what to type next** (a prompt, while something is being typed) and **why the last key
+did nothing** (a refusal, a name that is not the word, a value that is not a fingerprint). Everything else is silence,
+including every success, because a success is already drawn somewhere on the frame.
+
+**Eighty-one `hint.set` calls became sixty-seven; fourteen are gone outright and the rest are shorter** — average
+argument 66 characters down to 42, and the sentence-shaped ones are now fragments (`not a switch`, `no rows in this
+section`, `outside this workspace`, `not the word; nothing deleted`). Fragments rather than sentences on purpose: no
+trailing full stop, lowercase, nothing to be polite about.
+
+What stayed and why: **a no-op still speaks**. A key on a row with no row under it, a built-in nothing can approve, a
+value that is already the accepted key — these leave the screen exactly as it was, so silence would be
+indistinguishable from a dead key, which is O-19 all over again. And the ask line and the typing prompt are untouched.
+
+### Counting
+
+One render block deleted, one doc comment grown, sixty-eight text edits, four tests (`the_settings_body_draws_its_rows_and_then_stops`, `what_happened_in_front_of_you_is_not_announced`, `a_hint_is_a_fragment_and_not_a_paragraph`, and
+the three existing tests that asserted the old wording, which now assert the silence instead). Nothing on the wire, no
+file format, no key changed. 1.10.1.

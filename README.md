@@ -150,7 +150,9 @@ record, and the line says the sound is off rather than pretending it made one.
 `Allowed`, `Ready`, `Create a new folder` — while the names the wire, the audit record and the command line use stay
 exactly as they were, because those are not for reading. The line at the bottom of the window is a hint for six
 seconds and then the keys return to it, which is what it is for: it used to be replaced by the last thing that happened
-and never came back. And a workspace path on the screen no longer starts with `\\?\`: the prefix is what
+and never came back. And it carries two things only — what to type next, or why the last key did nothing. What the frame
+can show it does not say: a switch that flipped, a folder re-read, a dialog cancelled and a page turned are all silent,
+because a line that only reports the visible is a line with nothing to say. And a workspace path on the screen no longer starts with `\\?\`: the prefix is what
 `canonicalize` answers on Windows, it is correct, and it is not worth reading.
 
 **Every tool runs unasked, waits for you, or is refused — and you decide which.** The policy already said what may be

@@ -1019,6 +1019,23 @@ a builtin row, on the one tab where `a` and `x` act on the row under the cursor.
 key has done for some time. `i` opens the system file dialog instead of asking for a typed path: the picker was already
 used for grants and patterns, and a path is the one thing nobody types reliably.
 
+### 8.2zz The bottom line says what to type, or why nothing happened (1.10.1)
+
+**Keys are named once.** The Settings body drew a per-section guide under its last row (`p privacy   m motion   s
+sound`) one row above a footer that already named the same keys. It is gone; a tab's body draws its rows and stops, and
+the footer is the only place a key is spelled out. Facts that are not keys stay where they are — `Limits:` on Tools,
+`▾ 5 more lines` on Policy, the session block on Session, the ask line and the typing prompt.
+
+**The line carries two things and only two:** what to type next, and why the last key did nothing. Silence covers the
+rest, including every success, because a success is already drawn on the frame: a switch that flipped, a folder read
+again, a dialog cancelled, a page turned, a grant that appeared in its list. That voice — the program narrating itself
+in complete sentences — is what a reader recognises as generated, and it was costing the keys six seconds a line.
+
+A **no-op still speaks**, since a key whose target is not there leaves the frame identical and silence would be
+indistinguishable from a dead key: `not a switch`, `no rows in this section`, `outside this workspace`, `not the word;
+nothing deleted`. Fragments, lowercase, no trailing full stop. Eighty-one call sites became sixty-seven, fourteen
+removed and the rest shortened from an average of 66 characters to 42.
+
 ### 8.2x A folder can be deleted, and the window stops narrating itself (1.8.9)
 
 **Two folder deletes, and neither rides on `fs.delete`.** `POST /px1/fs/rmdir` with `{"path": "sub/folder"}` removes a

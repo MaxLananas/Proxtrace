@@ -687,17 +687,9 @@ fn settings_body(frame: &mut Frame, view: &View, shape: Breakpoint, top: usize, 
         frame.compose(row, &borrowed);
         row += 1;
     }
-    // Per section, the keys that change what is in it. One guide for all twelve switches listed keys that did nothing
-    // on the row the person was looking at.
-    let keys = match section {
-        0 => "p privacy   m motion   s sound",
-        1 => "a admission",
-        2 => "h fetch a helper   e write a report",
-        _ => "k type a key   x export   i import   U uninstall",
-    };
-    if row < end {
-        frame.set(row, &format!("{}{}{}", DIM, keys, RESET));
-    }
+    // O-20: the per-section keys line used to sit here — `p privacy   m motion   s sound` — one row above a footer
+    // that already names the same keys. Two guides stacked on each other, and the lower one was the one that stayed
+    // right when the cursor moved. It is gone; the footer is the only place keys are named.
 }
 
 fn footer(frame: &mut Frame, view: &View, shape: Breakpoint, row: usize) {
@@ -947,6 +939,32 @@ mod tests {
         let other = plain.iter().position(|row| row.contains("fs.write")).unwrap();
         assert!(!rows[other].contains(&format!("{}fs.write", ACCENT)), "a row that is not the cursor was lit");
         assert!(!rows[other].contains(&format!("{}fs.write", DIM)), "a working row was dimmed: {:?}", rows[other]);
+    }
+
+    /// O-20. The Settings tab used to print a second key guide under its last row — `p privacy   m motion   s sound` —
+    /// one row above the footer, which names the same keys. A body that draws its rows and then stops is the point:
+    /// keys are named once, at the bottom, where they are always in the same place.
+
+    #[test]
+    fn the_settings_body_draws_its_rows_and_then_stops() {
+        for section in 0..4 {
+            let mut view = sample();
+            view.tab = Tab::Settings;
+            view.section_cursor = Some(section);
+            let frame = render(&view, Size::new(120, 30), 0);
+            let rows: Vec<String> = (0..30).map(|row| cells::plain(frame.line(row))).collect();
+            for (at, row) in rows.iter().enumerate() {
+                // The footer is the last row and the rule is two above it; everything between is rows of settings.
+                if at < 4 || at >= 28 {
+                    continue;
+                }
+                assert!(
+                    !row.trim_start().starts_with("p privacy") && !row.trim_start().starts_with("a admission"),
+                    "a second key guide on the settings body at section {section}: {:?}",
+                    row
+                );
+            }
+        }
     }
 
     #[test]
