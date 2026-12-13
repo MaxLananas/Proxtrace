@@ -103,6 +103,11 @@ pub fn parse(bytes: &[u8]) -> Vec<Key> {
 pub(crate) struct Decoder { pending: Vec<u8> }
 impl Decoder {
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<Key> {
+        // Safety controls must not be swallowed by an incomplete UTF-8 or CSI
+        // sequence. Discard the rest of that input batch, not the stop request.
+        for (byte, key) in [(0x18, Key::Emergency), (0x12, Key::RevokeHost), (0x03, Key::Interrupt)] {
+            if bytes.contains(&byte) { self.pending.clear(); return vec![key]; }
+        }
         self.pending.extend_from_slice(bytes);
         // Find an incomplete trailing code point even after an invalid byte.
         // from_utf8 stops at the *first* error; treating that error as the end
@@ -194,6 +199,18 @@ mod unicode_stream_tests {
         assert!(decoder.feed(&[0xff, 0xc3]).is_empty());
         assert_eq!(decoder.feed(&[0xa9]), vec![Key::Character('é')]);
         assert_eq!(parse(&[0xff, b'a']), vec![Key::Character('a')]);
+    }
+
+    #[test]
+    fn safety_controls_escape_incomplete_terminal_sequences() {
+        let mut decoder = Decoder::default();
+        assert!(decoder.feed(b"\x1b[").is_empty());
+        assert_eq!(decoder.feed(b"\x18"), vec![Key::Emergency]);
+        assert_eq!(decoder.feed(b"a"), vec![Key::Character('a')]);
+        assert!(decoder.feed(&[0xc3]).is_empty());
+        assert_eq!(decoder.feed(b"\x12"), vec![Key::RevokeHost]);
+        assert!(decoder.feed(b"\x1b[").is_empty());
+        assert_eq!(decoder.feed(b"\x03"), vec![Key::Interrupt]);
     }
 
 }
