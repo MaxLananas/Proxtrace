@@ -1,0 +1,66 @@
+name: A change to behaviour
+description: Something the program should do, stop doing, or do differently. Start here before a large pull request.
+title: ""
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Behaviour is decided in the spec before it is written in code, and some decisions are load bearing — the folder
+        line, the record being append-only, every capability being visible in the policy. A request that contradicts one
+        of those is still welcome; it just has to argue with the decision rather than around it.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is the problem
+      description: The situation, not the solution. What were you doing when the program got in the way?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: |
+        If it changes what an agent can reach, say so in the first line. If it changes the record, the policy list, or
+        the wire, say which.
+    validations:
+      required: true
+
+  - type: input
+    id: spec
+    attributes:
+      label: The spec section it touches
+      description: |
+        `spec/PROXTRACE-SPEC.md` is organised by section number. If you are not sure, say so — "I could not find where
+        this is decided" is a useful answer.
+      placeholder: 8.2zz, or "no idea"
+
+  - type: textarea
+    id: cost
+    attributes:
+      label: What it costs
+      description: |
+        Every one of these trades something. More capability in the tools folder is less approval being worth anything;
+        a faster path is usually a check that moved. If you can name the trade, the conversation starts in the right
+        place.
+
+  - type: dropdown
+    id: would_you
+    attributes:
+      label: Would you write it
+      options:
+        - Yes, with guidance about where it goes
+        - Yes, if the design is agreed first
+        - No — I am reporting the need, not offering the patch
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you send
+      options:
+        - label: This is not a security problem and does not involve a way out of the folder. If it does, that is SECURITY.md.
+          required: true

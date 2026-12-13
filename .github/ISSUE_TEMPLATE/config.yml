@@ -1,0 +1,10 @@
+# The chooser. Two of these are links because the answer is not a form: a security problem has a private channel, and a
+# document beats a question asked with no context.
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem, reported privately
+    url: https://github.com/goldggs/Proxtrace/security/advisories/new
+    about: Do not open an issue with an exploit in it. SECURITY.md says what to send, and what not to send.
+  - name: Read the documents first
+    url: https://github.com/goldggs/Proxtrace/blob/main/docs/README.md
+    about: Architecture, the wire, the tools, the folder line, privacy, what is actually tested, and the trust page.

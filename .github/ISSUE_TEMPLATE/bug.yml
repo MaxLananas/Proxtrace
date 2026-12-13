@@ -1,0 +1,95 @@
+name: Something is wrong
+description: A refusal that should not have happened, a request that was allowed, a crash, or a sentence that is untrue.
+title: ""
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **A security problem does not belong here.** If you have found a way past the folder line, a signature that can
+        be replayed, a tool started without approval, or anything of that shape, use the private channel in
+        `SECURITY.md` instead of this form.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The line `proxtrace --version` prints.
+      placeholder: proxtrace 2.2.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - The window (a tab, a key, the frame)
+        - proxtrace serve, printed mode
+        - An agent request and its refusal
+        - px-pwsh, px-shot, or another tool in the pack
+        - Pairing, or a session
+        - The tunnel or cloudflared
+        - proxtrace update, helper, tool or uninstall
+        - The documents
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: did
+    attributes:
+      label: What you did
+      description: |
+        As steps, with the commands as you typed them. If an agent is involved, say which client and what it sent — the
+        request rather than the prose around it.
+      placeholder: |
+        1. proxtrace serve --workspace C:\work --port 41000
+        2. asked an agent to fs.read --path notes.txt
+        3. pressed y
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What happened, and what you expected instead
+      description: |
+        Paste the refusal code (px1.…) or the response body if you have it. A code is worth more than a description, and
+        `proxtrace report` writes a file with no names in it if you want to send the surroundings.
+    validations:
+      required: true
+
+  - type: textarea
+    id: record
+    attributes:
+      label: The record, if you have it
+      description: |
+        The relevant lines from `session.jsonl` — `Get-Content "$env:APPDATA\proxtrace\audit\<hash>\session.jsonl" |
+        Select-Object -Last 20`. Paths in it are relative to the folder you opened, so it is usually safe to paste.
+        Read it first anyway.
+      render: shell
+
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      description: The folder line is Win32-specific, so the version matters for a path bug.
+      options:
+        - Windows 11
+        - Windows 10
+        - Windows Server
+        - Not Windows — this is a Linux build, or a client
+        - I would rather not say
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you send
+      options:
+        - label: This is not a security problem. If it is, I am using the private channel in SECURITY.md.
+          required: true
+        - label: I have removed my user name, machine name and any file contents from what I pasted.
+          required: true

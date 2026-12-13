@@ -1,0 +1,78 @@
+name: A tool, or a client
+description: You wrote a tool for the pack, or a client that speaks the protocol — or you need one and cannot write it.
+title: ""
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The line protocol is one JSON object per request with `describe` first, and the manifest is schema 1. Both are in
+        `docs/TOOLS.md`, with a worked example. A tool is a program with the user's rights — that is the honest framing —
+        so the review is not about style, it is about what the program can touch. If what you have found is a way past
+        the folder line rather than a tool that needs a home, that is a private report — `SECURITY.md`, not this form.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it
+      options:
+        - A tool for the tools folder
+        - A client that speaks the protocol
+        - A request for a tool I cannot write myself
+    validations:
+      required: true
+
+  - type: input
+    id: name
+    attributes:
+      label: Name and capability
+      description: The tool's name, and the one capability it needs — read, write, delete or env.
+      placeholder: px-csv, read
+
+  - type: textarea
+    id: does
+    attributes:
+      label: What it does that the twelve built-ins cannot
+      description: |
+        The built-ins are `fs.list`, `fs.read`, `fs.stat`, `fs.search`, `fs.write`, `fs.edit`, `fs.mkdir`, `fs.move`,
+        `fs.delete`, `env.get`, `sys.info`, `self`. "It is a little nicer" is a fine answer for a personal tool and a
+        weak one for a shipped one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: outside
+    attributes:
+      label: Does it stay inside the folder
+      description: |
+        If it can write or read outside the workspace, say so plainly. That is not automatically a no — `px-pwsh` exists
+        — but it becomes an exception, and an exception has to be visible in the manifest, in the ask, and in the
+        documents.
+    validations:
+      required: true
+
+  - type: input
+    id: source
+    attributes:
+      label: Where the source is
+      description: |
+        A link to the repository or a gist. A binary with no source will not be reviewed, and asking anybody to run one
+        is against the code of conduct.
+      placeholder: https://github.com/…
+
+  - type: input
+    id: timeout
+    attributes:
+      label: Timeout, and why that number
+      description: Declared in the manifest, under the 300 s ceiling. The job's 30 s wall clock beats it anyway.
+      placeholder: 15s — it shells out to one command, and that command is fast
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you send
+      options:
+        - label: The source is linked, and I have thought about what this does to a machine that is not mine.
+          required: true
