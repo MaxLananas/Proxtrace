@@ -2,7 +2,7 @@
 
 ## État de référence
 
-Avant modification : checkout propre `e083e96`, CI de référence rejouée [49179181374](https://github.com/MaxLananas/Proxtrace/actions/runs/49179181374) réussie. La référence finale de cette tranche et les totaux sont renseignés après la dernière CI, sans confondre compilation, fixtures et bureau utilisateur.
+Avant modification : checkout propre `e083e96`, CI de référence rejouée [49179181374](https://github.com/MaxLananas/Proxtrace/actions/runs/49179181374) réussie. **Validation finale du code `a9253b4` : [CI 49181622643](https://github.com/MaxLananas/Proxtrace/actions/runs/49181622643), quatre jobs réussis** : Windows et vraie fixture UIA, Linux et client Python (9 tests), navigateur Chromium réel Windows, archive autonome. La fixture WPF observe le bouton par rôle et nom, appelle son vrai InvokePattern puis vérifie le changement de label ; la confidentialité et le refus du provider WinForms non compatible passent aussi. Cela ne valide pas un bureau utilisateur standard.
 
 ## Contrôles ajoutés
 
@@ -19,7 +19,7 @@ Avant modification : checkout propre `e083e96`, CI de référence rejouée [4917
 
 Le test UIA réel a révélé qu’un provider WinForms legacy annonçait son champ mot de passe comme **Pane**, sans `IsPassword` fiable, et plaçait son contenu dans Name. Les tests ont échoué, pas été comptés comme réussis. Correction : noms des classes d’édition et des contrôles Edit/Document masqués, propagation aux descendants, conservation des seules métadonnées sûres. Les noms de providers arbitraires restent des données privées potentiellement mal étiquetées : pas de garantie universelle de détection de secrets ; aucune copie de ces noms dans l’audit/carnet.
 
-Les contrôles WinForms legacy ne présentaient pas InvokePattern. Leur refus est testé comme tel : pas de clic substitué pour fabriquer un succès. Une fixture WPF distincte est utilisée pour rechercher un vrai provider InvokePattern et vérifier un changement de label. Les providers managés Windows sont enregistrés explicitement. L’état exact de validation positive de cette fixture est indiqué dans le résultat final, pas déduit de la compilation.
+Les contrôles WinForms legacy ne présentaient pas InvokePattern. Leur refus est testé comme tel : pas de clic substitué pour fabriquer un succès. Une fixture WPF distincte est utilisée pour rechercher un vrai provider InvokePattern et vérifier un changement de label. Les providers managés Windows sont enregistrés explicitement. La fixture WPF passe dans la CI finale citée ci-dessus ; le bouton et son enfant texte portent le même nom, la sélection utilise donc aussi le rôle ControlType.Button.
 
 Les diagnostics ne contiennent ni nom privé ni message brut du provider : phase, type d’exception et code numérique seulement. Les données de mot de passe de la fixture sont des constantes synthétiques ; aucun compte personnel ou cookie utilisateur n’est utilisé.
 
