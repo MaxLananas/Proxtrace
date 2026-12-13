@@ -506,3 +506,77 @@ Three promises this program already makes collide at this feature, and the colli
 
 Undo. It was removed on purpose and this feature is exactly the act that would make somebody want it back; the answer is
 the count in `expect` and the record, not a second copy of the folder.
+
+---
+
+## O-9. Five things the window says that it should not, and one place it puts a pane
+
+**Reported by** the owner, 2026-12-13, from screenshots of 1.8.7 on Windows. Not built, at their instruction. Five
+changes, all small, and three of them are the same complaint from different angles: the window narrates what a key just
+did on the line that is supposed to be for the next keystroke.
+
+### 1. The launcher's settings screen has a footer that explains itself
+
+Above the key guide, in grey:
+
+```
+these are this machine's settings, not this folder's. policy is per folder.
+```
+
+It answers a question nobody asked while standing on that screen — there is no folder open, so there is no folder's
+policy for it to be confused with. Remove it. What remains above the rule is the helper line, which says something a
+person can act on.
+
+### 2. The folder list has a sentence under it
+
+```
+These are the folders this machine has opened. n makes one, o opens any other by path.
+```
+
+**This is the sentence 1.8.6 added for O-4, and it should go** — because the line it was apologising for is not the
+only thing that names the keys: the key guide at the bottom already reads *"O pick a folder"*. So the sentence explained
+the list and then repeated a key that was already on screen two lines down, in a space that is otherwise empty. O-4's
+actual question — *why is my folder not on this list* — is answered by the phrase "folders this machine has opened"
+being **in the heading or nowhere**, and the owner's preference is nowhere.
+
+What must not be lost with it: an empty list still has to say *"No folder has been opened on this machine yet"*, because
+a blank body is indistinguishable from a screen that failed to draw. That line stays.
+
+### 3. `Enter` on a Session line puts a sentence on the key guide
+
+Pressing `Enter` on a line sets the footer to *"open. this act is not remembered: the parameters are held only while the
+window is open."* — which is the pane's own heading, said twice, on the line that is about to be needed for the next
+key. Remove it: the pane already carries that sentence where the eye is (`as the window remembers it, not the record`,
+and *"this act is not remembered: …"* as the pane's body when there is nothing to show).
+
+### 4. Closing an opened line says so
+
+*"closed. Enter opens it again."* The pane disappearing is the message. Remove it.
+
+Both of these leave `Enter` with **no hint at all** on the Session tab, which is a deliberate consequence and not an
+oversight: a key whose whole effect is visible in the frame does not need to announce itself, and the hint box is for
+things that would otherwise be invisible — a save that failed, a path that was refused, an agent asking for something.
+
+### 5. The pane is at the bottom of the tab; it should be under the line
+
+`Enter` on a line currently gives the bottom two fifths of the tab to a pane across the full width, with the whole
+middle of the frame empty between the last feed line and the pane's rule. The act being described and its description
+are at opposite ends of the screen.
+
+It should expand **under the line it belongs to**, the way a tool's detail already expands under the tool on the Tools
+tab (`render::tools`): indent it, draw it immediately below the selected line, and let the rest of the list continue
+underneath — so the list stays continuous and the reader's eye does not travel.
+
+Two things to settle when it is built:
+
+- **What happens when the open line is near the bottom of the feed?** The detail needs rows; either the feed scrolls up
+  to make room (recommended — the line stays where the eye is) or the detail is clipped and says so.
+- **Does the line's own summary stay visible?** It must. The pane's heading currently repeats `kind` and `detail`
+  (`—read.done 230 bytes  as the window remembers it, not the record —`), which exists only because the pane is far from
+  the line; once it is underneath, the heading can be the label and nothing else.
+
+### Counting
+
+Five changes, no new capability, no new endpoint. Tests to change: the launcher's footer test for item 2, the Session
+pane tests for items 3, 4 and 5, and a new one for the settings footer being gone. The rail, the policy page and
+everything from 1.8.6 stay as they are.
