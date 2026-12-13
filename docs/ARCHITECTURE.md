@@ -1,3 +1,5 @@
+> Mise à jour accès PC : profils temporisés `full` automatique / `supervised` réglable et appels bureau Windows désormais implémentés. Les descriptions antérieures « toujours demander » concernent le mode historique, pas `full`. Contrat actuel : [HOST-EXECUTION.md](HOST-EXECUTION.md). UAC non implémenté.
+
 # Architecture
 
 Proxtrace is a Windows program that opens **one folder** on one machine to **one agent at a time**, and writes down

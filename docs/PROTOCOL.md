@@ -1,3 +1,5 @@
+> Mise à jour accès PC : profils temporisés `full` automatique / `supervised` réglable et appels bureau Windows désormais implémentés. Les descriptions antérieures « toujours demander » concernent le mode historique, pas `full`. Contrat actuel : [HOST-EXECUTION.md](HOST-EXECUTION.md). UAC non implémenté.
+
 # The wire protocol (px1)
 
 Everything an agent does, it does by making an HTTP request to the machine's local server through the tunnel. There is

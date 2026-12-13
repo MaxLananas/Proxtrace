@@ -1,3 +1,5 @@
+> Évolution de branche : profils PC temporisés et bureau Windows ; voir [contrat actuel](../docs/HOST-EXECUTION.md). Le mode `full` explicitement activé ne demande pas une approbation par action. Le périmètre historique ci-dessous ne constitue pas une annonce de prise en charge UAC.
+
 # Proxtrace — Engineering Specification
 
 **Version** 1.0 · **Protocol** `px1` · **Target** Windows 10 22H2+ / Windows 11, x86_64 (aarch64 unbuilt)

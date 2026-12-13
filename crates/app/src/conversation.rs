@@ -196,7 +196,7 @@ impl Panel for Conversation<'_> {
             let view = self.live.view();
             let mut f = proxtrace_screen::render::render(&view, size, tick);
             let host = self.live.host.lock().unwrap_or_else(|p| p.into_inner()).status();
-            f.set(0, &format!(" PC {} · {} · {}s · {} · {}", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown"), safe(&view.state)));
+            f.set(1, &format!(" PC {} · {} · {}s · {} · {}", host["profile"].as_str().unwrap_or("folder"), host["approval"].as_str().unwrap_or("deny"), host["remaining_seconds"], host["privilege"].as_str().unwrap_or("unknown"), safe(&view.state)));
             if f.height() > 0 { let last = f.height() - 1; let old = f.line(last).to_string(); f.set(last, &format!("Ctrl-X ARRÊT | {}", old)); }
             return f;
         }

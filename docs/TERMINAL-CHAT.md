@@ -1,3 +1,5 @@
+> Mise à jour accès PC : profils temporisés `full` automatique / `supervised` réglable et appels bureau Windows désormais implémentés. Les descriptions antérieures « toujours demander » concernent le mode historique, pas `full`. Contrat actuel : [HOST-EXECUTION.md](HOST-EXECUTION.md). UAC non implémenté.
+
 > **Validation et exécution étendue** : le workspace est désormais compilé et testé en CI Linux et Windows. Voir [les résultats exacts](ACCESS-VALIDATION.md) et [l’accès PC optionnel](HOST-EXECUTION.md). Les anciens blocages locaux décrits lors de l’implémentation initiale ont été contournés par cette CI.
 
 # Interface conversationnelle native
