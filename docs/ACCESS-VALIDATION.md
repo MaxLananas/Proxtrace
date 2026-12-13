@@ -19,16 +19,16 @@ Cette tranche comprend :
 
 ## Vérifications effectivement réalisées
 
-Référence CI documentée : commit `0b3109c053bfc0c03b86ee4e0b235af1963c7812`, [exécution 49174312060](https://github.com/MaxLananas/Proxtrace/actions/runs/49174312060).
+Référence CI documentée : commit `d0293e5a7b2974a522b45cd041218419b76cc668`, [exécution 49174589295](https://github.com/MaxLananas/Proxtrace/actions/runs/49174589295).
 
 | Vérification | Résultat |
 | --- | --- |
 | Linux, `RUSTFLAGS="-D warnings" cargo build --workspace --all-targets --locked` | Réussi |
-| Linux, `cargo test --workspace --locked` | **633 réussis, 0 échec, 1 ignoré**, totaux des 33 résumés de suites, doctests inclus |
+| Linux, `cargo test --workspace --locked` | **634 réussis, 0 échec, 1 ignoré**, totaux des 33 résumés de suites, doctests inclus |
 | Windows, compilation de tout le workspace et de tous les tests, avertissements interdits | Réussi |
-| Windows, `spec/tools/test-windows.ps1` | **223 exécutions de tests réussies, 0 échec** ; il s’agit d’exécutions, pas de 223 tests distincts, car le harness sans dépendances recouvre des tests Cargo |
+| Windows, `spec/tools/test-windows.ps1` | **225 exécutions de tests réussies, 0 échec** ; il s’agit d’exécutions, pas de 225 tests distincts, car le harness sans dépendances recouvre des tests Cargo |
 | Packaging, staging avec exécutables factices, vérification des liens et de l’archive | Réussi |
-| Harness local `rustc --edition 2021 --test spec/tools/std-tests.rs -D warnings` | **49 réussis, 0 échec** sous Linux |
+| Harness local `rustc --edition 2021 --test spec/tools/std-tests.rs -D warnings` | **50 réussis, 0 échec** sous Linux |
 | Syntaxe Python du client et du rapporteur CI ; échappement des annotations CI | Réussi |
 | `git diff --check` | Réussi |
 
@@ -41,9 +41,10 @@ Le test ignoré est le test existant du tunnel public réel, qui exige Internet 
 ## Défauts reproduits et corrigés
 
 1. **Entrée UTF-8 invalide puis accent fragmenté** : le décodeur perdait le caractère suivant. Test de régression reproduisant l’échec avant correction, puis réussite ; un octet invalide n’absorbe plus le caractère valide suivant.
-2. **Tests PTY bloqués** : ils envoyaient `q` dans la nouvelle zone de chat et ne drainaient pas la sortie pendant la frappe. Ils ouvrent désormais les panneaux explicitement, lisent les sorties en parallèle et imposent un délai. La CI Linux ne reste plus indéfiniment bloquée sur une interaction obsolète.
-3. **Interprétation du chemin par cmd.exe** : des séparateurs mixtes dans le chemin de lancement produisaient des erreurs de commande plutôt que les sorties attendues. Normalisation des chemins Windows, avec refus si elle changerait la cible ; les tests Windows de sortie et délai réussissent après correction.
-4. **Identité de groupe Linux** : la terminaison conserve le PID racine non réutilisable jusqu’au signal au groupe (`waitid` avec `WNOWAIT`), pour éviter de signaler un groupe dont l’identifiant aurait été recyclé. Les tests d’annulation et de délai réussissent.
+2. **Arrêt prioritaire** : Ctrl-X, Ctrl-R et Ctrl-C ne sont plus absorbés par une séquence terminal incomplète. Un test couvre explicitement ce cas ; l’arrêt reste traité avant le brouillon ou l’approbation.
+3. **Tests PTY bloqués** : ils envoyaient `q` dans la nouvelle zone de chat et ne drainaient pas la sortie pendant la frappe. Ils ouvrent désormais les panneaux explicitement, lisent les sorties en parallèle et imposent un délai. La CI Linux ne reste plus indéfiniment bloquée sur une interaction obsolète.
+4. **Interprétation du chemin par cmd.exe** : des séparateurs mixtes dans le chemin de lancement produisaient des erreurs de commande plutôt que les sorties attendues. Normalisation des chemins Windows, avec refus si elle changerait la cible ; les tests Windows de sortie et délai réussissent après correction.
+5. **Identité de groupe Linux** : la terminaison conserve le PID racine non réutilisable jusqu’au signal au groupe (`waitid` avec `WNOWAIT`), pour éviter de signaler un groupe dont l’identifiant aurait été recyclé. Les tests d’annulation et de délai réussissent.
 
 ## Ce qui n’a pas été testé ou livré
 
@@ -78,4 +79,4 @@ Pour l’agent : intégrer les requêtes signées `host-exec-v1`, gérer attente
 
 ## Historique du blocage local
 
-Le conteneur ne possédait initialement ni Cargo ni rustc. Des outils miroir npm ont permis les 49 tests locaux sans dépendances, avec `rustc 1.92.0-nightly (caccb4d03 2025-09-24)`. Cargo local reste incapable de résoudre les dépendances absentes en mode hors ligne (`ed25519-dalek`, code 101). Il n’a pas été affirmé que le workspace y avait compilé. Avec l’autorisation de publication, seule la branche `arena/b552d913-proxtrace` a été publiée ; les Actions du fork ont alors été enregistrées et ont permis les validations officielles ci-dessus. Aucun secret ou clé privée n’a été demandé.
+Le conteneur ne possédait initialement ni Cargo ni rustc. Des outils miroir npm ont permis les tests locaux sans dépendances, avec `rustc 1.92.0-nightly (caccb4d03 2025-09-24)`. Cargo local reste incapable de résoudre les dépendances absentes en mode hors ligne (`ed25519-dalek`, code 101). Il n’a pas été affirmé que le workspace y avait compilé. Avec l’autorisation de publication, seule la branche `arena/b552d913-proxtrace` a été publiée ; les Actions du fork ont alors été enregistrées et ont permis les validations officielles ci-dessus. Aucun secret ou clé privée n’a été demandé.
