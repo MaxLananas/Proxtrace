@@ -922,3 +922,66 @@ Roughly the size of O-11's app half: one capability, two tools, two routes, eigh
 protocol bump. **Version 1.10.0**, not 1.9.1: a route disappearing is not a patch, and the last time a feature went the
 minor digit carried it.
 
+---
+
+## O-15. The Tools tab's cursor should look like the Session tab's
+
+**Asked for** by the owner, 2026-12-13, from a running 1.9.0: *"sorry btw i want the select back in Tools tab. it should be
+the same like in sessions. the entries are white and a selected one is blue. the select is needed if the user wants to use
+the controls note this."*
+
+**Recorded, not built** — "note this" is the instruction.
+
+### What is there now
+
+O-10 item 3 (1.8.9) made the cursor *visible* by reversing which half was loud: the row under the cursor is drawn in
+`ACCENT` and **every other name is `DIM`**. It works, and it is the wrong half of the Session feed's trick, which has
+always drawn ordinary rows in the terminal's default colour and lit only the cursor. `DIM` reads as "this row is
+disabled", which on the Tools tab is a lie about nine programs that are perfectly usable.
+
+### The change
+
+Exactly what Session does, in `render::tools`:
+
+- an ordinary tool name: **no colour**, the terminal's default (white on the owner's theme);
+- the row under the cursor: `ACCENT` (`\u{1b}[36m`, cyan — it reads as blue on that theme) plus the same `▸` marker
+  Session uses;
+- everything else on the row (caps, note, state) keeps the colour it has, because those columns were never the problem.
+
+That is one `DIM` → `""` in the name cell, and the marker stays. The reason the owner gives is the reason O-10 item 5
+gave: **`a` and `x` act on the row under the cursor**, so a cursor nobody can see is a control nobody can aim.
+
+### Two things found while writing this down, both have to be decided with it
+
+1. **The marker is suppressed on builtin rows.** `render::tools` computes
+   `focused = view.selected == index && item.state.is_custom()`, so when the cursor is parked on `fs.read`, `fs.list` or
+   any other builtin, **nothing at all is drawn** — no marker, no colour, and `a` (`approve`) and `x` (`take it off the
+   list`) both do nothing without saying so. The list holds builtins and approved programs in one column, so a cursor
+   that vanishes on half of them is the same fault one row further along.
+   - **Recommended:** the cursor lands on every row, the marker is drawn on every row, and `a`/`x` on a builtin refuse
+     with one line — *"that is a builtin, so there is nothing to approve or take off; the rows you can change are the ones
+     in the tools folder"*. One list, one cursor, and a key that does nothing says why.
+   - The alternative is a cursor that steps over builtins, which makes half the list unreachable by arrow key and
+     re-creates exactly the "a key that does nothing" confusion this is trying to end.
+2. **Waiting rows are also blue.** `NeedsApproval`, `Changed` and `NotATool` draw their **state word** in `ACCENT` today,
+   and once the cursor is `ACCENT` too a row can carry two blues. They are different columns saying different things (the
+   name says *here*, the state says *this one needs you*), so the recommendation is to **keep both** and let a screenshot
+   settle it; if it reads as one thing, the fallback is a warn colour of its own (`\u{1b}[33m`) for the state word — a
+   new constant, deliberately not `ACTIVE`, which is reverse video and already means "the pane that has the keyboard".
+
+### Tests
+
+- A render test that asserts a non-focused tool name is written with **no escape prefix** and the focused one with
+  `ACCENT` — the same shape as the Session feed's.
+- A test that the marker is drawn when the cursor is on a **builtin** row, and that `a`/`x` there refuse with the
+  sentence above rather than silently doing nothing.
+- The existing live test that `a` approves the row under the cursor must still pass unchanged: the cursor's meaning does
+  not change here, only its visibility.
+
+### Counting
+
+One colour token in `render::tools`, one condition (`item.state.is_custom()`) revisited, one refusal sentence for the two
+keys, one new colour constant at most, three tests. Window only — no capability, no protocol, no file format. **Ships
+with O-13** if both are wanted: they touch the same two files and are the same complaint (a list that does not show you
+where you are) from two tabs.
+
