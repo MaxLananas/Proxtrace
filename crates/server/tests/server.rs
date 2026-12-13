@@ -1726,3 +1726,38 @@ fn host_lease_caps_a_running_command_even_without_the_ui_pump() {
     }
     std::fs::remove_dir_all(base).ok();
 }
+
+#[test]
+fn host_mission_metadata_remains_authenticated_replay_safe_and_session_gated() {
+    let (mut server, key, base, _) = server_for("host-mission-meta", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().grant().unwrap();
+    host.lock().unwrap().revoke();
+    let raw = envelope(&key, "GET", "/px1/host/mission", b"", NOW, "mission-read");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200);
+    let result = body_of(&response);
+    assert!(result["result"]["total_events"].as_u64().unwrap() >= 2);
+    assert_eq!(result["result"]["persistent"], false);
+    assert_eq!(server.handle(&raw, NOW).status, 401);
+    server.kernel().set_state(State::Paused);
+    let raw = envelope(&key, "GET", "/px1/host/mission", b"", NOW, "mission-paused");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_window_observation_does_not_grant_focus_or_keyboard() {
+    let (mut server, key, base, _) = server_for("host-observe-only", read_write_policy());
+    server.host().lock().unwrap().activate(proxtrace_core::access::Grant::supervised(60, "observe=auto", false).unwrap()).unwrap();
+    for (nonce, body) in [("focus-denied", br#"{"action":"focus","window":123}"#.as_slice()), ("keys-denied", br#"{"action":"shortcut","keys":"ctrl+l"}"#.as_slice())] {
+        let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, nonce);
+        assert_eq!(server.handle(&raw, NOW).status, 403);
+    }
+    let raw = envelope(&key, "POST", "/px1/host/desktop", br#"{"action":"windows"}"#, NOW, "windows-auto");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_none());
+    server.host().lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}

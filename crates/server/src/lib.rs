@@ -284,7 +284,7 @@ impl Server {
                 Ok(report) => {
                     let windows: Vec<_> = report.windows.iter().map(|w| json!({"id":w.id,"title":w.title,"pid":w.pid,"active":w.active,"bounds":w.bounds,"dpi":w.dpi})).collect();
                     let image = report.capture.map(|c| json!({"format":"bmp","base64":proxtrace_core::auth::b64_encode(&c.bmp),"width":c.width,"height":c.height,"left":c.left,"top":c.top,"screen_width":c.screen_width,"screen_height":c.screen_height}));
-                    json_response(200, "OK", ok(&checked.id, now_ms, json!({"state":"completed","application_effect_verified":report.verified,"verification":if report.verified { "window-state-readback" } else { "application-effect-unverified" },"windows":windows,"coordinate_space":"physical-pixels","audit_completion":audit_ok,"capture":image})))
+                    json_response(200, "OK", ok(&checked.id, now_ms, json!({"state":"completed","application_effect_verified":report.verified,"verification":if report.verified { "window-state-readback" } else { "application-effect-unverified" },"window_list_may_be_truncated":windows.len() == 128,"windows":windows,"coordinate_space":"physical-pixels","audit_completion":audit_ok,"capture":image})))
                 }
                 Err(reason) => json_response(409, "Conflict", err(&checked.id, now_ms, json!({"code":"px1.desktop.unavailable","detail":reason,"audit_completion":audit_ok}))),
             };

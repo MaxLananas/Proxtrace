@@ -35,7 +35,9 @@ export async function run(plan, launchOptions = {}) {
   // Fail closed if Playwright cannot use its normal sandbox on Linux. Tests in a
   // root-only container may explicitly supply chromiumSandbox:false; the CLI never does.
   const browser = await chromium.launch({ headless: true, chromiumSandbox: process.platform === 'linux', ...launchOptions });
-  const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' });
+  let context;
+  try {
+  context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on('dialog', dialog => dialog.dismiss().catch(() => {}));
@@ -66,7 +68,8 @@ export async function run(plan, launchOptions = {}) {
     }
     snapshot = await observe(page);
     return { ok: true, taskVerified: false, steps, httpStatus, pageErrors, requestFailures, observation: snapshot };
-  } finally { await context.close(); await browser.close(); }
+  } finally { /* Step scope; browser lifetime is managed outside it. */ }
+  } finally { try { await context?.close(); } finally { await browser.close(); } }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
