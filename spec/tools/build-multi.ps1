@@ -11,10 +11,11 @@ python -m pip install -r clients/requirements-multi.txt pyinstaller==6.22.3 --di
 if ($LASTEXITCODE -ne 0) { throw 'Runtime build dependencies failed.' }
 $uiHtml = (Resolve-Path clients/multi-ui.html).Path
 $uiJs = (Resolve-Path clients/multi-ui.js).Path
+$uiCss = (Resolve-Path clients/multi-ui.css).Path
 $agentClient = (Resolve-Path clients/proxtrace_agent.py).Path
 python -m PyInstaller --noconfirm --clean --onedir --name proxtrace-multi `
     --distpath target/multi-runtime --workpath target/multi-work --specpath target/multi-spec `
-    --paths clients --copy-metadata cryptography --copy-metadata blake3 --copy-metadata pyinstaller --add-data "${uiHtml}:." --add-data "${uiJs}:." `
+    --paths clients --copy-metadata cryptography --copy-metadata blake3 --copy-metadata pyinstaller --add-data "${uiHtml}:." --add-data "${uiJs}:." --add-data "${uiCss}:." `
     --add-data "${agentClient}:." clients/proxtrace_multi_ui.py
 if ($LASTEXITCODE -ne 0) { throw 'Multi-agent runtime packaging failed.' }
 # Relocate before testing: don't accidentally use dependencies from the source tree.

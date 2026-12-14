@@ -66,7 +66,17 @@ test('guided UI: invitation, two signed agents, manual mission, files/results, r
     await rows.nth(1).getByLabel('Fichier à créer pour la tâche 2', { exact: true }).fill('design.md');
     await page.locator('#launch').click();
     await page.locator('#missions h3').first().waitFor();
-    const tasks = [cli(0, 'claim').task, cli(1, 'claim').task];
+    const tasks = [cli(0, 'turn').task, cli(1, 'turn').task];
+    const oldAttempt = tasks[0].attempt;
+    cli(0, 'yield', {task: tasks[0].id, attempt: oldAttempt, seq: 1, summary: 'Brouillon sauvegardé', next_step: 'Créer le livrable du tour suivant'});
+    await page.locator('#attention .attention-row').first().waitFor();
+    await page.locator('#attention .attention-row').first().getByRole('button', {name: /Briefing/}).click();
+    assert.match(await page.locator('#copy-text').inputValue(), /multi turn/);
+    assert.match(await page.locator('#copy-text').inputValue(), /Brouillon/);
+    await page.locator('#copy-close').click();
+    tasks[0] = cli(0, 'turn').task;
+    assert.notEqual(tasks[0].attempt, oldAttempt);
+    assert.equal(tasks[0].checkpoint.content.summary, 'Brouillon sauvegardé');
     assert.notEqual(tasks[0].id, tasks[1].id);
     for(let i=0;i<2;i++) {
       const name = JSON.parse(tasks[i].resources)[0].slice(5);

@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 import proxtrace_agent as wire
+from proxtrace_harness import HarnessMixin
 
 PREFIX = "/pxm1/"
 CAPS = {"read", "write", "coordinate"}
@@ -61,7 +62,11 @@ def clean_path(value):
     return value
 
 
-class Board:
+class Board(HarnessMixin):
+    _require = staticmethod(require)
+    _text = staticmethod(text)
+    _clean_path = staticmethod(clean_path)
+
     """All transitions, expiry, authorization and local file effects share one lock.
 
     SQLite persists task payloads/results, never private keys, codes or live grants.
@@ -101,9 +106,14 @@ class Board:
           actor TEXT, mission TEXT, task TEXT, kind TEXT);
         CREATE TABLE IF NOT EXISTS receipts(agent TEXT, id TEXT, fingerprint TEXT, response TEXT,
           PRIMARY KEY(agent,id));
+        CREATE TABLE IF NOT EXISTS checkpoints(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          task TEXT, attempt TEXT, agent TEXT, seq INTEGER, at REAL, body TEXT, UNIQUE(attempt,seq));
+        CREATE TABLE IF NOT EXISTS task_contracts(task TEXT PRIMARY KEY, outputs TEXT);
+        CREATE TABLE IF NOT EXISTS completion_proofs(attempt TEXT PRIMARY KEY, at REAL, evidence TEXT);
         CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, attempt TEXT, fingerprint TEXT,
           state TEXT, result TEXT);
         ''')
+        self.db.execute("INSERT OR IGNORE INTO task_contracts SELECT id,'[]' FROM tasks")
         self.db.execute("UPDATE tasks SET status='interrupted', error='server_restart' WHERE status='running'")
         self.db.execute("UPDATE attempts SET status='interrupted' WHERE status='running'")
         self.event('local', '', '', 'server_started_grants_disabled')
@@ -210,6 +220,7 @@ class Board:
         ids = [text(d.get('id'), 80) for d in definitions]
         require(len(ids) == len(set(ids)), 'duplicate_task_id', 400)
         checked = []
+        contracts = {}
         for d in definitions:
             title = text(d.get('title'))
             assigned = d.get('agent')
@@ -229,6 +240,7 @@ class Board:
                     clean_path(resource[5:])
                 else:
                     text(resource, 100)
+            contracts[d['id']] = self.validate_contract(d)
             checked.append((d['id'], title, assigned, deps, parent, sorted(set(r.casefold() for r in resources))))
         visiting, visited = set(), set()
         graph = {d[0]: d[3] for d in checked}
@@ -253,6 +265,7 @@ class Board:
                                 (mapped[key], mission, mapped.get(parent), title, assigned,
                                  json.dumps([mapped[x] for x in deps]), json.dumps(resources), 'pending',
                                  None, None, None, None, None))
+                self.db.execute('INSERT INTO task_contracts VALUES(?,?)', (mapped[key], json.dumps(contracts[key])))
             self.event('local', mission, '', 'mission_created')
             if event_kind is not None:
                 self.event('local', mission, '', event_kind)
@@ -270,7 +283,7 @@ class Board:
         require(not self.stopped, 'emergency_stopped', 403)
         require(not self.rows("SELECT id FROM tasks WHERE owner=? AND status='running'", (agent,)), 'already_busy')
         active = self.rows("SELECT resources FROM tasks WHERE status='running'")
-        for task in self.rows("SELECT t.* FROM tasks t JOIN missions m ON t.mission=m.id WHERE t.status='pending' AND m.status='open' ORDER BY t.rowid"):
+        for task in self.rows("SELECT t.* FROM tasks t JOIN missions m ON t.mission=m.id WHERE (t.status='pending' OR (t.status='paused' AND t.owner=?)) AND m.status='open' ORDER BY CASE WHEN t.status='paused' THEN 0 ELSE 1 END,t.rowid", (agent,)):
             if task['assigned'] and task['assigned'] != agent:
                 continue
             if any(self.one('SELECT status FROM tasks WHERE id=?', (dep,))['status'] != 'done'
@@ -315,10 +328,12 @@ class Board:
             require(old['result'] == encoded, 'conflicting_duplicate')
             return {'recorded': True, 'duplicate': True, 'verified': False}
         task = self.attempt(agent, payload)
+        evidence = self.contract_evidence(task) if status == 'done' else []
         self.db.execute('BEGIN IMMEDIATE')
         try:
             self.db.execute('UPDATE attempts SET status=?,result=? WHERE id=?', (status, encoded, task['attempt']))
             self.db.execute('UPDATE tasks SET status=?,result=? WHERE id=?', (status, result, task['id']))
+            self.db.execute('INSERT INTO completion_proofs VALUES(?,?,?)', (task['attempt'], self.clock(), json.dumps(evidence)))
             self.event(agent, task['mission'], task['id'], 'result_received:' + status)
             self.db.execute('COMMIT')
         except Exception:
@@ -340,15 +355,7 @@ class Board:
         require(('write' if write else 'read') in self.grants[agent][0], 'permission_denied', 403)
         relative = clean_path(payload.get('path'))
         require('file:' + relative.casefold() in json.loads(task['resources']) or 'workspace' in json.loads(task['resources']), 'resource_not_owned', 403)
-        path = self.root.joinpath(*relative.split('/'))
-        # Existing ancestors must be directories, not symlinks/junctions/reparse points.
-        for part in [path, *path.parents]:
-            if part == self.root:
-                break
-            if part.exists() or part.is_symlink():
-                stat = part.lstat()
-                require(not part.is_symlink() and not (getattr(stat, 'st_file_attributes', 0) & 0x400), 'reparse_point_denied', 403)
-        require(path.resolve().is_relative_to(self.root), 'outside_workspace', 403)
+        path = self.resolve_file(relative)
         if not write:
             require(path.is_file() and path.stat().st_size <= 32768, 'not_small_file', 400)
             try:
@@ -417,6 +424,7 @@ class Board:
         for delivery in deliveries:
             delivery['receipt'] = json.loads(delivery.pop('result')) if delivery['result'] else None
         return {'mission': detail, 'results': tasks, 'deliverables': deliveries,
+                'completion_proofs': self.rows('SELECT p.* FROM completion_proofs p JOIN attempts a ON p.attempt=a.id JOIN tasks t ON a.task=t.id WHERE t.mission=?', (mission,)),
                 'deliverable_hashes_are_creation_time_only': True, 'all_results_received': bool(tasks) and all(t['status'] in {'done', 'failed'} and t['result'] is not None for t in tasks),
                 'all_tasks_successful': bool(tasks) and all(t['status'] == 'done' for t in tasks),
                 'verified': detail['status'] == 'verified',
@@ -499,9 +507,15 @@ class Board:
             self.seen[agent] = self.clock()
             if route == 'hello':
                 return {'agent': agent, 'session': self.session, 'grant': sorted(self.grants.get(agent, (set(), 0))[0]) if self.grants.get(agent, (set(), 0))[1] > self.clock() else [],
-                        'poll_required_seconds': 10, 'attempt_seconds_max': self.attempt_seconds, 'silence_seconds': self.silence_seconds, 'capabilities': ['tasks', 'messages', 'read', 'create_only'],
+                        'poll_required_seconds': 10, 'attempt_seconds_max': self.attempt_seconds, 'silence_seconds': self.silence_seconds, 'capabilities': ['tasks', 'messages', 'read', 'create_only', 'arena-turn-v1', 'checkpoint-yield-v1', 'output-contract-v1'],
                         'unsupported': ['exec', 'desktop', 'browser', 'overwrite', 'remote_permission_changes']}
             require(agent in self.grants and self.grants[agent][1] > self.clock(), 'permission_expired', 403)
+            if route == 'turn':
+                return self.turn(agent, payload)
+            if route in {'checkpoint', 'yield'}:
+                return self.checkpoint(agent, payload, release=route == 'yield')
+            if route == 'dependency':
+                return self.dependency(agent, payload)
             if route == 'poll':
                 after = payload.get('after', 0)
                 maximum = self.db.execute('SELECT COALESCE(MAX(id),0) FROM messages').fetchone()[0]

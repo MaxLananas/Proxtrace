@@ -314,7 +314,7 @@ def main(argv):
     browser.add_argument("--wait", action="store_true")
 
     multi = verbs.add_parser("multi", help="separate multi-agent orchestrator: signed /pxm1, not legacy PC authority")
-    multi.add_argument("action", choices=["pair", "begin", "prove", "join", "status", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
+    multi.add_argument("action", choices=["pair", "begin", "prove", "join", "status", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose", "turn", "checkpoint", "yield", "dependency"])
     multi.add_argument("--address", required=True)
     multi.add_argument("--key", required=True)
     multi.add_argument("--name")
@@ -377,7 +377,17 @@ def main(argv):
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(session)
             return show(status, reply)
-        session = args.session
+        if args.action == "turn" and not args.session:
+            # Safe explicit session refresh, not an automatic retry of a file effect.
+            status, reply = send(args.address, seed, "POST", "/pxm1/pair/resume", b"{}", "pair")
+            if status != 200:
+                return show(status, reply)
+            session = json.loads(reply)["result"]["session"]
+            fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(session)
+        else:
+            session = args.session
         if not session:
             with open(state_path, encoding="utf-8") as handle:
                 session = handle.read().strip()

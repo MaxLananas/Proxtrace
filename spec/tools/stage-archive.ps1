@@ -53,7 +53,7 @@ if (-not $FakeExes) {
 
 # The agent's side, in the same archive: a working client, so connecting is a command rather than an essay. `proxtrace
 # guide` explains the same protocol in prose, and the two name each other.
-foreach ($client in @('proxtrace_agent.py', 'proxtrace_multi.py', 'requirements-multi.txt')) {
+foreach ($client in @('proxtrace_agent.py', 'proxtrace_multi.py', 'proxtrace_harness.py', 'requirements-multi.txt')) {
     Copy-Item (Join-Path 'clients' $client) $Dist
 }
 # Optional browser source only: never bundle node_modules, caches, browser profiles or binaries.
