@@ -1,3 +1,13 @@
+> **Nouveau parcours simple Multi-agents** : ouvrir Proxtrace → Multi-agents → choisir un dossier → Ajouter un agent. L’archive Windows complète embarque le composant : aucun Python à installer sur le PC. [Guide sans programmation](docs/MULTI-AGENTS-SIMPLE.md) · [Validation et limites](docs/MULTI-AGENTS-SIMPLE-VALIDATION.md).
+
+> **Multi-agents (optionnel)** : orchestrateur local signé, identités et permissions séparées, tâches/tentatives, résultats persistés et ressources exclusives. Tranche dossier read/create réellement testée à sept clients ; commandes/bureau/navigateur multi-agents non exposés. [Lancer deux puis sept agents](docs/MULTI-AGENTS.md) · [Validation et limites Arena](docs/MULTI-AGENTS-VALIDATION.md).
+
+> **Suite des capacités agent** : navigateur conservé entre plusieurs tours dans un job révocable, observation/action UIA dans un worker borné, export volontaire du carnet. [Guide actuel et limites](docs/NEXT-STAGE.md). Le courtier UAC reste non livré.
+
+> **Poste de contrôle agent Windows (évolution de branche)** : `/setup` guide les accès, `/dashboard` montre la session et `/recap` distingue les états vérifiés des effets inconnus. Mode `full` automatique explicitement confirmé, bureau DPI/fenêtres/focus et missions navigateur Playwright optionnelles. Aucun administrateur implicite. [Essayer le produit et connaître ses limites](docs/PRODUCT-LAB.md).
+
+> **Interface terminal conversationnelle** : l’ouverture interactive dispose d’une saisie, de commandes `/help`, `/status`, `/permissions`, `/journal`, et d’un transport de messages signé optionnel `chat-v1`. Aucun modèle ni lien automatique vers un service d’agent n’est intégré. Voir [utilisation, raccourcis et limites](docs/TERMINAL-CHAT.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
   <img src="assets/logo-256.png" alt="Proxtrace" width="96" height="96" align="right">
@@ -9,12 +19,11 @@
 
 Proxtrace is a Windows-only Rust program that publishes one folder from your machine over a Cloudflare Quick
 Tunnel, so an agent (Arena, Claude Code, Codex, anything that speaks HTTP) can read, write and search inside it,
-and nothing else.
+and nothing else **by default**. Explicit temporary PC grants can widen this to account-level execution and desktop control; see the product guide above.
 
 You stay the gatekeeper. One session, one agent, one tunnel, and the admission is per folder. An agent is admitted
 only after you read a pairing code to it, every request after that is signed and replay-protected, every act is
-recorded before it happens and the record is written outside the folder, and nothing is left running when you close
-the window.
+recorded before it happens and the record is written outside the folder, and tracked jobs are terminated when you close the window. Past effects and delegated external processes are not universally reversible.
 
 **Opening the program is the way in.** Double-click it and you get a window of folders: the ones this machine has
 opened before with the last one already selected, and a line at the top for making a new one. Enter opens the folder
@@ -242,7 +251,7 @@ record that can be verified are different things.
 
 **The policy tab is one page.** All four groups at once — what may be done at all, the paths with their own rule, the
 patterns kept out, what each tool does without asking — with a verdict in plain words at the top: *"This agent may read
-and write here, and nothing else. 4 of 12 tools run without asking, 8 wait for you, 0 are refused."* The sentence is
+and write here, and nothing else **by default**. Explicit temporary PC grants can widen this to account-level execution and desktop control; see the product guide above. 4 of 12 tools run without asking, 8 wait for you, 0 are refused."* The sentence is
 built from the rows, so it cannot drift away from them.
 
 **While an agent is at the door, its three lines are on the clipboard** — address, code and session id — so letting
@@ -298,7 +307,7 @@ place you had to remember to look. `delete` is `deny` by default now, and the re
 undo: what happened, when, and to which path.
 
 **The machine's own settings, from a short list.** `env.get` answers for twelve names — `PATH`, `TEMP`, `SYSTEMROOT` and
-friends — and nothing else. A name that says it is a secret (`TOKEN`, `PASSWORD`, `AUTH`, `KEY`) is refused before the
+friends — and nothing else **by default**. Explicit temporary PC grants can widen this to account-level execution and desktop control; see the product guide above. A name that says it is a secret (`TOKEN`, `PASSWORD`, `AUTH`, `KEY`) is refused before the
 list is even consulted, and the value never reaches the record: the record says which name was asked for and how many
 bytes came back. `env` is its own row on the policy and is off by default, because the workspace is not the machine.
 
@@ -417,7 +426,7 @@ CI has produced bytes. A release published without a signed manifest is not one 
 > prints the address to send it to and sends nothing itself. There is no telemetry in this program and there is not
 > going to be any.
 >
-> **Uninstalling takes its own things and nothing else.** `proxtrace uninstall` lists what it will delete, asks once,
+> **Uninstalling takes its own things and nothing else **by default**. Explicit temporary PC grants can widen this to account-level execution and desktop control; see the product guide above.** `proxtrace uninstall` lists what it will delete, asks once,
 > then deletes its settings, its record, its helper, its pins, its approvals, its per-folder policies and
 > the program. The folders you opened to agents are not in that list: this program held a path to them and never owned
 > them. `proxtrace register` puts Proxtrace in Settings → Apps with an uninstall button, and does it only when asked.

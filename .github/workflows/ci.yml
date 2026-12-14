@@ -5,7 +5,7 @@ name: ci
 # beside each pin says which release it is, so bumping one is a deliberate act with a version in the diff.
 on:
   push:
-    branches: [main]
+    branches: [main, arena/b552d913-proxtrace]
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +15,7 @@ permissions:
 jobs:
   linux:
     name: tests on linux
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -47,7 +48,20 @@ jobs:
         run: cargo build --workspace --all-targets --locked
 
       - name: test
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          set +e
+          timeout 10m cargo test --workspace --locked > target/linux-tests.log 2>&1
+          status=$?
+          tail -n 100 target/linux-tests.log
+          python3 spec/tools/ci-summary.py target/linux-tests.log "$status"
+          exit "$status"
+
+      - name: signed reference client unit tests
+        run: |
+          python3 -m venv target/client-tests
+          target/client-tests/bin/python -m pip install -r clients/requirements-multi.txt --disable-pip-version-check
+          target/client-tests/bin/python -m unittest discover -s clients -p 'test_*.py' -v
 
   windows:
     name: build on windows
@@ -68,13 +82,58 @@ jobs:
             target
           key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
 
-      # This is the only job that compiles the Windows half of the platform crate: the job object, the verbatim
-      # path handling, and the separator translation. It builds the tests too, without running them, because the
-      # test suite drives shell scripts and those are not what this job is for.
-      - name: build without warnings
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo build --workspace --all-targets --locked
+      # Compile every target, then execute the platform-independent and chat
+      # integration tests on Windows. Unix-only shell fixtures remain Linux-tested.
+      - name: build and selected Windows tests
+        shell: pwsh
+        run: ./spec/tools/test-windows.ps1
+
+      - name: signed multi-agent clients and real folder effects on Windows
+        shell: pwsh
+        run: |
+          python -m pip install -r clients/requirements-multi.txt --disable-pip-version-check
+          python -m unittest discover -s clients -p 'test_*.py' -v
+
+      - name: build and relocate autonomous multi-agent component
+        shell: pwsh
+        run: |
+          $code = 0
+          try { $output = & ./spec/tools/build-multi.ps1 2>&1; if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE } }
+          catch { $output += $_; $code = 1 }
+          Write-Host ($output -join "`n")
+          if ($code -ne 0) {
+            $message = (($output | Select-Object -Last 70) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error title=Packaged multi-agent runtime::$message"
+            exit $code
+          }
+
+      - name: full Windows archive with autonomous multi-agent component
+        shell: pwsh
+        run: |
+          ./spec/tools/stage-archive.ps1 -From target/debug -Name proxtrace-multi-agents-windows
+          $env:PROXTRACE_APP_DIR = Join-Path $env:RUNNER_TEMP ('multi-launch-' + [Guid]::NewGuid().ToString('N'))
+          & ./dist/proxtrace.exe multi-ui --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Main executable failed to launch its packaged multi-agent runtime.' }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxtrace-multi-agents-windows
+          path: |
+            proxtrace-multi-agents-windows.zip
+            proxtrace-multi-agents-windows.zip.sha256
+          if-no-files-found: error
+
+      - name: real isolated UI Automation fixture
+        shell: pwsh
+        run: |
+          $output = & powershell.exe -NoProfile -STA -File ./spec/tools/test-uia-windows.ps1 2>&1
+          $code = $LASTEXITCODE
+          Write-Host ($output -join "`n")
+          if ($code -ne 0) {
+            $message = (($output | Select-Object -Last 25) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error title=Real UIA fixture::$message"
+            exit $code
+          }
 
   archive:
     name: the archive stands alone
@@ -97,8 +156,40 @@ jobs:
             'proxtrace.exe', 'px-pwsh.exe', 'proxtrace_agent.py',
             'README.md', 'SECURITY.md', 'TRADEMARK.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md',
             'docs/README.md', 'docs/TOOLS.md', 'docs/TRUST.md',
+            'integrations/browser/mission.mjs', 'integrations/browser/package-lock.json',
             'assets/logo.svg', 'assets/proxtrace.ico',
             'spec/PROXTRACE-SPEC.md', 'notes/DECISION-RECORD.md')) {
             if (-not ($entries -contains $needed)) { throw "the archive is missing $needed" }
           }
+          if ($entries | Where-Object { $_ -match '(^|/)(node_modules|ms-playwright|__pycache__)/' }) { throw 'Runtime dependencies or caches leaked into the archive.' }
           Write-Host "the archive carries the program, the tools, the documents, the spec and the record"
+
+  browser:
+    name: real browser missions on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: install isolated browser dependencies
+        working-directory: integrations/browser
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install chromium
+      - name: guided multi-agent UI and independent clients
+        shell: pwsh
+        run: |
+          python -m pip install -r clients/requirements-multi.txt --disable-pip-version-check
+          $output = & node --test integrations/browser/multi-ui.test.mjs 2>&1
+          $code = $LASTEXITCODE
+          Write-Host ($output -join "`n")
+          if ($code -ne 0) {
+            $message = (($output | Select-Object -Last 80) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error title=Guided multi-agent Chromium::$message"
+            exit $code
+          }
+
+      - name: real navigation, input, assertions and failure
+        working-directory: integrations/browser
+        env:
+          PX_BROWSER_TESTS: '1'
+        run: node --test mission.test.mjs

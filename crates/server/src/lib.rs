@@ -13,6 +13,11 @@
 //! Every judgement belongs to the kernel, so there is one place where a refusal can be reasoned about.
 
 pub mod ask;
+pub mod accessibility;
+pub mod chat;
+pub mod desktop;
+pub mod host;
+pub mod mission;
 pub mod http1;
 pub mod pairing;
 pub mod tools;
@@ -54,9 +59,14 @@ pub const PAIR_SESSION: &str = "pair";
 pub struct Prechecked {
     parsed: Parsed,
     id: String,
+    host_ticket: Option<(u64, host::Spec, bool)>,
+    desktop_ticket: Option<(u64, desktop::Request, bool)>,
+    input_ticket: Option<(u64, u64, String, bool)>,
 }
 
 pub struct Server {
+    chat: Arc<Mutex<chat::Chat>>,
+    host: Arc<Mutex<host::Host>>,
     /// Shared with the screen, because a person at the keyboard may take a write back without an agent asking.
     /// One kernel, one lock, and every entry point goes through it.
     kernel: Arc<Mutex<Kernel>>,
@@ -108,6 +118,8 @@ impl Server {
     ) -> Server {
         let admitted = room.paired().is_some();
         let server = Server {
+            chat: Arc::new(Mutex::new(chat::Chat::default())),
+            host: Arc::new(Mutex::new(host::Host::default())),
             kernel,
             room,
             session_id: session_id.to_string(),
@@ -127,6 +139,10 @@ impl Server {
         }
         server
     }
+
+    pub fn host(&self) -> Arc<Mutex<host::Host>> { self.host.clone() }
+
+    pub fn chat(&self) -> Arc<Mutex<chat::Chat>> { self.chat.clone() }
 
     pub fn room(&self) -> &PairingRoom {
         &self.room
@@ -217,12 +233,97 @@ impl Server {
             return Err(refusal);
         }
 
-        Ok(Prechecked { parsed, id })
+        let host_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/exec" {
+            // Never hold Host while taking Kernel: activation/execution use Kernel -> Host.
+            if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
+            let (generation, automatic) = {
+                let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+                (authority.ticket(), authority.rule() == proxtrace_core::access::Rule::Auto)
+            }; // Filesystem canonicalization below must not hold the revoke lock.
+            match generation {
+                Some(generation) => {
+                    let spec = match host::Spec::parse(&parsed.body) {
+                        Ok(spec) => spec,
+                        Err(_) => return Err(plain(400, "Bad Request", codes::BAD_REQUEST, now_ms)),
+                    };
+                    Some((generation, spec, automatic))
+                }
+                _ => return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)),
+            }
+        } else { None };
+        let desktop_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/desktop" {
+            let request = desktop::Request::parse(&parsed.body).map_err(|_| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
+            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            let ticket = authority.ticket_for(request.capability).ok_or_else(|| plain(403, "Forbidden", codes::POLICY_DENIED, now_ms))?;
+            let automatic = authority.rule_for(request.capability) == proxtrace_core::access::Rule::Auto;
+            Some((ticket, request, automatic))
+        } else { None };
+        let input_ticket = if parsed.method == "POST" && parsed.target == "/px1/host/input" {
+            if self.kernel().state() != proxtrace_core::session::State::Admitted { return Err(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); }
+            let value: Value = serde_json::from_slice(&parsed.body).map_err(|_| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let job = value.get("job").and_then(Value::as_u64).ok_or_else(|| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let text = value.get("text").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 8192 && !s.contains(['\n', '\r', '\0'])).ok_or_else(|| plain(400, "Bad Request", codes::BAD_REQUEST, now_ms))?;
+            let host = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            let ticket = host.ticket().ok_or_else(|| plain(403, "Forbidden", codes::POLICY_DENIED, now_ms))?;
+            Some((ticket, job, text.to_owned(), host.rule() == proxtrace_core::access::Rule::Auto))
+        } else { None };
+        Ok(Prechecked { parsed, id, host_ticket, desktop_ticket, input_ticket })
     }
 
     /// The second half: do the thing. It trusts the request, because it was checked in [`Server::precheck`] and the
     /// gate has already been asked about it.
     pub fn answer(&mut self, checked: Prechecked, now_ms: u64) -> Response {
+        if let Some((ticket, job, text, _)) = checked.input_ticket {
+            let mut kernel = self.kernel();
+            if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            return match self.host.lock().unwrap_or_else(|p| p.into_inner()).send_input(ticket, job, &text) {
+                Ok(()) => json_response(202, "Accepted", ok(&checked.id, now_ms, json!({"job":job,"state":"queued","application_effect_verified":false}))),
+                Err(reason) => permission_refusal("host.input", &reason, "inspect job id, interactive flag and lease; never blindly retry a state-changing request", now_ms, &checked.id),
+            };
+        }
+        if let Some((ticket, spec, _)) = checked.host_ticket {
+            let mut kernel = self.kernel();
+            if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            let result = self.host.lock().unwrap_or_else(|p| p.into_inner()).start(ticket, spec, self.kernel.clone());
+            return match result {
+                Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running"}))),
+                Err(reason) => permission_refusal("host.exec", &reason, "check /access and the current process privilege", now_ms, &checked.id),
+            };
+        }
+        if let Some((ticket, request, _)) = checked.desktop_ticket {
+            let mut kernel = self.kernel();
+            if let Err(error) = kernel.begin_host_execution(now_ms) { return kernel_refusal(error, &checked.id, now_ms); }
+            let uia = match &request.action {
+                proxtrace_platform::desktop::Action::Accessibility(window) => Some((*window, None)),
+                proxtrace_platform::desktop::Action::AccessibilityInvoke(window, ids) => Some((*window, Some(ids.as_slice()))),
+                _ => None,
+            };
+            if let Some((window, target)) = uia {
+                let spec = match accessibility::specification(window, target) { Ok(spec) => spec, Err(reason) => return json_response(409, "Conflict", err(&checked.id, now_ms, json!({"code":"px1.uia.unavailable","detail":reason}))) };
+                if kernel.note(now_ms, "host.uia.intent", "bounded worker; values omitted").is_err() { return plain(503, "Unavailable", codes::POLICY_DENIED, now_ms); }
+                return match self.host.lock().unwrap_or_else(|p| p.into_inner()).start_capability(ticket, request.capability, spec, self.kernel.clone()) {
+                    Ok(job) => json_response(200, "OK", ok(&checked.id, now_ms, json!({"job":job,"state":"running","kind":if target.is_some() { "uia-invoke" } else { "uia-observation" },"application_effect_verified":false}))),
+                    Err(reason) => permission_refusal("host.uia", &reason, "check observation lease, token and current job", now_ms, &checked.id),
+                };
+            }
+            let authority = self.host.lock().unwrap_or_else(|p| p.into_inner());
+            if authority.ticket_for(request.capability) != Some(ticket) || proxtrace_platform::controlled::elevated() != Ok(false) {
+                return permission_refusal("host.desktop", "revoked, expired or elevated process", "check /access", now_ms, &checked.id);
+            }
+            if kernel.note(now_ms, "host.desktop.intent", request.summary()).is_err() { return plain(503, "Unavailable", codes::POLICY_DENIED, now_ms); }
+            let result = proxtrace_platform::desktop::perform_checked(&request.action, request.expected_window);
+            authority.record(request.summary(), if result.is_ok() { "os-completed" } else { "os-failed" }, result.as_ref().is_ok_and(|r| r.verified), None);
+            let audit_ok = kernel.note(now_ms, "host.desktop.finished", if result.is_ok() { "OS call completed; application effect unverified" } else { "OS call failed" }).is_ok();
+            return match result {
+                Ok(report) => {
+                    let windows: Vec<_> = report.windows.iter().map(|w| json!({"id":w.id,"title":w.title,"pid":w.pid,"active":w.active,"bounds":w.bounds,"dpi":w.dpi})).collect();
+                    let image = report.capture.map(|c| json!({"format":"bmp","base64":proxtrace_core::auth::b64_encode(&c.bmp),"width":c.width,"height":c.height,"left":c.left,"top":c.top,"screen_width":c.screen_width,"screen_height":c.screen_height}));
+                    json_response(200, "OK", ok(&checked.id, now_ms, json!({"state":"completed","application_effect_verified":report.verified,"verification":if report.verified { "window-state-readback" } else { "application-effect-unverified" },"window_list_may_be_truncated":windows.len() == 128,"windows":windows,"coordinate_space":"physical-pixels","audit_completion":audit_ok,"capture":image})))
+                }
+                Err(reason) => json_response(409, "Conflict", err(&checked.id, now_ms, json!({"code":"px1.desktop.unavailable","detail":reason,"audit_completion":audit_ok}))),
+            };
+        }
         self.route(&checked.parsed, &checked.id, now_ms)
     }
 
@@ -420,6 +521,40 @@ impl Server {
 
 
         match path {
+            "/px1/host/status" | "/px1/host/cancel" | "/px1/host/mission" => {
+                if ((path.ends_with("status") || path.ends_with("mission")) && parsed.method != "GET") || (path.ends_with("cancel") && !post) { return method_only(); }
+                if self.kernel().state() != proxtrace_core::session::State::Admitted { return plain(403, "Forbidden", codes::POLICY_DENIED, now_ms); }
+                let host = self.host.lock().unwrap_or_else(|p| p.into_inner());
+                if path.ends_with("cancel") { host.cancel(); }
+                json_response(200, "OK", ok(id, now_ms, if path.ends_with("mission") { host.mission() } else { host.status() }))
+            }
+            "/px1/chat/poll" | "/px1/chat/send" => {
+                if !post { return method_only(); }
+                // Authentication alone is not admission to a paused or revoked session.
+                if self.kernel().state() != proxtrace_core::session::State::Admitted {
+                    return plain(403, "Forbidden", codes::POLICY_DENIED, now_ms);
+                }
+                let body: Value = match serde_json::from_slice(&parsed.body) {
+                    Ok(body) => body,
+                    Err(_) => return plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                };
+                let mut chat = self.chat.lock().unwrap_or_else(|p| p.into_inner());
+                let result = if path.ends_with("/poll") {
+                    match body.get("after").and_then(Value::as_u64) {
+                        Some(after) => chat.poll(after).map(|messages| json!({"messages": messages.into_iter().map(|(id, text)| json!({"id": id, "text": text})).collect::<Vec<_>>()})),
+                        None => Err("after doit être un entier positif ou nul."),
+                    }
+                } else {
+                    match body.get("text").and_then(Value::as_str) {
+                        Some(text) => chat.receive(text.to_string()).map(|_| json!({"received": true})),
+                        None => Err("text doit être une chaîne."),
+                    }
+                };
+                match result {
+                    Ok(value) => json_response(200, "OK", ok(id, now_ms, value)),
+                    Err(_) => plain(400, "Bad Request", codes::BAD_REQUEST, now_ms),
+                }
+            }
             "/px1/hello" => {
                 if parsed.method != "GET" {
                     return method_only();
@@ -679,6 +814,7 @@ impl Server {
                         json!({
                             "version": env!("CARGO_PKG_VERSION"),
                             "protocol": PROTOCOL,
+                            "extensions": ["chat-v1", "host-exec-v1", "host-desktop-v1"],
                             "session": self.session_id,
                             "state": state,
                             "left": left,
@@ -1042,6 +1178,26 @@ pub fn gate(
     let path = checked.parsed.target.split('?').next().unwrap_or("");
     if checked.parsed.method != "POST" {
         return None;
+    }
+    if path == "/px1/host/input" {
+        let Some((_, _, _, automatic)) = checked.input_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        if *automatic { return None; }
+        let answer = desk.raise_with("host.input", "Envoyer une ligne privée au processus interactif ; effet non vérifié", None, now_ms);
+        return if answer.is_accept() { None } else { Some(permission_refusal("host.input", "interactive input denied", "check exec rule", now_ms, &checked.id)) };
+    }
+    if path == "/px1/host/desktop" {
+        let Some((_, request, automatic)) = checked.desktop_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        if *automatic { return None; }
+        let answer = desk.raise_with("host.desktop", request.summary(), None, now_ms);
+        return if answer.is_accept() { None } else { Some(permission_refusal("host.desktop", "desktop action denied", "check the selected profile", now_ms, &checked.id)) };
+    }
+    if path == "/px1/host/exec" {
+        let Some((_, spec, automatic)) = checked.host_ticket.as_ref() else { return Some(plain(403, "Forbidden", codes::POLICY_DENIED, now_ms)); };
+        if *automatic { return None; }
+        let answer = desk.raise_with("host.exec", &spec.summary(), Some(&spec.explain), now_ms);
+        return if answer.is_accept() { None } else {
+            Some(permission_refusal("host.exec", &answer.detail("host.exec"), "explicit human approval is required for every command", now_ms, &checked.id))
+        };
     }
     let tool = tool_for(path)?;
     // A tool call is judged by the name of the tool, not by the route it arrived on. Until 2.1.0 every program shared

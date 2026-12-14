@@ -1554,3 +1554,260 @@ fn two_tools_can_have_two_answers_because_the_gate_asks_about_the_tool_by_name()
     assert!(said.contains("pwsh is set to deny"), "the refusal named the route rather than the tool: {}", said);
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn chat_signed_roundtrip_replay_tampering_and_pause() {
+    let (mut server, key, base, _root) = server_for("chat", read_write_policy());
+    let chat = server.chat();
+    chat.lock().unwrap().send("Bonjour, vérifie les accents.".into()).unwrap();
+    let poll = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":0}"#, NOW, "chat-poll");
+    let response = server.handle(&poll, NOW);
+    assert_eq!(response.status, 200);
+    assert_eq!(body_of(&response)["result"]["messages"][0]["text"], "Bonjour, vérifie les accents.");
+    assert_eq!(server.handle(&poll, NOW).status, 401);
+    let reply = envelope(&key, "POST", "/px1/chat/send", "{\"text\":\"Reçu, je vérifie.\"}".as_bytes(), NOW, "chat-reply");
+    assert_eq!(server.handle(&reply, NOW).status, 200);
+    assert_eq!(chat.lock().unwrap().drain(), vec!["Reçu, je vérifie."]);
+    let ack = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":1}"#, NOW, "chat-ack");
+    assert_eq!(body_of(&server.handle(&ack, NOW))["result"]["messages"], serde_json::json!([]));
+    let mut tampered = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":0}"#, NOW, "chat-tamper");
+    *tampered.last_mut().unwrap() = b' ';
+    assert_eq!(server.handle(&tampered, NOW).status, 401);
+    let escape = envelope(&key, "POST", "/px1/chat/send", br#"{"text":"\u001b[2J"}"#, NOW, "chat-escape");
+    assert_eq!(server.handle(&escape, NOW).status, 400);
+    server.kernel().set_state(State::Paused);
+    let paused = envelope(&key, "POST", "/px1/chat/poll", br#"{"after":1}"#, NOW, "chat-paused");
+    assert_eq!(server.handle(&paused, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+fn host_body(timeout_ms: u64) -> Vec<u8> {
+    #[cfg(windows)]
+    let (program, args) = (std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe"), vec!["/D", "/C", "echo host-ok & exit 7"]);
+    #[cfg(not(windows))]
+    let (program, args) = (std::path::PathBuf::from("/bin/sh"), vec!["-c", "echo host-ok; exit 7"]);
+    serde_json::to_vec(&serde_json::json!({"program":program,"args":args,"cwd":std::env::temp_dir(),"privilege":"user","timeout_ms":timeout_ms,"explain":"print a fixed test message and return 7"})).unwrap()
+}
+
+#[test]
+fn host_disabled_by_default_and_revoked_approval_cannot_be_reused() {
+    let (mut server, key, base, _) = server_for("host-epoch", read_write_policy());
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "host-disabled");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    let host = server.host();
+    host.lock().unwrap().grant().unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "host-approved");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(server.gate(&checked, NOW).is_none());
+    host.lock().unwrap().revoke();
+    host.lock().unwrap().grant().unwrap();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    assert!(host.lock().unwrap().status()["job"].is_null());
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_always_asks_and_signed_command_returns_real_output() {
+    let (mut server, key, base, _) = server_for("host-real", read_write_policy());
+    server.host().lock().unwrap().grant().unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "host-exec");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    let deny = AskDesk::always(Answer::Deny);
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_some());
+    assert!(server.host().lock().unwrap().status()["job"].is_null());
+    assert!(server.gate(&checked, NOW).is_none());
+    let response = server.answer(checked, NOW);
+    if proxtrace_platform::controlled::elevated().unwrap() {
+        assert_eq!(response.status, 403, "an elevated host must not accept remote execution");
+    } else {
+        assert_eq!(response.status, 200, "{:?}", body_of(&response));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let raw = envelope(&key, "GET", "/px1/host/status", b"", NOW, &format!("host-poll-{:?}", std::time::Instant::now()));
+            let status = body_of(&server.handle(&raw, NOW));
+            if status["result"]["job"]["state"] == "finished" {
+                assert_eq!(status["result"]["job"]["code"], 7);
+                assert_eq!(status["result"]["job"]["audit_completion"], true);
+                assert!(status["result"]["job"]["stdout"].as_str().unwrap().contains("host-ok"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "command failed to finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_full_mode_bypasses_asks_but_not_revocation_or_privilege() {
+    let (mut server, key, base, _) = server_for("host-auto", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(30, false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "auto-stale");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    let deny = AskDesk::always(Answer::Deny);
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_none());
+    host.lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(30, false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &host_body(5000), NOW, "auto-real");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &deny, NOW).is_none());
+    let response = server.answer(checked, NOW);
+    let elevated = proxtrace_platform::controlled::elevated().unwrap();
+    assert_eq!(response.status, if elevated { 403 } else { 200 });
+    if !elevated {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let status = host.lock().unwrap().status();
+            if status["job"]["state"] == "finished" {
+                assert_eq!(status["job"]["code"], 7);
+                assert_eq!(status["job"]["audit_completion"], true);
+                assert!(status["job"]["stdout"].as_str().unwrap().contains("host-ok"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "automatic command did not complete");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    host.lock().unwrap().revoke();
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_desktop_requires_distinct_grants_and_invalidates_stale_tickets() {
+    let (mut server, key, base, _) = server_for("host-desktop", read_write_policy());
+    let host = server.host();
+    let body = br#"{"action":"capture"}"#;
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-off");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    host.lock().unwrap().grant().unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-exec-only");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::supervised(60, "observe", false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-ask");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_some());
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(60, false).unwrap()).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, "desk-auto");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_none());
+    host.lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_lease_caps_a_running_command_even_without_the_ui_pump() {
+    if proxtrace_platform::controlled::elevated().unwrap() { return; }
+    let (mut server, key, base, _) = server_for("host-lease-timeout", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(1, false).unwrap()).unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(&host_body(5000)).unwrap();
+    #[cfg(windows)]
+    { body["args"] = serde_json::json!(["/D", "/C", "ping -n 6 127.0.0.1 >nul"]); }
+    #[cfg(not(windows))]
+    { body["args"] = serde_json::json!(["-c", "sleep 5"]); }
+    let body = serde_json::to_vec(&body).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &body, NOW, "lease-running");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_none());
+    assert_eq!(server.answer(checked, NOW).status, 200);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        let status = host.lock().unwrap().status();
+        if status["job"]["state"] == "finished" {
+            assert_eq!(status["job"]["timed_out"], true);
+            assert!(host.lock().unwrap().ticket().is_none());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "lease failed to bound the process");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_mission_metadata_remains_authenticated_replay_safe_and_session_gated() {
+    let (mut server, key, base, _) = server_for("host-mission-meta", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().grant().unwrap();
+    host.lock().unwrap().revoke();
+    let raw = envelope(&key, "GET", "/px1/host/mission", b"", NOW, "mission-read");
+    let response = server.handle(&raw, NOW);
+    assert_eq!(response.status, 200);
+    let result = body_of(&response);
+    assert!(result["result"]["total_events"].as_u64().unwrap() >= 2);
+    assert_eq!(result["result"]["persistent"], false);
+    assert_eq!(server.handle(&raw, NOW).status, 401);
+    server.kernel().set_state(State::Paused);
+    let raw = envelope(&key, "GET", "/px1/host/mission", b"", NOW, "mission-paused");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_window_observation_does_not_grant_focus_or_keyboard() {
+    let (mut server, key, base, _) = server_for("host-observe-only", read_write_policy());
+    server.host().lock().unwrap().activate(proxtrace_core::access::Grant::supervised(60, "observe=auto", false).unwrap()).unwrap();
+    for (nonce, body) in [("focus-denied", br#"{"action":"focus","window":123}"#.as_slice()), ("keys-denied", br#"{"action":"shortcut","keys":"ctrl+l"}"#.as_slice())] {
+        let raw = envelope(&key, "POST", "/px1/host/desktop", body, NOW, nonce);
+        assert_eq!(server.handle(&raw, NOW).status, 403);
+    }
+    let raw = envelope(&key, "POST", "/px1/host/desktop", br#"{"action":"windows"}"#, NOW, "windows-auto");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    assert!(proxtrace_server::gate(&checked, &server.modes(), &AskDesk::always(Answer::Deny), NOW).is_none());
+    server.host().lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_interactive_signed_input_returns_real_output_and_revokes_pending_lines() {
+    let (mut server, key, base, _) = server_for("host-interactive", read_write_policy());
+    let host = server.host();
+    host.lock().unwrap().activate(proxtrace_core::access::Grant::full(30, false).unwrap()).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&host_body(10000)).unwrap();
+    value["interactive"] = serde_json::json!(true);
+    #[cfg(windows)]
+    { value["args"] = serde_json::json!(["/D", "/C", "set /p value="]); }
+    #[cfg(not(windows))]
+    { value["args"] = serde_json::json!(["-c", "read line; printf 'received:%s' \"$line\""]); }
+    let body = serde_json::to_vec(&value).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/exec", &body, NOW, "interactive-start");
+    let response = server.handle(&raw, NOW);
+    if proxtrace_platform::controlled::elevated().unwrap() { assert_eq!(response.status, 403); return; }
+    assert_eq!(response.status, 200);
+    let job = body_of(&response)["result"]["job"].as_u64().unwrap();
+    let input = serde_json::to_vec(&serde_json::json!({"job":job,"text":"private-test-line"})).unwrap();
+    let raw = envelope(&key, "POST", "/px1/host/input", &input, NOW, "interactive-send");
+    assert_eq!(server.handle(&raw, NOW).status, 202);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let status = host.lock().unwrap().status();
+        if status["job"]["state"] == "finished" {
+            #[cfg(not(windows))]
+            assert!(status["job"]["stdout"].as_str().unwrap().contains("received:private-test-line"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!host.lock().unwrap().mission().to_string().contains("private-test-line"));
+    let raw = envelope(&key, "POST", "/px1/host/input", &input, NOW, "interactive-stale");
+    let checked = server.precheck(&raw, NOW).ok().unwrap();
+    host.lock().unwrap().revoke();
+    assert_eq!(server.answer(checked, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}
+
+#[test]
+fn host_uia_invoke_needs_input_and_observation_cannot_send_process_input() {
+    let (mut server, key, base, _) = server_for("host-uia-grants", read_write_policy());
+    server.host().lock().unwrap().activate(proxtrace_core::access::Grant::supervised(60, "observe=auto", false).unwrap()).unwrap();
+    for (nonce, body) in [("uia-invoke-deny", br#"{"action":"accessibility_invoke","window":123,"runtime_id":[1,2]}"#.as_slice()), ("uia-guard-deny", br#"{"action":"text","text":"x"}"#.as_slice())] {
+        assert_eq!(server.handle(&envelope(&key, "POST", "/px1/host/desktop", body, NOW, nonce), NOW).status, 403);
+    }
+    let raw = envelope(&key, "POST", "/px1/host/input", br#"{"job":1,"text":"x"}"#, NOW, "uia-no-exec");
+    assert_eq!(server.handle(&raw, NOW).status, 403);
+    std::fs::remove_dir_all(base).ok();
+}

@@ -21,3 +21,13 @@
 # The two operating systems' droppings, in case somebody opens the tree on a work laptop.
 .DS_Store
 Thumbs.db
+
+# Optional browser integration dependencies and Python bytecode
+node_modules/
+__pycache__/
+
+# Local Python environment and multi-agent private runtime
+.venv/
+*.multi-session
+*.key
+*.key.session

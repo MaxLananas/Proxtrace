@@ -1,3 +1,5 @@
+> Évolution de branche : profils PC temporisés et bureau Windows ; voir [contrat actuel](../docs/HOST-EXECUTION.md). Le mode `full` explicitement activé ne demande pas une approbation par action. Le périmètre historique ci-dessous ne constitue pas une annonce de prise en charge UAC.
+
 # Proxtrace — Engineering Specification
 
 **Version** 1.0 · **Protocol** `px1` · **Target** Windows 10 22H2+ / Windows 11, x86_64 (aarch64 unbuilt)
@@ -2298,3 +2300,19 @@ Asserted in tests, by construction where possible, and named in review checklist
 - **I-9** The audit chain verifies, or the TUI says it doesn't.
 - **I-10** Deleting the application directory, or killing the process, restores the machine to its pre-run
   state (no services, no firewall rules, no autostart, no scheduled task).
+
+
+## Extension de branche non publiée : host-exec-v1
+
+L’autorité de fichiers du dossier reste inchangée et reste le comportement par défaut. Une autorité **distincte**,
+explicitement accordée par la personne pour la session courante, peut désormais permettre un programme hors dossier.
+Elle n’est ni une nouvelle racine du jail ni une permission persistante. Chaque lancement demande une approbation,
+avec programme/arguments/cwd/privilège/délai visibles. La révocation invalide les demandes déjà approuvées mais pas
+encore exécutées et demande l’annulation du job contrôlé. L’arrêt d’urgence révoque la session entière.
+
+Cette autorité implique les effets possibles d’un programme du compte Windows : les permissions de fichiers fines
+ne constituent pas une restriction d’un shell autorisé. Aucun accès total, courtier UAC, contrôle natif du bureau ou
+intégration navigateur n’est promis. Le contrat normatif de cette extension de branche, ses limites et ses résultats
+de validation sont décrits dans [HOST-EXECUTION](../docs/HOST-EXECUTION.md) et
+[ACCESS-VALIDATION](../docs/ACCESS-VALIDATION.md). Les intentions restent auditées avant effet, sans arguments/sorties
+susceptibles de contenir des secrets ; la signature et l’anti-rejeu px1 sont conservés.

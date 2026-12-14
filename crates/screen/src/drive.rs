@@ -18,21 +18,8 @@ use proxtrace_platform::term;
 use std::io::Write;
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Character(char),
-    Enter,
-    Escape,
-    Up,
-    Down,
-    Left,
-    Right,
-    Tab,
-    BackTab,
-    Backspace,
-    /// Ctrl-C. Handled as a key so the terminal can be put back before the process ends.
-    Interrupt,
-}
+pub use crate::input::{parse, Key};
+use crate::input::Decoder;
 
 /// Anything that can be drawn in this window and driven by these keys.
 ///
@@ -53,80 +40,6 @@ pub trait Screen {
     /// Called once per tick, whether or not anything happened. This is where the app polls the tunnel and the room.
     fn tick(&mut self);
     fn done(&self) -> bool;
-}
-
-/// Translate the bytes a terminal sends into keys.
-///
-/// Only the sequences this app uses are understood, and everything else is ignored rather than guessed at. A key
-/// the app has no use for should do nothing, and doing nothing is the safe reading of an unknown escape.
-pub fn parse(bytes: &[u8]) -> Vec<Key> {
-    let mut keys = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let byte = bytes[at];
-        match byte {
-            0x03 => {
-                keys.push(Key::Interrupt);
-                at += 1;
-            }
-            b'\r' | b'\n' => {
-                keys.push(Key::Enter);
-                at += 1;
-            }
-            b'\t' => {
-                keys.push(Key::Tab);
-                at += 1;
-            }
-            0x7f | 0x08 => {
-                keys.push(Key::Backspace);
-                at += 1;
-            }
-            0x1b => {
-                if at + 2 < bytes.len() && bytes[at + 1] == b'[' {
-                    // A sequence runs to its final byte, and the whole of it is consumed even when the app has no
-                    // use for it. Stopping early would leave the tail to be read as typing.
-                    let mut end = at + 2;
-                    while end < bytes.len() && !(0x40..=0x7e).contains(&bytes[end]) {
-                        end += 1;
-                    }
-                    match bytes.get(at + 2) {
-                        Some(b'A') => keys.push(Key::Up),
-                        Some(b'B') => keys.push(Key::Down),
-                        Some(b'C') => keys.push(Key::Right),
-                        Some(b'D') => keys.push(Key::Left),
-                        Some(b'Z') => keys.push(Key::BackTab),
-                        _ => {}
-                    }
-                    at = end.min(bytes.len() - 1) + 1;
-                } else {
-                    keys.push(Key::Escape);
-                    at += 1;
-                }
-            }
-            0x20..=0x7e => {
-                keys.push(Key::Character(byte as char));
-                at += 1;
-            }
-            _ => {
-                // Multi byte input: take as much as decodes and ignore the rest.
-                let rest = &bytes[at..];
-                let take = match rest.len() {
-                    0 => 1,
-                    _ if rest[0] < 0x80 => 1,
-                    _ if rest[0] >= 0xf0 => 4.min(rest.len()),
-                    _ if rest[0] >= 0xe0 => 3.min(rest.len()),
-                    _ => 2.min(rest.len()),
-                };
-                if let Ok(text) = std::str::from_utf8(&rest[..take]) {
-                    if let Some(character) = text.chars().next() {
-                        keys.push(Key::Character(character));
-                    }
-                }
-                at += take;
-            }
-        }
-    }
-    keys
 }
 
 /// Put the terminal into the state a screen needs, and make sure something puts it back.
@@ -165,6 +78,7 @@ pub fn run_panel(panel: &mut dyn Panel, tick: Duration) -> Result<(), ToolError>
     let guard = Restored::enter()?;
     let keys = term::keys();
     let mut ticks: u64 = 0;
+    let mut decoder = Decoder::default();
     let mut last_size = Size::new(80, 24);
 
     loop {
@@ -183,11 +97,13 @@ pub fn run_panel(panel: &mut dyn Panel, tick: Duration) -> Result<(), ToolError>
 
         match keys.recv_timeout(tick) {
             Ok(bytes) => {
-                for key in parse(&bytes) {
+                for key in decoder.feed(&bytes) {
                     panel.key(key);
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                for key in decoder.idle() { panel.key(key); }
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
 
@@ -220,37 +136,5 @@ impl Panel for SessionPanel<'_> {
 
     fn done(&self) -> bool {
         self.screen.done()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn letters_and_controls_are_one_key_each() {
-        assert_eq!(parse(b"u"), vec![Key::Character('u')]);
-        assert_eq!(parse(b"q\t\r"), vec![Key::Character('q'), Key::Tab, Key::Enter]);
-        assert_eq!(parse(&[0x03]), vec![Key::Interrupt]);
-    }
-
-    #[test]
-    fn arrows_are_read_as_arrows_and_unknown_sequences_are_ignored() {
-        assert_eq!(parse("\u{1b}[A".as_bytes()), vec![Key::Up]);
-        assert_eq!(parse("\u{1b}[B".as_bytes()), vec![Key::Down]);
-        assert_eq!(parse("\u{1b}[Z".as_bytes()), vec![Key::BackTab]);
-        // A sequence the app has no use for does nothing at all, rather than becoming four stray characters.
-        assert_eq!(parse("\u{1b}[5~".as_bytes()), vec![]);
-    }
-
-    #[test]
-    fn a_lone_escape_is_the_escape_key() {
-        assert_eq!(parse(&[0x1b]), vec![Key::Escape]);
-        assert_eq!(parse(&[0x1b, b'x']), vec![Key::Escape, Key::Character('x')]);
-    }
-
-    #[test]
-    fn multibyte_input_becomes_one_character_not_several_bytes() {
-        assert_eq!(parse("\u{00e9}".as_bytes()), vec![Key::Character('\u{00e9}')]);
     }
 }

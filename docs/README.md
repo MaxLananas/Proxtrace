@@ -1,11 +1,22 @@
+* [Multi-agents sans programmation](MULTI-AGENTS-SIMPLE.md) : installer l’archive complète, inviter des agents et créer une mission par formulaires.
+* [Validation du parcours guidé](MULTI-AGENTS-SIMPLE-VALIDATION.md).
+
+# Multi-agents
+
+* [Guide opérationnel multi-agents](MULTI-AGENTS.md) : architecture, appairages séparés, mission complète, commandes terminal et limites Arena.
+* [Validation multi-agents](MULTI-AGENTS-VALIDATION.md) : tests réels du transport, clients simulés et limites du contrôle PC.
+
 # The documentation
 
 Proxtrace publishes one folder from one machine to one agent at a time, records every act before it happens, and
-stops at a person for anything that changes something. Everything below is written against the code in this
+stops at a person according to the explicitly selected access profile. The off-default `full` profile is automatic, not per-action approval. Everything below is written against the code in this
 repository — where a document and the code disagree, the code is right and the document is a bug.
 
 | document | who it is for | what it answers |
 | --- | --- | --- |
+| [`NEXT-STAGE.md`](NEXT-STAGE.md) | agent Windows et utilisateur | navigateur multi-tours révocable, UIA isolée, export et pack de validation standard |
+| [`PRODUCT-LAB.md`](PRODUCT-LAB.md) | Windows user and integrator | setup, dashboard, evidence ledger, desktop and isolated browser missions |
+| [`PRODUCT-VALIDATION.md`](PRODUCT-VALIDATION.md) | reviewer | actual tests and missing interactive validation |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | somebody deciding whether to trust the shape of it | what the program is made of, what happens to a request, where every file on disk comes from |
 | [`PROTOCOL.md`](PROTOCOL.md) | somebody writing a client, or checking ours | the wire: signing, pairing, every endpoint, every refusal, and the numbers the server enforces |
 | [`TOOLS.md`](TOOLS.md) | anybody using or writing a tool | the seven programs and the built-in operations, how approval works, and how to write your own |
@@ -84,3 +95,9 @@ the kernel can be tested without a filesystem, and the server without a socket.
 3. [`TOOLS.md`](TOOLS.md), because tools are the part that can act outside the folder, and `pwsh` is the whole of
    that argument.
 4. [`PROTOCOL.md`](PROTOCOL.md), if you are going to write anything that talks to it.
+
+- [Interface terminal et extension chat-v1](TERMINAL-CHAT.md) : commandes, raccourcis, intégration distante et limites.
+
+- [Validation préalable à l’accès PC étendu](ACCESS-VALIDATION.md) : résultats réels, blocages et tests Windows reproductibles.
+
+- [Exécution PC explicite](HOST-EXECUTION.md) : permission temporaire, commandes contrôlées, révocation et limites.

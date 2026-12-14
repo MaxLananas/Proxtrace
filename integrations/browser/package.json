@@ -1,0 +1,7 @@
+{
+  "name": "proxtrace-browser-missions",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test mission.test.mjs" },
+  "dependencies": { "playwright": "1.58.2" }
+}

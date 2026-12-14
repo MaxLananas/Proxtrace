@@ -99,6 +99,7 @@ fn said(read: bool, write: bool) -> &'static str {
 
 pub struct Live {
     pub server: Arc<Mutex<Server>>,
+    pub host: Arc<Mutex<proxtrace_server::host::Host>>,
     pub notices: Receiver<Notice>,
     pub supervisor: Option<Supervisor<ProcessLauncher>>,
     pub feed: Vec<FeedLine>,
@@ -200,7 +201,9 @@ impl Live {
         // A session with no tunnel still has an address, and it is this machine. Saying so once at the start means
         // nobody waits for an agent that cannot arrive.
         let local_only = supervisor.is_none();
+        let host = server.lock().unwrap_or_else(|p| p.into_inner()).host();
         let mut live = Live {
+            host,
             server,
             notices,
             supervisor,
@@ -269,6 +272,9 @@ impl Live {
     /// Everything that has to happen between two frames: notices from the wire, events from the tunnel, and new
     /// lines in the record.
     pub fn pump(&mut self) {
+        let expired = self.host.lock().unwrap_or_else(|p| p.into_inner()).expire();
+        if expired { self.revoke_host(); }
+
         // A hint is a moment, not a mode: after a few seconds the keys come back to the line. Unless somebody is
         // typing, in which case the line is theirs and it stays until they finish.
         if self.typing.is_none() {
@@ -1324,7 +1330,26 @@ impl Live {
     }
 
     /// Stop the tunnel. Called when the window closes, so nothing outlives the session a person was watching.
+    pub fn revoke_host(&mut self) {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).revoke();
+        for ask in self.desk.open() {
+            if ask.tool.starts_with("host.") { self.desk.answer(ask.id, Answer::Deny); }
+        }
+        let _ = self.kernel.lock().unwrap_or_else(|p| p.into_inner()).note(crate::now_ms(), "host.access.revoked", "permission removed; cancellation requested");
+    }
+
+    pub fn emergency(&mut self) {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).emergency();
+        self.desk.close();
+        let mut kernel = self.kernel.lock().unwrap_or_else(|p| p.into_inner());
+        kernel.set_state(proxtrace_core::session::State::Revoked);
+        let _ = kernel.note(crate::now_ms(), "session.emergency", "access revoked; controlled processes cancelled");
+        self.done = true;
+    }
+
     pub fn stop(&mut self) {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).revoke();
+        self.desk.close();
         if let Some(supervisor) = self.supervisor.as_mut() {
             let _ = supervisor.stop();
         }
@@ -1532,6 +1557,8 @@ impl Screen for Live {
     }
 
     fn key(&mut self, key: Key) {
+        if key == Key::Emergency { self.emergency(); return; }
+        if key == Key::RevokeHost { self.revoke_host(); return; }
         // While a line is being typed every key belongs to it: a `q` in a path is a letter, not "quit".
         if self.typing.is_some() {
             self.type_key(key);
@@ -2471,4 +2498,143 @@ mod tests {
         assert_eq!(saved.tools.get("pwsh"), Some(&Mode::Deny), "{:?}", saved.tools);
         assert_eq!(saved.tools.len(), 1, "only the tool that was refused should be stored");
     }
+    #[test]
+    fn conversation_commands_preserve_audit_and_close_cleanly() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("chat-ui");
+        let count = live.feed.len();
+        {
+            let mut chat = crate::conversation::Conversation::new(&mut live);
+            for command in ["/help", "/status", "/folder", "/clear", "/unknown"] {
+                for c in command.chars() { chat.key(Key::Character(c)); }
+                chat.key(Key::Enter);
+            }
+            let frame = chat.frame(proxtrace_screen::Size::new(100, 24), 0);
+            assert!(frame.text().contains("Commande inconnue"));
+            let tiny = chat.frame(proxtrace_screen::Size::new(20, 5), 0);
+            assert_eq!(tiny.height(), 5);
+            for c in "/quit".chars() { chat.key(Key::Character(c)); }
+            chat.key(Key::Enter);
+            assert!(chat.done());
+        }
+        assert_eq!(live.feed.len(), count, "/clear must not erase the audit feed");
+    }
+
+    #[test]
+    fn conversation_routes_real_messages_and_opens_existing_panels() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("chat-routing");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let transport = live.server.lock().unwrap().chat();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        for c in "Bonjour à l’agent".chars() { ui.key(Key::Character(c)); }
+        ui.key(Key::Enter);
+        assert_eq!(transport.lock().unwrap().poll(0).unwrap(), vec![(1, "Bonjour à l’agent".into())]);
+        transport.lock().unwrap().receive("Réponse vraiment distante".into()).unwrap();
+        ui.tick();
+        assert!(ui.frame(proxtrace_screen::Size::new(120, 30), 0).text().contains("Agent · Réponse vraiment distante"));
+        for command in ["/permissions", "/journal", "/pair"] {
+            for c in command.chars() { ui.key(Key::Character(c)); }
+            ui.key(Key::Enter);
+            let frame = ui.frame(proxtrace_screen::Size::new(120, 30), 0);
+            assert!(frame.text().contains("Policy"));
+            ui.key(Key::Escape);
+            assert!(ui.frame(proxtrace_screen::Size::new(120, 30), 0).text().contains("chat-v1 requis"));
+        }
+    }
+
+    #[test]
+    fn conversation_emergency_outranks_text_and_revokes_authority() {
+        use proxtrace_screen::Panel;
+        let (mut live, desk) = a_window("host-stop");
+        let host = live.host.clone();
+        host.lock().unwrap().grant().unwrap();
+        live.typing = Some(Typing::KeptOut("draft".into()));
+        {
+            let mut ui = crate::conversation::Conversation::new(&mut live);
+            ui.key(Key::Emergency);
+            assert!(ui.done());
+        }
+        assert!(desk.is_closed());
+        assert!(host.lock().unwrap().ticket().is_none());
+        assert!(host.lock().unwrap().grant().is_err());
+        assert_eq!(live.kernel.lock().unwrap().state(), proxtrace_core::session::State::Revoked);
+    }
+
+    #[test]
+    fn conversation_access_requires_warning_confirmation_and_is_revocable() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("host-confirm");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let host = live.host.clone();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        let send = |ui: &mut crate::conversation::Conversation<'_>, text: &str| {
+            for c in text.chars() { ui.key(Key::Character(c)); }
+            ui.key(Key::Enter);
+        };
+        send(&mut ui, "/access confirm-execution");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access request-execution");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access confirm-execution");
+        assert_eq!(host.lock().unwrap().ticket().is_some(), !proxtrace_platform::controlled::elevated().unwrap());
+        ui.key(Key::RevokeHost);
+        assert!(host.lock().unwrap().ticket().is_none());
+    }
+
+    #[test]
+    fn conversation_full_profile_requires_explicit_confirmation_and_revoke_clears_pending() {
+        use proxtrace_screen::Panel;
+        let (mut live, _desk) = a_window("host-full-confirm");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let host = live.host.clone();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        let send = |ui: &mut crate::conversation::Conversation<'_>, text: &str| {
+            for c in text.chars() { ui.key(Key::Character(c)); }
+            ui.key(Key::Enter);
+        };
+        send(&mut ui, "/access confirm-profile");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access full 60");
+        assert!(host.lock().unwrap().ticket().is_none());
+        ui.key(Key::RevokeHost);
+        send(&mut ui, "/access confirm-profile");
+        assert!(host.lock().unwrap().ticket().is_none());
+        send(&mut ui, "/access full 60");
+        send(&mut ui, "/access confirm-profile");
+        let elevated = proxtrace_platform::controlled::elevated().unwrap();
+        assert_eq!(host.lock().unwrap().ticket().is_some(), !elevated);
+        if !elevated { assert_eq!(host.lock().unwrap().rule(), proxtrace_core::access::Rule::Auto); }
+        ui.key(Key::Emergency);
+        assert!(host.lock().unwrap().ticket().is_none());
+    }
+
+    #[test]
+    fn conversation_setup_and_dashboard_are_real_local_controls_not_remote_consent() {
+        use proxtrace_screen::{Panel, Size};
+        let (mut live, _desk) = a_window("product-dashboard");
+        live.kernel.lock().unwrap().set_state(proxtrace_core::session::State::Admitted);
+        let host = live.host.clone();
+        let mut ui = crate::conversation::Conversation::new(&mut live);
+        let send = |ui: &mut crate::conversation::Conversation<'_>, text: &str| {
+            for c in text.chars() { ui.key(Key::Character(c)); } ui.key(Key::Enter);
+        };
+        send(&mut ui, "/setup"); send(&mut ui, "3"); send(&mut ui, "60");
+        assert!(host.lock().unwrap().ticket().is_none(), "wizard must not silently activate");
+        send(&mut ui, "/access confirm-profile");
+        assert_eq!(host.lock().unwrap().ticket().is_some(), !proxtrace_platform::controlled::elevated().unwrap());
+        send(&mut ui, "/dashboard");
+        let frame = ui.frame(Size { columns: 100, rows: 30 }, 0);
+        assert!(frame.line(0).contains("POSTE DE CONTRÔLE"));
+        assert!(frame.line(1).contains("token="));
+        ui.key(Key::RevokeHost);
+        assert!(host.lock().unwrap().ticket().is_none());
+        ui.key(Key::Escape);
+        send(&mut ui, "/recap");
+        send(&mut ui, "/setup");
+        send(&mut ui, "/stop"); // Typed emergency must bypass the wizard too.
+        assert!(host.lock().unwrap().grant().is_err());
+        assert!(host.lock().unwrap().mission()["total_events"].as_u64().unwrap() > 0);
+    }
+
 }

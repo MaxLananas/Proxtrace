@@ -1,3 +1,7 @@
+> Évolution produit ultérieure : [PRODUCT-LAB.md](PRODUCT-LAB.md) décrit maintenant assistant, tableau de bord, carnet de preuves, bureau enrichi et navigateur Playwright optionnel. [PRODUCT-VALIDATION.md](PRODUCT-VALIDATION.md) contient la validation actuelle. Les limites « pas de DOM navigateur » ci-dessous concernent le binaire Rust seul et la tranche historique.
+
+> Mise à jour accès PC : profils temporisés `full` automatique / `supervised` réglable et appels bureau Windows désormais implémentés. Les descriptions antérieures « toujours demander » concernent le mode historique, pas `full`. Contrat actuel : [HOST-EXECUTION.md](HOST-EXECUTION.md). UAC non implémenté.
+
 # The wire protocol (px1)
 
 Everything an agent does, it does by making an HTTP request to the machine's local server through the tunnel. There is
@@ -147,3 +151,30 @@ program never sends is a document that sends an agent looking for something that
 No websocket, no streaming, no long poll, no push, no callback, no upload endpoint, no way for the machine to contact
 the agent first. The agent asks and the machine answers. When nothing is asking, the server is a thread waiting on
 `accept` and the tunnel is a pipe with nothing in it.
+
+## Optional extension: chat-v1
+
+`GET /px1/self` advertises `chat-v1` in `extensions`. Existing clients need not use it.
+Authenticated, admitted sessions may `POST /px1/chat/poll` with `{"after":0}` to retrieve
+`result.messages: [{"id":1,"text":"…"}]`, then confirm the last handled id with the next cursor.
+`POST /px1/chat/send` with `{"text":"…"}` queues a real remote message for the terminal.
+Both requests use all existing signed headers and fresh nonces. Paused/revoked/ended sessions are refused.
+No execution or filesystem permission is granted by chat. Both directions are bounded to 128 messages of 4096
+UTF-8 bytes each. Invalid requests and full queues return the existing bad-request envelope.
+The channel is volatile, separate from the operation audit, and requires an agent-side polling integration;
+there is still no server-initiated network connection or automatic LLM integration.
+See [terminal chat](TERMINAL-CHAT.md) for cursor/retry semantics, examples and limitations.
+
+## Optional extension: host-exec-v1
+
+Explicit, session-only authority to execute a program outside the shared folder. Disabled by default and always
+requires per-command approval; no automatic mode, persistence or UAC broker. `POST /px1/host/exec` starts an
+asynchronous job after approval; `GET /px1/host/status` returns the last job and bounded output;
+`POST /px1/host/cancel` requests cancellation. All routes use the existing authentication and replay gate.
+See [the complete contract and risks](HOST-EXECUTION.md). `privilege: "user"` describes the initial process,
+not an OS sandbox. Workspace filesystem routes are unchanged.
+
+
+## Autorité multi-agents optionnelle
+
+Le scheduler `proxtrace multi` utilise un port/service distinct et le namespace `/pxm1/`, sans ouvrir les grants du serveur `/px1/` à plusieurs identités. Même canonicalisation de signatures et headers px1 ; session aléatoire propre par démarrage et nonces contrôlés. Le client `multi` conserve `.multi-session`, séparée de la session historique. Les routes sont POST JSON : pair/begin, pair/prove, pair/resume, hello, poll, claim, result, read, create, message, propose. Les routes administratives ne sont pas exposées sur le réseau : la console locale seule accorde/révoque et applique un plan. Les codes ne circulent jamais dans les réponses. Voir [le guide multi-agents](MULTI-AGENTS.md) pour les corps exacts, bornes, retries et limites. Aucun endpoint exec/desktop/browser n’est exposé par ce namespace.

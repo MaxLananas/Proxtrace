@@ -266,11 +266,152 @@ def main(argv):
     raw.add_argument("--json", default="", dest="body_json")
     raw.add_argument("--session")
 
+    host = verbs.add_parser("host", help="discover current PC authority, execute, poll, or cancel")
+    host.add_argument("--address", required=True)
+    host.add_argument("--key", required=True)
+    host.add_argument("--session")
+    host.add_argument("action", choices=["status", "exec", "cancel", "mission", "input"])
+    host.add_argument("--interactive", action="store_true", help="explicitly open bounded line input for this job")
+    host.add_argument("--job", type=int)
+    host.add_argument("--input-file", help="local UTF-8 JSON request file (recommended on Windows)")
+    host.add_argument("--input-json", help="one JSON object for a running interactive worker; never automatically retried")
+    host.add_argument("--wait", action="store_true", help="poll this job until completion; detect replacement")
+    host.add_argument("--program", help="absolute path on the remote host")
+    host.add_argument("--cwd", help="absolute working directory on the remote host")
+    host.add_argument("--args-json", default="[]", help="JSON array of program arguments")
+    host.add_argument("--timeout-ms", type=int, default=30000)
+    host.add_argument("--explain", default="")
+
+    desktop = verbs.add_parser("desktop", help="one Windows desktop operation; current lease required")
+    desktop.add_argument("--address", required=True)
+    desktop.add_argument("--key", required=True)
+    desktop.add_argument("--session")
+    desktop.add_argument("action", choices=["capture", "region", "windows", "accessibility", "accessibility_invoke", "focus", "move", "click", "right_click", "double_click", "scroll", "shortcut", "text", "key"])
+    desktop.add_argument("--x", type=int)
+    desktop.add_argument("--y", type=int)
+    desktop.add_argument("--window", type=int)
+    desktop.add_argument("--runtime-id", help="JSON integer array from a recent UIA observation")
+    desktop.add_argument("--expected-window", type=int, help="refuse input if the active window changed")
+    desktop.add_argument("--width", type=int)
+    desktop.add_argument("--height", type=int)
+    desktop.add_argument("--delta", type=int)
+    desktop.add_argument("--keys", help="e.g. ctrl+l, ctrl+shift+s, alt+f4")
+    desktop.add_argument("--text")
+    desktop.add_argument("--press", help="enter, tab, escape, backspace, delete, arrows, home, end")
+    desktop.add_argument("--output", help="local destination for captured BMP; otherwise returns base64 JSON")
+
+    browser = verbs.add_parser("browser", help="submit an isolated browser mission through signed host execution (Node/Playwright required on host)")
+    browser.add_argument("--address", required=True)
+    browser.add_argument("--key", required=True)
+    browser.add_argument("--session")
+    browser.add_argument("--node", required=True, help="absolute Node executable path on host")
+    browser.add_argument("--script", required=True, help="absolute mission.mjs path on host")
+    browser.add_argument("--cwd", required=True, help="absolute working directory on host")
+    browser.add_argument("--keep-open", action="store_true", help="start a revocable multi-turn browser worker instead of one mission")
+    browser.add_argument("--visible", action="store_true")
+    browser.add_argument("--plan", help="local JSON mission plan, max 4096 UTF-8 bytes after compact encoding")
+    browser.add_argument("--timeout-ms", type=int, default=180000)
+    browser.add_argument("--wait", action="store_true")
+
+    multi = verbs.add_parser("multi", help="separate multi-agent orchestrator: signed /pxm1, not legacy PC authority")
+    multi.add_argument("action", choices=["pair", "begin", "prove", "join", "status", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
+    multi.add_argument("--address", required=True)
+    multi.add_argument("--key", required=True)
+    multi.add_argument("--name")
+    multi.add_argument("--invitation", help="one-use request token; not an admission or a private key")
+    multi.add_argument("--wait-seconds", type=int, default=60, help="bounded human admission wait for join (0..120)")
+    multi.add_argument("--json", default="{}", dest="payload")
+    multi.add_argument("--json-file", help="local UTF-8 JSON request, preferred for Windows quoting")
+    multi.add_argument("--session", help="override separate .multi-session file")
+
     args = parser.parse_args(argv)
+    if args.verb == "multi":
+        seed = load_seed(args.key)
+        state_path = args.key + ".multi-session"
+        payload = json.loads(args.payload)
+        if args.json_file:
+            with open(args.json_file, encoding="utf-8-sig") as handle:
+                payload = json.load(handle)
+        if args.action in {"join", "status"}:
+            if not 0 <= args.wait_seconds <= 120:
+                parser.error("wait-seconds must be 0..120")
+            if args.action == "join":
+                if not args.name or not args.invitation:
+                    parser.error("join requires --name and --invitation")
+                status, reply = send(args.address, seed, "POST", "/pxm1/pair/begin", json.dumps({"name": args.name, "invitation": args.invitation}).encode(), "pair")
+                if status != 200:
+                    return show(status, reply)
+            until = time.monotonic() + (args.wait_seconds if args.action == "join" else 0)
+            while True:
+                status, reply = send(args.address, seed, "POST", "/pxm1/pair/status", b"{}", "pair")
+                result = json.loads(reply).get("result", {})
+                if status != 200 or result.get("admitted") or time.monotonic() >= until:
+                    break
+                time.sleep(2)
+            if result.get("admitted"):
+                fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(result["session"])
+            else:
+                print("Human approval pending. If this turn ends, ask the user to resume you, then run multi status with the same key.")
+            return show(status, reply)
+        if args.action in {"pair", "begin", "prove", "resume"}:
+            if args.action in {"pair", "begin"}:
+                if not args.name:
+                    parser.error("multi pair/begin requires --name")
+                status, reply = send(args.address, seed, "POST", "/pxm1/pair/begin", json.dumps({"name": args.name}).encode(), "pair")
+                if status != 200:
+                    return show(status, reply)
+                if args.action == "begin":
+                    return show(status, reply)
+                code = input("Private code shown on the local orchestrator (only for this key): ").strip()
+                route, payload = "pair/prove", {"code": code}
+            elif args.action == "prove":
+                route = "pair/prove"
+            else:
+                route = "pair/resume"
+            status, reply = send(args.address, seed, "POST", "/pxm1/" + route, json.dumps(payload).encode(), "pair")
+            if status == 200:
+                session = json.loads(reply)["result"]["session"]
+                fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(session)
+            return show(status, reply)
+        session = args.session
+        if not session:
+            with open(state_path, encoding="utf-8") as handle:
+                session = handle.read().strip()
+        status, reply = send(args.address, seed, "POST", "/pxm1/" + args.action, json.dumps(payload, ensure_ascii=True).encode(), session)
+        return show(status, reply)
+
+    if args.verb == "browser":
+        if args.keep_open:
+            if args.wait or args.plan:
+                parser.error("--keep-open returns the job id; use host input --wait for subsequent turns, not --plan/--wait here")
+            args.args_json = json.dumps([args.script, "--session"] + (["--visible"] if args.visible else []))
+        else:
+            if not args.plan:
+                parser.error("browser requires --plan or --keep-open")
+            try:
+                with open(args.plan, encoding="utf-8-sig") as source:
+                    plan = json.load(source)
+            except (OSError, ValueError):
+                parser.error("cannot read the local JSON plan")
+            if args.visible:
+                plan["visible"] = True
+            compact = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
+            if len(compact.encode()) > 4096:
+                parser.error("plan exceeds the host per-argument limit of 4096 bytes")
+            args.args_json = json.dumps([args.script, compact])
+        args.verb, args.action, args.program = "host", "exec", args.node
+        args.interactive = args.keep_open
+        args.explain = "Owned temporary browser; no personal profile; lease/cancel closes its job. Inspect assertions, not just exit status."
+
 
     if args.verb == "keygen":
         seed = os.urandom(32)
-        with open(args.key, "w", encoding="utf-8") as handle:
+        fd = os.open(args.key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(base64.b64encode(seed).decode() + "\n")
         try:
             os.chmod(args.key, 0o600)
@@ -310,6 +451,127 @@ def main(argv):
         print("paired; session %s kept in %s" % (session, session_path(args.key)))
         return show(status, text)
 
+    if args.verb == "host":
+        args.method = "GET" if args.action in ("status", "mission") else "POST"
+        args.path = "/px1/host/" + args.action
+        args.body = b""
+        if args.action == "exec":
+            if not args.program or not args.cwd or not args.explain:
+                parser.error("host exec requires --program, --cwd and --explain")
+            try:
+                arguments = json.loads(args.args_json)
+            except ValueError:
+                parser.error("--args-json must be a JSON array of strings")
+            if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+                parser.error("--args-json must be a JSON array of strings")
+            args.body = json.dumps({"program": args.program, "cwd": args.cwd, "args": arguments,
+                                    "timeout_ms": args.timeout_ms, "privilege": "user", "explain": args.explain, "interactive": args.interactive}).encode()
+        if args.action == "input":
+            if not args.job or bool(args.input_json) == bool(args.input_file):
+                parser.error("host input requires --job and exactly one of --input-json / --input-file")
+            try:
+                if args.input_file:
+                    with open(args.input_file, encoding="utf-8-sig") as source:
+                        message = json.load(source)
+                else:
+                    message = json.loads(args.input_json)
+            except (OSError, ValueError):
+                parser.error("cannot read the JSON input request")
+            args.body = json.dumps({"job": args.job, "text": json.dumps(message, separators=(",", ":"))}).encode()
+            if args.wait and (not isinstance(message, dict) or type(message.get("id")) is not int):
+                parser.error("--wait for worker input requires an integer correlation id")
+        status, text = ask(args)
+        if args.action == "input" and args.wait and status == 202:
+            args.method, args.path, args.body = "GET", "/px1/host/status", b""
+            deadline = time.monotonic() + args.timeout_ms / 1000 + 10
+            while time.monotonic() < deadline:
+                status, text = ask(args)
+                if status != 200:
+                    return show(status, text)
+                job = json.loads(text).get("result", {}).get("job") or {}
+                if job.get("id") != args.job:
+                    sys.exit("interactive job changed; no response verified")
+                for line in job.get("stdout", "").splitlines():
+                    try:
+                        reply = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(reply, dict) and reply.get("id") == message["id"]:
+                        show(200, json.dumps(reply))
+                        return 0 if reply.get("ok") is True else 1
+                if job.get("state") == "finished":
+                    sys.exit("worker finished without the requested response; inspect status, never blindly replay the input")
+                time.sleep(0.25)
+            sys.exit("response timeout; input may have taken effect; inspect status before any retry")
+        if args.action == "exec" and args.wait and status == 200:
+            job_id = json.loads(text)["result"]["job"]
+            args.method, args.path, args.body = "GET", "/px1/host/status", b""
+            deadline = time.monotonic() + args.timeout_ms / 1000 + 10
+            while time.monotonic() < deadline:
+                status, text = ask(args)
+                if status != 200:
+                    return show(status, text)
+                job = json.loads(text).get("result", {}).get("job", {})
+                if job.get("id") != job_id:
+                    sys.exit("job result was replaced; cannot verify this mission")
+                if job.get("state") == "finished":
+                    show(status, text)
+                    return 0 if job.get("code") == 0 and not job.get("cancelled") and not job.get("timed_out") else 1
+                time.sleep(0.25)
+            sys.exit("polling deadline reached; inspect host status or cancel; no success claimed")
+        return show(status, text)
+    if args.verb == "desktop":
+        args.method, args.path = "POST", "/px1/host/desktop"
+        body = {"action": args.action}
+        if args.expected_window is not None:
+            body["expected_window"] = args.expected_window
+        if args.action in ("move", "click", "right_click", "double_click", "region"):
+            if args.x is None or args.y is None:
+                parser.error("move/click requires --x and --y in original virtual-screen coordinates")
+            body.update(x=args.x, y=args.y)
+        if args.action == "region":
+            if args.width is None or args.height is None:
+                parser.error("region requires --width and --height")
+            body.update(width=args.width, height=args.height)
+        if args.action in ("focus", "accessibility", "accessibility_invoke"):
+            if not args.window:
+                parser.error("focus requires --window from a recent windows observation")
+            body["window"] = args.window
+        if args.action == "accessibility_invoke":
+            try:
+                body["runtime_id"] = json.loads(args.runtime_id or "null")
+            except ValueError:
+                parser.error("--runtime-id must be an integer JSON array from UIA observation")
+        if args.action == "scroll":
+            if not args.delta:
+                parser.error("scroll requires nonzero --delta (120 units per notch)")
+            body["delta"] = args.delta
+        if args.action == "shortcut":
+            if not args.keys:
+                parser.error("shortcut requires --keys, e.g. ctrl+l")
+            body["keys"] = args.keys
+        if args.action == "text":
+            if not args.text:
+                parser.error("text requires --text")
+            body["text"] = args.text
+        if args.action == "key":
+            if not args.press:
+                parser.error("key requires --press")
+            body["key"] = args.press
+        if args.output and args.action not in ("capture", "region"):
+            parser.error("--output is only valid for capture")
+        args.body = json.dumps(body).encode()
+        status, text = ask(args)
+        if status == 200 and args.output:
+            result = json.loads(text)
+            capture = result["result"]["capture"]
+            image = base64.b64decode(capture.pop("base64"), validate=True)
+            # Exclusive creation avoids accidentally replacing a local file.
+            with open(args.output, "xb") as output:
+                output.write(image)
+            capture["saved_to"] = args.output
+            text = json.dumps(result)
+        return show(status, text)
     if args.verb == "hello":
         args.body = b""
         args.method = "GET"

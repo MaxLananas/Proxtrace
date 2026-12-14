@@ -1,3 +1,7 @@
+> Évolution produit ultérieure : [PRODUCT-LAB.md](PRODUCT-LAB.md) décrit maintenant assistant, tableau de bord, carnet de preuves, bureau enrichi et navigateur Playwright optionnel. [PRODUCT-VALIDATION.md](PRODUCT-VALIDATION.md) contient la validation actuelle. Les limites « pas de DOM navigateur » ci-dessous concernent le binaire Rust seul et la tranche historique.
+
+> Mise à jour accès PC : profils temporisés `full` automatique / `supervised` réglable et appels bureau Windows désormais implémentés. Les descriptions antérieures « toujours demander » concernent le mode historique, pas `full`. Contrat actuel : [HOST-EXECUTION.md](HOST-EXECUTION.md). UAC non implémenté.
+
 # Architecture
 
 Proxtrace is a Windows program that opens **one folder** on one machine to **one agent at a time**, and writes down
@@ -151,3 +155,14 @@ It is not the specification. `spec/PROXTRACE-SPEC.md` is, section by section, in
 (shell execution was refused for four releases and then built, deliberately: §8.1 and §8.2zzb). Where this page and
 the spec disagree, the spec has the reasoning and the code has the truth — and a difference between them is a bug,
 not a style choice.
+
+## Explicit session-scoped host execution
+
+The optional `host-exec-v1` extension is a separate authority, disabled by default and never persisted in workspace
+policy. It deliberately does not widen the filesystem jail. `crates/server/src/host.rs` tracks the grant generation,
+one asynchronous job and its volatile bounded result. `crates/platform/src/controlled.rs` owns the process and its
+Windows Job Object; creation is suspended until attachment. A revocation invalidates queued approvals as well as
+requesting cancellation. Every launch always asks, independently of the existing tool auto/ask/deny rows.
+The kernel still checks admitted state, charges the budget and flushes an intent record before spawn. Completion
+records omit arguments and output; a failed completion audit is signaled in the result. Neither this capability nor
+the older shell tools are a Windows sandbox. See [the complete execution contract](HOST-EXECUTION.md).

@@ -42,9 +42,26 @@ if ($FakeExes) {
     foreach ($tool in $tools) { Copy-Item (Join-Path $From "$tool.exe") $Dist }
 }
 
+# Complete Windows builds include the runtime, never a dependency on system Python.
+if (-not $FakeExes) {
+    $runtime = 'target/multi-runtime/proxtrace-multi'
+    if (-not (Test-Path (Join-Path $runtime 'proxtrace-multi.exe'))) {
+        throw 'Missing autonomous multi-agent runtime. Run spec/tools/build-multi.ps1 before packaging.'
+    }
+    Copy-Item -Recurse $runtime (Join-Path $Dist 'multi-agent')
+}
+
 # The agent's side, in the same archive: a working client, so connecting is a command rather than an essay. `proxtrace
 # guide` explains the same protocol in prose, and the two name each other.
-Copy-Item 'clients/proxtrace_agent.py' $Dist
+foreach ($client in @('proxtrace_agent.py', 'proxtrace_multi.py', 'requirements-multi.txt')) {
+    Copy-Item (Join-Path 'clients' $client) $Dist
+}
+# Optional browser source only: never bundle node_modules, caches, browser profiles or binaries.
+$browserDist = Join-Path $Dist 'integrations/browser'
+New-Item -ItemType Directory -Force $browserDist | Out-Null
+foreach ($file in @('mission.mjs', 'mission.test.mjs', 'package.json', 'package-lock.json')) {
+    Copy-Item (Join-Path 'integrations/browser' $file) $browserDist
+}
 
 # The documents, in the download as well as in the repository. Somebody whose antivirus lit up should not have to find
 # the source to read what this program does with their machine.

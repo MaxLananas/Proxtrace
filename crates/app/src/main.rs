@@ -19,6 +19,7 @@
 
 mod approval;
 mod config;
+mod conversation;
 mod feed;
 mod fetch;
 mod guide;
@@ -85,6 +86,15 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
                       app would find: the one it installed, or a cloudflared already on your path
     --port N          the loopback port to answer on, 0 to let the system choose
     --tool PATH       a tool to offer the agent, repeatable
+
+proxtrace multi
+    Open the guided Multi-agents interface (also available from the main folder picker).
+    The complete Windows archive includes its runtime; no Python setup is required.
+
+proxtrace multi --workspace DIR --state ABSOLUTE_PRIVATE_SQLITE --accept-private-state [--port N]
+    Optional multi-agent terminal scheduler (Python 3.10+, cryptography, blake3). Separate pairing,
+    permissions and /pxm1 protocol; folder-only read/create. No shared desktop/browser/commands.
+    PROXTRACE_PYTHON chooses a local Python interpreter. See docs/MULTI-AGENTS.md.
 
 proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...] [--no-ignore PATTERN ...]
                  [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
@@ -218,6 +228,8 @@ fn main() {
         Some(flag) if flag.starts_with('-') => finish(open_command(&args)),
         Some("open") => finish(open_command(&args[1..])),
         Some("serve") => finish(serve_command(&args[1..])),
+        Some("multi") => finish(if args.len() == 1 { multi_ui_command(&[]) } else { multi_command(&args[1..]) }),
+        Some("multi-ui") => finish(multi_ui_command(&args[1..])),
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(&args[1..]),
@@ -294,6 +306,13 @@ fn launcher() -> i32 {
             return 1;
         }
         match picking.choice() {
+            Some(launch::Choice::Multi) => {
+                if let Err(reason) = multi_ui_command(&[]) {
+                    eprintln!("{}", reason);
+                    println!("Appuyez sur Entree pour revenir a Proxtrace.");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                }
+            }
             Some(launch::Choice::Open(folder)) => {
                 let args = vec!["--workspace".to_string(), folder.display().to_string()];
                 // A folder that fails to open is a sentence and another turn of the list, not the end of the program.
@@ -308,6 +327,55 @@ fn launcher() -> i32 {
             _ => return 0,
         }
     }
+}
+
+/// Optional bundled control plane; no interpreter installation in the complete Windows archive.
+fn multi_ui_command(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() && args != ["--self-test"] {
+        return Err("Multi-agents s'ouvre depuis l'ecran principal, sans parametres techniques.".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let parent = exe.parent().unwrap_or(Path::new("."));
+    let bundled = parent.join("multi-agent").join("proxtrace-multi.exe");
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+    let settings = settings::load_settings(&dir).unwrap_or_default();
+    let helper = settings.helper.or_else(|| match fetch::status(&dir) {
+        fetch::Helper::Installed { path, .. } | fetch::Helper::OnPath { path } => Some(path),
+        fetch::Helper::None => None,
+    });
+    let mut command = if bundled.is_file() {
+        std::process::Command::new(bundled)
+    } else if let Some(python) = std::env::var_os("PROXTRACE_PYTHON") {
+        let mut command = std::process::Command::new(python);
+        let script = parent.join("proxtrace_multi_ui.py");
+        command.arg(if script.is_file() { script } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/proxtrace_multi_ui.py")
+        });
+        command
+    } else {
+        return Err("Le composant Multi-agents manque. Telechargez et extrayez l'archive Windows complete de cette version (pas le fichier proxtrace.exe seul), puis relancez Proxtrace. Aucun Python a installer avec cette archive.".into());
+    };
+    command.args(args).arg("--app-dir").arg(dir).arg("--proxtrace-exe").arg(&exe);
+    if let Some(helper) = helper { command.arg("--helper").arg(helper); }
+    let status = command.status().map_err(|e| format!("Impossible d'ouvrir Multi-agents : {e}. Reextrayez l'archive complete sans desactiver vos protections."))?;
+    if status.success() { Ok(()) } else { Err(format!("Multi-agents s'est ferme ({status}). Vos missions enregistrees restent sur ce PC.")) }
+}
+
+/// The optional scheduler has its own authority domain; never lends the legacy host lease.
+fn multi_command(args: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundled = exe.parent().unwrap_or(Path::new(".")).join("proxtrace_multi.py");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/proxtrace_multi.py");
+    let script = if bundled.is_file() { bundled } else { source };
+    if !script.is_file() {
+        return Err("multi-agent scheduler source missing; use the full archive or source checkout (docs/MULTI-AGENTS.md)".into());
+    }
+    // A local interpreter selected by the human, never a remote request or a shell command string.
+    let python = std::env::var_os("PROXTRACE_PYTHON").unwrap_or_else(|| "python".into());
+    let status = std::process::Command::new(python).arg(script).args(args).status()
+        .map_err(|e| format!("Python 3.10+ and multi-agent dependencies required: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("multi-agent scheduler exited {status}")) }
 }
 
 fn finish(outcome: Result<(), String>) -> i32 {
@@ -863,7 +931,8 @@ fn open_command(args: &[String]) -> Result<(), String> {
     if let Some(first) = built.lines.first() {
         let _ = first;
     }
-    let outcome = proxtrace_screen::run(&mut built.live, live::tick_period());
+    let outcome = proxtrace_screen::run_panel(
+        &mut conversation::Conversation::new(&mut built.live), live::tick_period());
     // Whatever happened, the tunnel goes with the window. A session nobody is watching is a session nobody is
     // guarding, and the whole promise of this app is that it stops when you close it.
     built.live.stop();

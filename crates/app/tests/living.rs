@@ -9,7 +9,7 @@
 
 #![cfg(unix)]
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -54,6 +54,8 @@ fn watch_at(name: &str, lines: u16, keys: &[&str], extra: &[&str]) -> (String, b
         command.push_str(argument);
     }
 
+    // An obsolete key sequence must fail in bounded time, not hang CI forever.
+    let command = format!("timeout 15s env {}", command);
     let mut child = Command::new("script")
         .arg("-qec")
         .arg(&command)
@@ -64,7 +66,18 @@ fn watch_at(name: &str, lines: u16, keys: &[&str], extra: &[&str]) -> (String, b
         .spawn()
         .expect("script should start");
 
+    // Drain while typing. A full PTY output pipe otherwise freezes redraws and
+    // batches all queued keys into a single tick, hiding intermediate panels.
+    let mut stdout = child.stdout.take().expect("stdout");
+    let mut stderr = child.stderr.take().expect("stderr");
+    let out = std::thread::spawn(move || { let mut bytes = Vec::new(); stdout.read_to_end(&mut bytes).unwrap(); bytes });
+    let err = std::thread::spawn(move || { let mut bytes = Vec::new(); stderr.read_to_end(&mut bytes).unwrap(); bytes });
     let mut stdin = child.stdin.take().expect("stdin");
+    // These tests exercise the retained panels, not the conversation editor where
+    // numbers and q are ordinary text. Enter the panels explicitly first.
+    std::thread::sleep(Duration::from_millis(350));
+    let _ = stdin.write_all(b"/panels\r");
+    let _ = stdin.flush();
     for key in keys {
         std::thread::sleep(Duration::from_millis(350));
         let _ = stdin.write_all(key.as_bytes());
@@ -72,12 +85,12 @@ fn watch_at(name: &str, lines: u16, keys: &[&str], extra: &[&str]) -> (String, b
     }
     drop(stdin);
 
-    let output = child.wait_with_output().expect("script should finish");
-    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    let status = child.wait().expect("script should finish");
+    let mut text = String::from_utf8_lossy(&out.join().unwrap()).to_string();
+    text.push_str(&String::from_utf8_lossy(&err.join().unwrap()));
     // A run that never quits is a failure worth seeing rather than a hang worth waiting for.
     let _ = Path::new("/dev/null");
-    (text, output.status.success())
+    (text, status.success())
 }
 
 #[test]
@@ -94,7 +107,7 @@ fn the_window_draws_the_session_and_the_keys_move_between_tabs() {
     for tab in ["Session", "Policy", "Tools", "Settings"] {
         assert!(text.contains(tab), "the {} tab was not drawn:\n{}", tab, text);
     }
-    assert!(text.contains("Q quit"), "the keys were not drawn:\n{}", text);
+    assert!(text.contains("/help"), "the conversation help shortcut was not drawn:\n{}", text);
 
     // And each tab has a body of its own, drawn when its key was pressed. Policy and Settings are drawn as vertical
     // sections, so the three names down the left are there even for the rows the body is not showing.
