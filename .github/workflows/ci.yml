@@ -109,7 +109,11 @@ jobs:
 
       - name: full Windows archive with autonomous multi-agent component
         shell: pwsh
-        run: ./spec/tools/stage-archive.ps1 -From target/debug -Name proxtrace-multi-agents-windows
+        run: |
+          ./spec/tools/stage-archive.ps1 -From target/debug -Name proxtrace-multi-agents-windows
+          $env:PROXTRACE_APP_DIR = Join-Path $env:RUNNER_TEMP ('multi-launch-' + [Guid]::NewGuid().ToString('N'))
+          & ./dist/proxtrace.exe multi-ui --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Main executable failed to launch its packaged multi-agent runtime.' }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

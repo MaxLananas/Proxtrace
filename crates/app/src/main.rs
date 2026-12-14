@@ -228,8 +228,8 @@ fn main() {
         Some(flag) if flag.starts_with('-') => finish(open_command(&args)),
         Some("open") => finish(open_command(&args[1..])),
         Some("serve") => finish(serve_command(&args[1..])),
-        Some("multi") => finish(if args.len() == 1 { multi_ui_command() } else { multi_command(&args[1..]) }),
-        Some("multi-ui") => finish(multi_ui_command()),
+        Some("multi") => finish(if args.len() == 1 { multi_ui_command(&[]) } else { multi_command(&args[1..]) }),
+        Some("multi-ui") => finish(multi_ui_command(&args[1..])),
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(&args[1..]),
@@ -307,7 +307,7 @@ fn launcher() -> i32 {
         }
         match picking.choice() {
             Some(launch::Choice::Multi) => {
-                if let Err(reason) = multi_ui_command() {
+                if let Err(reason) = multi_ui_command(&[]) {
                     eprintln!("{}", reason);
                     println!("Appuyez sur Entree pour revenir a Proxtrace.");
                     let _ = std::io::stdin().read_line(&mut String::new());
@@ -330,7 +330,10 @@ fn launcher() -> i32 {
 }
 
 /// Optional bundled control plane; no interpreter installation in the complete Windows archive.
-fn multi_ui_command() -> Result<(), String> {
+fn multi_ui_command(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() && args != ["--self-test"] {
+        return Err("Multi-agents s'ouvre depuis l'ecran principal, sans parametres techniques.".into());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let parent = exe.parent().unwrap_or(Path::new("."));
     let bundled = parent.join("multi-agent").join("proxtrace-multi.exe");
@@ -353,7 +356,7 @@ fn multi_ui_command() -> Result<(), String> {
     } else {
         return Err("Le composant Multi-agents manque. Telechargez et extrayez l'archive Windows complete de cette version (pas le fichier proxtrace.exe seul), puis relancez Proxtrace. Aucun Python a installer avec cette archive.".into());
     };
-    command.arg("--app-dir").arg(dir).arg("--proxtrace-exe").arg(&exe);
+    command.args(args).arg("--app-dir").arg(dir).arg("--proxtrace-exe").arg(&exe);
     if let Some(helper) = helper { command.arg("--helper").arg(helper); }
     let status = command.status().map_err(|e| format!("Impossible d'ouvrir Multi-agents : {e}. Reextrayez l'archive complete sans desactiver vos protections."))?;
     if status.success() { Ok(()) } else { Err(format!("Multi-agents s'est ferme ({status}). Vos missions enregistrees restent sur ce PC.")) }
