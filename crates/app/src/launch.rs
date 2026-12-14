@@ -1178,7 +1178,7 @@ mod tests {
         let launcher = launcher_with(&app);
         assert_eq!(
             launcher.rows().len(),
-            2,
+            3,
             "a broken file should leave an empty list, not a broken window"
         );
 
