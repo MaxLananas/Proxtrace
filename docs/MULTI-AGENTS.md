@@ -1,3 +1,5 @@
+> **Pour utiliser Proxtrace sans programmer, suivez le [parcours guidé Windows](MULTI-AGENTS-SIMPLE.md).** Le guide ci-dessous décrit le mode expert historique, toujours disponible avec ses paramètres explicites.
+
 # Proxtrace multi-agents : tranche réellement exécutable
 
 ## 1. Diagnostic de l’existant (avant cette tranche)

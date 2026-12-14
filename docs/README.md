@@ -1,3 +1,6 @@
+* [Multi-agents sans programmation](MULTI-AGENTS-SIMPLE.md) : installer l’archive complète, inviter des agents et créer une mission par formulaires.
+* [Validation du parcours guidé](MULTI-AGENTS-SIMPLE-VALIDATION.md).
+
 # Multi-agents
 
 * [Guide opérationnel multi-agents](MULTI-AGENTS.md) : architecture, appairages séparés, mission complète, commandes terminal et limites Arena.

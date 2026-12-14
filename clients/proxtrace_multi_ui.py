@@ -68,6 +68,7 @@ class Application:
         self.process = None
         self.public_url = None
         self.tunnel_state = 'non_demarre'
+        self.tunnel_started_at = None
         self.installing = False
         self.error = None
         self.done = threading.Event()
@@ -125,6 +126,7 @@ class Application:
             return
         self.public_url = None
         self.tunnel_state = 'connexion'
+        self.tunnel_started_at = time.monotonic()
         try:
             self.process = subprocess.Popen([helper, 'tunnel', '--url', 'http://127.0.0.1:%d' % self.worker.server_port,
                                              '--no-autoupdate'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -216,7 +218,8 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                 data.update(folder=str(self.board.root), storage=str(self.state_path))
         else:
             data = {'agents': [], 'tasks': [], 'missions': [], 'messages': [], 'pending': [], 'locks': [], 'timeline': []}
-        data.update(open=self.board is not None, tunnel=self.tunnel_state, public_url=self.public_url,
+        state = 'connexion_lente' if self.tunnel_state == 'connexion' and self.tunnel_started_at and time.monotonic() - self.tunnel_started_at > 60 else self.tunnel_state
+        data.update(open=self.board is not None, tunnel=state, public_url=self.public_url,
                     installing=self.installing, error=self.error, elevated=not standard_user())
         return data
 
@@ -232,6 +235,19 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                 require(payload.get('consent') is True, 'Confirmez le telechargement du composant Cloudflare.', 400)
                 return self.install_helper()
             if action == 'tunnel':
+                if self.process:
+                    process, self.process = self.process, None
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                    if process.stderr:
+                        process.stderr.close()
+                if self.board:
+                    self.board.invitations.clear()
                 self.start_tunnel()
                 return self.snapshot()
             if action == 'quit':
