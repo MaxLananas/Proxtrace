@@ -10,7 +10,7 @@ Première tranche exécutable : `7b0b90a`, [CI 49261441329](https://github.com/M
 
 Commande : `.venv/bin/python -m unittest discover -s clients -p 'test_*.py' -v`.
 
-Dernier résultat local : **19 tests réussis**, dont neuf préexistants de construction/attente du client et dix scénarios multi-agents. Les scénarios utilisent SQLite sur disque, sockets HTTP et signatures Ed25519 réelles, pas des réponses de serveur simulées. Le temps est injectable uniquement pour rendre les expirations déterministes, sans attendre des minutes. Les tests ne constituent donc pas une mesure de latence réelle.
+Dernier résultat local : **22 tests réussis**, dont neuf préexistants de construction/attente du client et treize scénarios multi-agents. Les scénarios utilisent SQLite sur disque, sockets HTTP et signatures Ed25519 réelles, pas des réponses de serveur simulées. Le temps est injectable uniquement pour rendre les expirations déterministes, sans attendre des minutes. Les tests ne constituent donc pas une mesure de latence réelle.
 
 | Scénario multi-agents | Ce qui est effectivement vérifié |
 |---|---|
@@ -23,6 +23,9 @@ Dernier résultat local : **19 tests réussis**, dont neuf préexistants de cons
 | Permissions et fichiers | Mauvaise identité/tentative/ressource refusée, lecture réelle, create-only, traversée refusée, contenu préexistant conservé, collision d’opération refusée, permission read seule insuffisante pour create |
 | Messages et fencing | Même message_id même reçu, contenu divergent refusé, un seul message enregistré ; ancienne tentative ne peut pas écrire après réattribution |
 | Dépendances et coordination | Enfant bloqué avant résultat parent, résultats transmis, cycle refusé ; coordinateur avec permission propose sans appliquer, autre agent refusé ; mailboxes séparées, curseur relisible, résultat failed conservé, acceptation refusée si échec |
+| Console guidée et validation atomique | Wizard clavier deux tâches, dépendances effectives, plans malformés refusés sans mission partielle |
+| Exclusion croisée | Réservation workspace contre fichier individuel, identité de ressource insensible à la casse |
+| Création incertaine | Intent persistant sans reçu : aucun effet/rejeu automatique, erreur explicite à l’agent |
 | Auth et reprises | Corps altéré/session incorrecte/nonce rejoué refusés ; expiration d’un grant n’arrête pas le second ; mauvaises preuves bornées ; réouverture de la même SQLite interrompt le travail, renouvelle session et efface les grants ; resume ne redonne aucune permission ; stop annule et libère |
 
 ## Problèmes corrigés pendant la tranche

@@ -67,11 +67,13 @@ class Board:
     SQLite persists task payloads/results, never private keys, codes or live grants.
     An interrupted attempt is not silently retried. Every boot rotates the session.
     """
-    def __init__(self, workspace, state, clock=time.time):
+    def __init__(self, workspace, state, clock=None):
         self.root = Path(workspace).resolve(strict=True)
         require(self.root.is_dir(), 'workspace_not_directory', 400)
         self.lock = threading.RLock()
-        self.clock = clock
+        offset = time.time() - time.monotonic()
+        self.clock = clock if clock is not None else lambda: time.monotonic() + offset
+        self.wall_clock = clock if clock is not None else time.time
         self.session = uid()
         self.pending, self.nonces, self.grants, self.seen = {}, {}, {}, {}
         self.coordinator = None
@@ -187,7 +189,7 @@ class Board:
         require(isinstance(plan, dict), 'invalid_plan', 400)
         objective, context = text(plan.get('objective')), text(plan.get('context', '(none)'), 16000)
         definitions = plan.get('tasks')
-        require(isinstance(definitions, list) and 1 <= len(definitions) <= 128, 'invalid_tasks', 400)
+        require(isinstance(definitions, list) and 1 <= len(definitions) <= 128 and all(isinstance(d, dict) for d in definitions), 'invalid_tasks', 400)
         require(self.db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0] + len(definitions) <= 2000, 'task_limit')
         ids = [text(d.get('id'), 80) for d in definitions]
         require(len(ids) == len(set(ids)), 'duplicate_task_id', 400)
@@ -195,12 +197,13 @@ class Board:
         for d in definitions:
             title = text(d.get('title'))
             assigned = d.get('agent')
+            require(assigned is None or isinstance(assigned, str), 'invalid_assignment', 400)
             if assigned:
                 self.one('SELECT id FROM agents WHERE id=? AND revoked=0', (assigned,))
             deps = d.get('depends', [])
             require(isinstance(deps, list) and all(x in ids and x != d['id'] for x in deps), 'invalid_dependencies', 400)
             parent = d.get('parent')
-            require(parent is None or parent in deps, 'parent_must_be_dependency', 400)
+            require(parent is None or isinstance(parent, str) and parent in deps, 'parent_must_be_dependency', 400)
             resources = d.get('resources', [])
             require(isinstance(resources, list) and len(resources) <= 32, 'invalid_resources', 400)
             for resource in resources:
@@ -386,7 +389,11 @@ class Board:
     def summary(self, mission):
         detail = self.one('SELECT * FROM missions WHERE id=?', (mission,))
         tasks = self.rows('SELECT id,title,owner,status,attempt,result,error FROM tasks WHERE mission=?', (mission,))
-        return {'mission': detail, 'results': tasks, 'all_results_received': bool(tasks) and all(t['status'] in {'done', 'failed'} and t['result'] is not None for t in tasks),
+        deliveries = self.rows("SELECT a.agent,a.task,o.attempt,o.id,o.state,o.result FROM operations o JOIN attempts a ON o.attempt=a.id JOIN tasks t ON a.task=t.id WHERE t.mission=?", (mission,))
+        for delivery in deliveries:
+            delivery['receipt'] = json.loads(delivery.pop('result')) if delivery['result'] else None
+        return {'mission': detail, 'results': tasks, 'deliverables': deliveries,
+                'deliverable_hashes_are_creation_time_only': True, 'all_results_received': bool(tasks) and all(t['status'] in {'done', 'failed'} and t['result'] is not None for t in tasks),
                 'all_tasks_successful': bool(tasks) and all(t['status'] == 'done' for t in tasks),
                 'verified': detail['status'] == 'verified',
                 'synthesis': 'Deterministic collection of received results; not AI synthesis or independent verification.'}
@@ -399,7 +406,7 @@ class Board:
             ts = int(headers['x-px-ts'])
             nonce, session = headers['x-px-nonce'], headers['x-px-session']
             require(len(public) == 32 and 16 <= len(nonce) <= 128, 'unauthorized', 401)
-            require(abs(self.clock() * 1000 - ts) <= 60000, 'unauthorized', 401)
+            require(abs(self.wall_clock() * 1000 - ts) <= 60000, 'unauthorized', 401)
             Ed25519PublicKey.from_public_bytes(public).verify(signature, wire.canonical(method, path, body, ts, nonce, session))
         except (KeyError, ValueError, InvalidSignature, TypeError):
             raise Refusal('unauthorized', 401)
@@ -560,7 +567,8 @@ class HttpServer(ThreadingHTTPServer):
             self.slots.release()
 
 
-HELP = '''/agents /tasks /resources /dashboard /agent ID /mission ID /timeline /messages
+HELP = '''/new                       Guided mission creation (no JSON required)
+/agents /tasks /resources /dashboard /agent ID /mission ID /timeline /messages
 /plan ABSOLUTE_JSON_FILE     Create manual mission (or reviewed coordinator plan)
 /grant AGENT read,write,coordinate SECONDS   Local only; empty set: -
 /revoke AGENT               Revoke only this identity, release its attempts
@@ -586,7 +594,8 @@ def local(board, line):
             return data if command == '/dashboard' else data[{'/resources': 'locks'}.get(command, command[1:])]
         if command == '/agent':
             return {'agent': board.one('SELECT id,name,revoked FROM agents WHERE id=?', (rest,)),
-                    'attempts': board.rows('SELECT * FROM attempts WHERE agent=?', (rest,))}
+                    'attempts': board.rows('SELECT * FROM attempts WHERE agent=?', (rest,)),
+                    'deliverables': board.rows('SELECT o.* FROM operations o JOIN attempts a ON o.attempt=a.id WHERE a.agent=?', (rest,))}
         if command in {'/mission', '/summary'}:
             return board.summary(rest)
         if command == '/plan':
@@ -623,6 +632,31 @@ def local(board, line):
         return {'ok': True}
 
 
+def wizard(board):
+    """Human-only wizard; do not hold the server lock while waiting for a keyboard."""
+    objective = input('Mission objective: ')
+    context = input('Shared context (private, persisted): ') or '(none)'
+    count = int(input('Number of tasks (1..16): '))
+    require(1 <= count <= 16, 'invalid_task_count', 400)
+    with board.lock:
+        agents = board.rows('SELECT id,name FROM agents WHERE revoked=0')
+    print(json.dumps({'agents': agents}, ensure_ascii=True, indent=2))
+    tasks = []
+    for index in range(count):
+        print('Task %d' % (index + 1))
+        title = input('  Work and expected result: ')
+        agent = input('  Agent ID (empty = first available): ').strip()
+        deps = input('  Depends on earlier task numbers, comma separated (or empty): ').strip()
+        depends = [str(int(x.strip())) for x in deps.split(',')] if deps else []
+        require(all(1 <= int(x) <= index for x in depends), 'invalid_dependency', 400)
+        print('  Resources: file:relative.txt, workspace, desktop or browser:name. Only file effects supported.')
+        resources = [x.strip() for x in input('  Exclusive resources (comma separated, or empty): ').split(',') if x.strip()]
+        tasks.append({'id': str(index + 1), 'title': title, 'agent': agent or None,
+                      'depends': depends, 'resources': resources})
+    with board.lock:
+        return board.create_mission({'objective': objective, 'context': context, 'tasks': tasks})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', required=True)
@@ -655,7 +689,7 @@ def main():
                 line = input('multi> ')
                 if line.strip() == '/quit':
                     break
-                result = local(board, line)
+                result = wizard(board) if line.strip() == '/new' else local(board, line)
                 # JSON escaping prevents remote text from injecting terminal control sequences.
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             except (Refusal, ValueError, OSError) as error:

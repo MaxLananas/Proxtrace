@@ -13,12 +13,13 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 import uuid
 
 import proxtrace_agent as wire
-from proxtrace_multi import Board, HttpServer, PREFIX, Refusal, local
+from proxtrace_multi import Board, HttpServer, PREFIX, Refusal, local, wizard
 
 
 class MultiTests(unittest.TestCase):
@@ -254,6 +255,44 @@ class MultiTests(unittest.TestCase):
             local(self.board, '/verify ' + mission['mission'])
         with self.assertRaises(Refusal):
             self.plan([{'id': 'a', 'title': 'cycle', 'depends': ['b']}, {'id': 'b', 'title': 'cycle', 'depends': ['a']}])
+
+    def test_guided_terminal_mission_and_malformed_plan_is_atomic(self):
+        self.pair(2)
+        answers = ['Guided mission', 'Shared context', '2', 'First result', self.agents[0], '',
+                   'file:first.txt', 'Check result', self.agents[1], '1', 'file:check.txt']
+        with patch('builtins.input', side_effect=answers), contextlib.redirect_stdout(io.StringIO()):
+            plan = wizard(self.board)
+        self.assertEqual(len(self.board.summary(plan['mission'])['results']), 2)
+        self.assertIsNone(self.call(1, 'claim')[1]['task'])
+        self.assertIsNotNone(self.call(0, 'claim')[1]['task'])
+        before = len(self.board.rows('SELECT id FROM missions'))
+        for tasks in [[None], [{'id': 'a', 'title': 'bad agent', 'agent': []}],
+                      [{'id': 'a', 'title': 'bad path', 'resources': ['file:.git/config']}]]:
+            with self.assertRaises(Refusal):
+                self.plan(tasks)
+        self.assertEqual(len(self.board.rows('SELECT id FROM missions')), before)
+
+    def test_workspace_file_cross_lock_and_case_insensitive_resources(self):
+        self.pair(2)
+        self.plan([{'id': 'a', 'title': 'whole workspace', 'resources': ['workspace']},
+                   {'id': 'b', 'title': 'one file', 'resources': ['file:A.txt']}])
+        self.assertIsNotNone(self.call(0, 'claim')[1]['task'])
+        self.assertIsNone(self.call(1, 'claim')[1]['task'])
+        self.assertTrue(self.board.conflict(['file:a.txt'], ['file:a.txt']))
+        self.assertTrue(self.board.conflict(['file:a.txt'], ['workspace']))
+        self.assertFalse(self.board.conflict(['file:a.txt'], ['file:b.txt']))
+
+    def test_uncertain_file_intent_never_replays_after_partial_effect(self):
+        self.pair(1)
+        self.plan([{'id': 'a', 'title': 'create', 'resources': ['file:a.txt']}])
+        task = self.call(0, 'claim')[1]['task']
+        payload = {'task': task['id'], 'attempt': task['attempt'], 'path': 'a.txt', 'text': 'content', 'operation': 'uncertain-op'}
+        # Model a process death after persistent intent, before confirmed receipt.
+        import hashlib
+        fingerprint = hashlib.sha256(json.dumps([task['attempt'], 'a.txt', 'content']).encode()).hexdigest()
+        self.board.db.execute('INSERT INTO operations VALUES(?,?,?,?,NULL)', ('uncertain-op', task['attempt'], fingerprint, 'uncertain'))
+        self.assertEqual(self.call(0, 'create', payload)[1], 'write_effect_uncertain_do_not_retry')
+        self.assertFalse((self.root / 'a.txt').exists())
 
     def test_auth_replay_tamper_wrong_session_pairing_and_permission_expiry(self):
         self.pair(2)
