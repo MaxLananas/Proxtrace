@@ -10,11 +10,17 @@ Le panneau d’administration écoute uniquement sur 127.0.0.1, un port distinct
 
 Une invitation contient l’URL, un ticket de demande à usage unique valable dix minutes, le SHA-256 du client servi par cette application et les instructions du client. Ni clé privée ni code d’admission. Le ticket ne donne aucun grant. Une demande signée prouve la possession de la clé ; l’utilisateur approuve cette clé dans le panneau, puis le même agent récupère sa session par un appel de statut signé. Les anciens codes begin/prove restent disponibles dans le service expert.
 
-## Tests prévus/exécutables
+## Résultat final vérifié
 
-* Suite Python : 28 tests à ce stade, dont six nouveaux scénarios guidés. Vrais sockets d’administration et d’agents, stockage et fichiers, pas de réponses d’API simulées. Consentement exigé, absence d’accès admin via le port tunnel, Host/Origin/secret, invitations individuelles, données privées absentes des invitations/logs, deux puis sept identités, permissions, révocation ciblée et arrêt.
+Code **`065c6fe`**, [CI 49267662507](https://github.com/MaxLananas/Proxtrace/actions/runs/49267662507) : **quatre jobs réussis** (Linux, Windows, Chromium Windows et archive). **28 tests Python réussis** sur Linux et Windows, plus les tests Rust historiques et le nouveau routage du launcher. Le test Chromium du parcours guidé passe avec le client réellement téléchargé depuis le serveur, pas une copie réservée au dépôt. Le composant Windows relocalisé passe son auto-test, puis le `proxtrace.exe` de l’archive le lance effectivement et repasse le test. Les sept fichiers et leurs résultats sont réellement produits et relus.
+
+L’[archive Windows testée](https://github.com/MaxLananas/Proxtrace/actions/runs/49267662507/artifacts/16741870238) est disponible comme artefact GitHub (environ 20 Mo ; connexion GitHub et durée de conservation applicables). Cette mise à jour documentaire ne change pas le code validé et ne publie pas de release.
+
+## Tests exécutés
+
+* Suite Python : 28 tests, dont six nouveaux scénarios guidés. Vrais sockets d’administration et d’agents, stockage et fichiers, pas de réponses d’API simulées. Consentement exigé, absence d’accès admin via le port tunnel, Host/Origin/secret, invitations individuelles, données privées absentes des invitations/logs, deux puis sept identités, permissions, révocation ciblée et arrêt.
 * Binaire Windows autonome : construit, copié dans un autre dossier puis lancé avec `--self-test`. Ce test n’installe pas Python sur la destination ; le composant utilise ses bibliothèques embarquées. Il lance réellement les deux serveurs, produit et relit sept fichiers, récupère les résultats, révoque et arrête. Il utilise un dossier temporaire synthétique et peut tourner sur le runner élevé ; il **ne prouve pas** un démarrage sous token standard avec choix du dossier Windows.
-* Interface principale Rust : choix Multi-agents testé par raccourci et sélection de ligne ; compilation sans avertissement et tests de régression du launcher.
+* Interface principale Rust : choix Multi-agents testé par raccourci et sélection de ligne ; compilation sans avertissement et tests de régression du launcher. Le vrai binaire principal de l’archive lance aussi son composant embarqué via le diagnostic synthétique, sans dépendre d’un interpréteur système.
 * Chromium Windows : vrai chargement de l’interface, choix de dossier saisi (pas d’automatisation du dialogue natif), consentement, invitations, téléchargement/hash du client, appairage de deux clients indépendants, tâches créées via formulaires, fichiers réellement produits et résultats visibles, révocation et arrêt. Le tunnel de ce test est une substitution locale explicitement synthétique.
 * Package Windows complet : ZIP avec `proxtrace.exe` et `multi-agent/proxtrace-multi.exe` et ses dépendances, produit comme artefact CI téléchargeable. Les releases futures utilisent le même script de fabrication ; aucune release n’est publiée par ces changements.
 
