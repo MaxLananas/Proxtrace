@@ -108,7 +108,7 @@ class Application:
 
     def helper_path(self):
         if self.helper:
-            return self.helper if Path(self.helper).is_file() else None
+            return self.helper if Path(self.helper).is_file() else shutil.which(self.helper)
         installed = self.dir.parent / 'helper' / ('cloudflared.exe' if os.name == 'nt' else 'cloudflared')
         # Same installed destination as the Rust helper (also check app root for old installations).
         for path in [installed, self.dir.parent / ('cloudflared.exe' if os.name == 'nt' else 'cloudflared')]:
@@ -217,6 +217,9 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                 for task in data['tasks']:
                     deps = json.loads(task['deps'])
                     task['blocked'] = task['status'] == 'pending' and any(self.board.one('SELECT status FROM tasks WHERE id=?', (d,))['status'] != 'done' for d in deps)
+                for message in data['messages']:
+                    if message['kind'] == 'proposal_requires_local_apply':
+                        message['applied'] = bool(self.board.rows('SELECT id FROM events WHERE kind=?', ('proposal_applied:' + str(message['id']),)))
                 data.update(folder=str(self.board.root), storage=str(self.state_path))
         else:
             data = {'agents': [], 'tasks': [], 'missions': [], 'messages': [], 'pending': [], 'locks': [], 'timeline': []}
@@ -290,8 +293,7 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                 elif action == 'apply-proposal':
                     proposal = self.board.one("SELECT * FROM messages WHERE id=? AND recipient='local' AND kind='proposal_requires_local_apply'", (payload.get('message'),))
                     require(not self.board.rows("SELECT id FROM events WHERE kind=?", ('proposal_applied:' + str(proposal['id']),)), 'Cette proposition a deja ete appliquee.')
-                    result = self.board.create_mission(json.loads(proposal['body']))
-                    self.board.event('local', result['mission'], '', 'proposal_applied:' + str(proposal['id']))
+                    result = self.board.create_mission(json.loads(proposal['body']), event_kind='proposal_applied:' + str(proposal['id']))
                     return result
                 elif action == 'summary':
                     return self.board.summary(payload.get('mission'))

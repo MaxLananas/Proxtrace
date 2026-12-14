@@ -158,6 +158,7 @@ class GuidedTests(unittest.TestCase):
         self.assertEqual(self.admin_call('apply-proposal', {'message': mid})[0], 200)
         self.assertNotEqual(self.admin_call('apply-proposal', {'message': mid})[0], 200)
         self.assertEqual(len(self.app.board.rows('SELECT id FROM missions')), 1)
+        self.assertTrue(next(m for m in self.admin_call('state')[1]['result']['messages'] if m['id'] == mid)['applied'])
 
 
 if __name__ == '__main__':

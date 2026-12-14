@@ -201,7 +201,7 @@ class Board:
             self.end(task, 'cancelled', 'emergency_stop' if not mission else 'mission_cancelled')
         self.event('local', mission or '', '', 'stop')
 
-    def create_mission(self, plan):
+    def create_mission(self, plan, event_kind=None):
         require(isinstance(plan, dict), 'invalid_plan', 400)
         objective, context = text(plan.get('objective')), text(plan.get('context', '(none)'), 16000)
         definitions = plan.get('tasks')
@@ -254,6 +254,8 @@ class Board:
                                  json.dumps([mapped[x] for x in deps]), json.dumps(resources), 'pending',
                                  None, None, None, None, None))
             self.event('local', mission, '', 'mission_created')
+            if event_kind is not None:
+                self.event('local', mission, '', event_kind)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
