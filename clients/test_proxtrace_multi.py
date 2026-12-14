@@ -115,6 +115,8 @@ class MultiTests(unittest.TestCase):
         self.assertEqual([int((self.root / ('out%d.txt' % n)).read_text()) for n in range(7)], [n*n for n in range(7)])
         summary = self.board.summary(plan['mission'])
         self.assertTrue(summary['all_results_received'])
+        self.assertEqual(len(summary['deliverables']), 7)
+        self.assertTrue(all(d['receipt']['readback_verified'] for d in summary['deliverables']))
         self.assertFalse(summary['verified'])
         local(self.board, '/verify ' + plan['mission'])
         self.assertTrue(self.board.summary(plan['mission'])['verified'])
@@ -222,6 +224,11 @@ class MultiTests(unittest.TestCase):
         self.assertEqual(self.call(0, 'create', dict(req, operation='op-two'))[1], 'file_create_failed_or_uncertain')
         self.assertEqual((self.root / 'a.txt').read_text(), 'private output')
         self.assertEqual(self.call(0, 'read', req)[1]['text'], 'private output')
+        (self.root / 'a.txt').write_bytes(b'windows\r\nlines')
+        exact = self.call(0, 'read', req)[1]
+        self.assertEqual(exact['text'], 'windows\r\nlines')
+        import hashlib
+        self.assertEqual(exact['sha256'], hashlib.sha256(b'windows\r\nlines').hexdigest())
         self.board.grant(self.agents[1], ['read'], 600)
         self.board.reassign(second['id'], self.agents[1])
         second = self.call(1, 'claim')[1]['task']

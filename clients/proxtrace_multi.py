@@ -334,11 +334,14 @@ class Board:
         if not write:
             require(path.is_file() and path.stat().st_size <= 32768, 'not_small_file', 400)
             try:
-                content = path.read_text(encoding='utf-8')
+                with path.open('rb') as handle:
+                    data = handle.read(32769)
+                require(len(data) <= 32768, 'not_small_file', 400)
+                content = data.decode('utf-8')
             except UnicodeError:
                 raise Refusal('not_utf8', 400)
             self.event(agent, task['mission'], task['id'], 'file_read')
-            return {'text': content, 'sha256': hashlib.sha256(content.encode()).hexdigest()}
+            return {'text': content, 'sha256': hashlib.sha256(data).hexdigest()}
         content = text(payload.get('text'), 32768)
         operation = text(payload.get('operation'), 100)
         fingerprint = hashlib.sha256(json.dumps([task['attempt'], relative, content]).encode()).hexdigest()
@@ -360,7 +363,10 @@ class Board:
         except OSError:
             self.event(agent, task['mission'], task['id'], 'file_create_failed_or_uncertain')
             raise Refusal('file_create_failed_or_uncertain')
-        result = {'created': True, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'path': relative}
+        with path.open('rb') as handle:
+            observed = handle.read(32769)
+        require(observed == content.encode('utf-8'), 'file_changed_after_create_effect_uncertain')
+        result = {'created': True, 'readback_verified': True, 'sha256': hashlib.sha256(observed).hexdigest(), 'path': relative}
         self.db.execute("UPDATE operations SET state='done',result=? WHERE id=?", (json.dumps(result), operation))
         self.event(agent, task['mission'], task['id'], 'file_created:' + operation)
         return result
@@ -611,6 +617,7 @@ def local(board, line):
             if rest != 'none':
                 board.one('SELECT id FROM agents WHERE id=? AND revoked=0', (rest,))
             board.coordinator = None if rest == 'none' else rest
+            board.event('local', '', '', 'coordinator_selected:' + rest)
         elif command == '/reassign':
             task, agent = rest.split()
             board.reassign(task, None if agent == 'any' else agent)
@@ -619,7 +626,9 @@ def local(board, line):
         elif command == '/tell':
             agent, body = rest.split(' ', 1)
             board.one('SELECT id FROM agents WHERE id=? AND revoked=0', (agent,))
-            return {'message': board.message('local', agent, '', 'user', body)}
+            mid = board.message('local', agent, '', 'user', body)
+            board.event('local', '', '', 'message:' + str(mid))
+            return {'message': mid}
         elif command == '/verify':
             summary = board.summary(rest)
             require(summary['all_tasks_successful'], 'missing_or_failed_results')

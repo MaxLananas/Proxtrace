@@ -167,7 +167,7 @@ python clients/proxtrace_agent.py multi claim --address https://VOTRE-TUNNEL --k
 
 Côté utilisateur : `/tasks`, `/resources`, `/mission ID`, `/summary ID`. Après lecture réelle des livrables : `/verify ID`. Ce dernier acte enregistre votre acceptation, il ne teste pas magiquement le contenu.
 
-Pour sept : plan identique avec sept premières tâches indépendantes, sorties `analyse-1.md` à `analyse-7.md`, puis une tâche de synthèse dont `depends` liste leurs sept IDs locaux. Répartir les entrées afin de ne pas réclamer le même verrou fichier inutilement. Le test automatisé exécute sept calculs indépendants, crée et relit sept vrais fichiers, puis collecte sept résultats.
+Pour sept : plan identique avec sept premières tâches indépendantes, sorties `analyse-1.md` à `analyse-7.md`, puis une tâche de synthèse dont `depends` liste leurs sept IDs locaux. Répartir les entrées afin de ne pas réclamer le même verrou fichier inutilement. Le test automatisé exécute sept calculs indépendants, crée et relit sept vrais fichiers, puis collecte sept résultats. Chaque création réussie comporte un reçu SHA-256 et un readback exact vérifié ; ce reçu décrit l’instant de création, pas une garantie que personne ne changera ensuite le fichier.
 
 ## 6. Mode assisté, communication et contrôle
 

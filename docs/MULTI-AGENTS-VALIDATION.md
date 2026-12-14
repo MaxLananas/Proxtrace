@@ -4,7 +4,7 @@
 
 Référence avant cette tranche : `d026d8f`, [CI 49181825316](https://github.com/MaxLananas/Proxtrace/actions/runs/49181825316), quatre jobs réussis. Inspection du pairing mono-identité, authentification, chat par polling, Host à job unique avant choix de l’architecture. Aucun changement aux permissions du serveur historique pour « faire passer » plusieurs agents.
 
-Première tranche exécutable : `7b0b90a`, [CI 49261441329](https://github.com/MaxLananas/Proxtrace/actions/runs/49261441329), **quatre jobs réussis** : Linux, Windows, Chromium Windows historique, archive autonome. Les tests Python multi-agents ont été ajoutés aux deux OS ; les tests Rust historiques, la vraie fixture UIA et le navigateur historiques restent exécutés. Leur succès ne signifie pas que `/pxm1/` expose ces contrôleurs.
+Première tranche exécutable : `7b0b90a`, [CI 49261441329](https://github.com/MaxLananas/Proxtrace/actions/runs/49261441329), **quatre jobs réussis** : Linux, Windows, Chromium Windows historique, archive autonome. Les tests Python multi-agents ont été ajoutés aux deux OS ; les tests Rust historiques, la vraie fixture UIA et le navigateur historiques restent exécutés. Leur succès ne signifie pas que `/pxm1/` expose ces contrôleurs. La deuxième tranche `0528c1d` a également passé les quatre jobs dans la [CI 49262196657](https://github.com/MaxLananas/Proxtrace/actions/runs/49262196657).
 
 ## Tests locaux réellement exécutés
 
@@ -14,13 +14,13 @@ Dernier résultat local : **22 tests réussis**, dont neuf préexistants de cons
 
 | Scénario multi-agents | Ce qui est effectivement vérifié |
 |---|---|
-| Deux puis sept identités | Deux appairages distincts, extension à sept, sept clés et codes indépendants, exécution HTTP concurrente de sept tâches affectées, sept fichiers créés et relus, sept résultats reçus, acceptation finale locale |
+| Deux puis sept identités | Deux appairages distincts, extension à sept, sept clés et codes indépendants, exécution HTTP concurrente de sept tâches affectées, sept fichiers créés et relus, reçus/hash et readback enregistrés, sept résultats reçus, acceptation finale locale |
 | Deux processus du client de référence | Deux interpréteurs/processus séparés, clés séparées, hello/claim/result sur deux tâches indépendantes ; pas simplement des objets agents affichés |
 | Client sans stdin | Vrais processus keygen/begin/prove/resume, preuve par fichier, session multi séparée, aucune permission à l’admission, écrasement de clé refusé |
 | Silence et réattribution | Expiration >30 s, pas de retry implicite, réattribution explicite à une autre identité, nouveau token de tentative, ancienne réponse refusée |
 | Révocation ciblée et doublons | Ancienne identité refusée, seconde toujours utilisable ; résultat identique dédupliqué, résultat divergent refusé |
 | Ressources communes | Second claim bloqué pour fichier, workspace, bureau et session browser identiques ; annulation libère. **Bureau/browser : réservations seulement, aucun effet OS exposé.** |
-| Permissions et fichiers | Mauvaise identité/tentative/ressource refusée, lecture réelle, create-only, traversée refusée, contenu préexistant conservé, collision d’opération refusée, permission read seule insuffisante pour create |
+| Permissions et fichiers | Mauvaise identité/tentative/ressource refusée, lecture réelle avec conservation des CRLF/hash des octets, create-only, traversée refusée, contenu préexistant conservé, collision d’opération refusée, permission read seule insuffisante pour create |
 | Messages et fencing | Même message_id même reçu, contenu divergent refusé, un seul message enregistré ; ancienne tentative ne peut pas écrire après réattribution |
 | Dépendances et coordination | Enfant bloqué avant résultat parent, résultats transmis, cycle refusé ; coordinateur avec permission propose sans appliquer, autre agent refusé ; mailboxes séparées, curseur relisible, résultat failed conservé, acceptation refusée si échec |
 | Console guidée et validation atomique | Wizard clavier deux tâches, dépendances effectives, plans malformés refusés sans mission partielle |
