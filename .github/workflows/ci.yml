@@ -162,6 +162,12 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install chromium
+      - name: guided multi-agent UI and independent clients
+        shell: pwsh
+        run: |
+          python -m pip install -r clients/requirements-multi.txt --disable-pip-version-check
+          node --test integrations/browser/multi-ui.test.mjs
+
       - name: real navigation, input, assertions and failure
         working-directory: integrations/browser
         env:
