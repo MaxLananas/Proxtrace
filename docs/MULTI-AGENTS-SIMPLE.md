@@ -4,7 +4,7 @@
 
 ## Installer cette version sur Windows
 
-1. Télécharger **[l’archive Windows complète testée](https://github.com/MaxLananas/Proxtrace/actions/runs/49267662507/artifacts/16741870238)**. Pour les constructions ultérieures, dans l’artefact `proxtrace-multi-agents-windows` de la dernière exécution CI réussie du fork : [ouvrir les téléchargements de test](https://github.com/MaxLananas/Proxtrace/actions/workflows/ci.yml?query=branch%3Aarena%2Fb552d913-proxtrace).
+1. Télécharger **[l’archive Windows complète testée](https://github.com/MaxLananas/Proxtrace/actions/runs/49281131083/artifacts/16749300860)**. Pour les constructions ultérieures, dans l’artefact `proxtrace-multi-agents-windows` de la dernière exécution CI réussie du fork : [ouvrir les téléchargements de test](https://github.com/MaxLananas/Proxtrace/actions/workflows/ci.yml?query=branch%3Aarena%2Fb552d913-proxtrace).
 2. Extraire tous les fichiers : ne pas lancer Proxtrace depuis l’intérieur du ZIP. Garder le dossier `multi-agent` à côté de `proxtrace.exe`. S’il y a un ZIP à l’intérieur du téléchargement GitHub, extraire aussi celui-ci.
 3. Double-cliquer sur `proxtrace.exe`, sans « Exécuter en tant qu’administrateur ».
 4. Sélectionner **Multi-agents**, puis Entrée (ou la touche `m`). L’interface s’ouvre dans le navigateur du PC. Garder la fenêtre Proxtrace ouverte.
