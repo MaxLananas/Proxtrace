@@ -230,6 +230,8 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                     if records:
                         task['checkpoint'] = records[0]
                         task['checkpoint']['content'] = json.loads(task['checkpoint'].pop('body'))
+                    proof = self.board.rows('SELECT at,evidence FROM completion_proofs WHERE attempt=?', (task['attempt'],))
+                    task['output_check'] = {'at': proof[0]['at'], 'count': len(json.loads(proof[0]['evidence']))} if proof else None
                     task['outputs_required'] = json.loads(self.board.one('SELECT outputs FROM task_contracts WHERE task=?', (task['id'],))['outputs'])
                 for message in data['messages']:
                     if message['kind'] == 'proposal_requires_local_apply':
@@ -407,7 +409,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(body)
 

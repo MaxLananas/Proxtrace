@@ -1,22 +1,224 @@
-<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxtrace · Multi-agents</title>
-<link rel="stylesheet" href="/app.css">
-<aside class="rail" aria-label="Navigation principale"><div class="brand"><span class="brand-mark">P</span>PROXTRACE</div><a href="#setup">Ouvrir un espace</a><a href="#agents">Mon équipe</a><a href="#objective">Créer une mission</a><a href="#attention-panel">À reprendre</a><a href="#missions">Résultats</a><div class="footnote">CONÇU POUR LES TOURS ARENA<br>Autorité locale · identités signées<br>Pas de réveil automatique</div></aside>
-<header><div class="eyebrow">Mission control · Arena-first</div><h1>Proxtrace · Multi-agents</h1><p>Plusieurs agents, un dossier de travail, vous gardez le contrôle.</p><p class="muted">Lecture et création de fichiers uniquement. Pas de commandes, navigateur ou bureau partagés. Arena ne réveille pas automatiquement une conversation inactive.</p></header>
-<div id="error" role="alert" hidden></div><p id="notice" role="status" aria-live="polite"></p>
-<section id="setup"><h2>1. Choisissez votre dossier</h2><p>Les agents ne pourront accéder qu’aux fichiers autorisés dans ce dossier. Choisissez un dossier de projet dédié, sans mots de passe ni données inutiles.</p><button id="pick">Choisir un dossier…</button><label>Ou coller le chemin du dossier <input id="folder" type="text" placeholder="C:\Mes projets\Mon site"></label><label><input id="consent" type="checkbox"> J’accepte que Proxtrace conserve sur ce PC les missions, messages, résultats et clés publiques pour retrouver mon travail. Les clés privées restent chez les agents. Les autorisations actives ne sont pas conservées.</label><button id="start">Ouvrir ma session</button></section>
-<div id="session" hidden>
-<div class="metrics" aria-label="État réel de la session"><div class="metric"><span>Agents récemment présents</span><strong id="metric-agents">0</strong></div><div class="metric"><span>Tentatives en cours</span><strong id="metric-running">0</strong></div><div class="metric"><span>Résultats reçus</span><strong id="metric-results">0</strong></div><div class="metric"><span>Tâches à suivre</span><strong id="metric-attention">0</strong></div></div>
-<section id="attention-panel"><div class="eyebrow">Votre prochain geste</div><h2>Reprendre là où l’équipe s’est arrêtée</h2><p>Une fin de tour Arena n’est pas une panne : les agents peuvent maintenant sauvegarder leur contexte et libérer leurs ressources volontairement. Copiez leur briefing pour reprendre.</p><div id="attention"></div></section>
-<section><h2>Votre session</h2><p id="where"></p><p id="connection" role="status"></p><button id="install" hidden>Installer le composant Cloudflare</button><button id="reconnect" class="secondary">Reconnecter</button><button id="add">Ajouter un agent</button><button id="stop" class="danger">Arrêter tous les agents</button><button id="close" class="secondary">Fermer cette session</button><p class="muted">Une invitation par conversation. Autorisez seulement les demandes que vous attendez. Une URL seule n’accorde aucun accès. Après un arrêt ou une fermeture, les fichiers déjà créés restent sur le disque.</p><details><summary>Données conservées sur ce PC</summary><p id="storage"></p><p>Cette base locale contient les textes des missions, messages, résultats et reçus de fichiers. Elle n’est pas chiffrée. Protégez votre compte Windows. Aucune clé privée ni code d’appairage n’y est conservé. Les anciennes missions du mode expert ne sont pas déplacées.</p></details></section>
-<section><h2>2. Demandes de connexion</h2><p class="muted">Une demande reste à approuver pendant cinq minutes. Si elle a expiré, créez une nouvelle invitation et renvoyez-la à cette conversation.</p><div id="pending"></div></section>
-<section><h2>Vos agents</h2><div id="agents" class="grid"></div></section>
-<section><h2>3. Quelle est votre mission ?</h2><div class="template-card"><strong>Un point de départ, pas une IA cachée</strong><p>Préparez une chaîne de tâches éditable : contenu et design en parallèle → site HTML → vérification croisée.</p><button id="website-template" class="secondary">Préparer un site web en équipe</button></div><label>Votre objectif, en français <textarea id="objective" placeholder="Crée un petit site web. Un agent prépare le texte, un autre le design, un troisième vérifie le résultat."></textarea></label><label>Répartition <select id="mode"><option value="manual">Je répartis</option><option value="coordinate">Un agent coordonne</option></select></label><div id="manual"><p>Proxtrace n’a pas de modèle pour comprendre et découper seul votre phrase. Ajoutez les tâches vous-même, ou choisissez un agent coordinateur.</p><div id="drafts"></div><button id="add-task" class="secondary">Ajouter une tâche</button></div><div id="coordinator-box" hidden><label>Agent coordinateur <select id="coordinator"></select></label><p>Autorisez cet agent avec « Lecture, création et coordination ». Il proposera une répartition que vous pourrez relire et approuver. S’il ne travaille plus, copiez son message de relance.</p></div><button id="launch">Lancer la mission</button></section>
-<section><h2>Propositions à approuver</h2><div id="proposals"></div></section>
-<section><h2>Missions et résultats reçus</h2><p>« Résultat reçu » décrit une réponse de l’agent, pas une validation indépendante du contenu. Vous pouvez demander une vérification à un autre agent.</p><label for="task-search">Chercher une tâche</label><div class="toolbar"><input id="task-search" type="search" placeholder="Nom ou objectif…"><select id="task-filter" aria-label="Filtrer les tâches"><option value="all">Toutes les tâches</option><option value="running">En cours</option><option value="paused">En pause Arena</option><option value="pending">En attente</option><option value="done">Résultats reçus</option><option value="attention">À reprendre</option></select></div><progress id="mission-progress" value="0" max="1"></progress><p id="progress-label" class="muted"></p><div id="missions"></div></section>
-<section><h2>Ressources occupées</h2><div id="locks"></div></section>
-<section><h2>Messages et chronologie</h2><div id="messages"></div><details><summary>Voir les dernières actions</summary><div id="timeline"></div></details></section>
-</div>
-<button id="quit" class="secondary">Quitter le mode multi-agents</button>
-<dialog id="copy-dialog"><h2 id="copy-title">Texte à copier</h2><textarea id="copy-text" rows="16" readonly></textarea><p id="copy-hint"></p><button id="copy">Copier le texte</button><button id="copy-close" class="secondary">Fermer</button></dialog>
-<dialog id="review"><h2>Répartition proposée — à relire</h2><div id="review-body"></div><p>Vérifiez les tâches, les agents et les fichiers avant d’autoriser ce plan. Les messages d’agents ne sont jamais des autorisations de modifier les permissions.</p><button id="apply">Approuver la répartition</button><button id="review-close" class="secondary">Annuler</button></dialog>
-<script src="/app.js" defer></script></html>
+<!doctype html>
+<html lang="fr">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Proxtrace · Multi-agents</title>
+  <link rel="stylesheet" href="/app.css" />
+  <aside class="rail" aria-label="Navigation principale">
+    <div class="brand"><span class="brand-mark">P</span>PROXTRACE</div>
+    <a href="#setup">Ouvrir un espace</a><a href="#agents">Mon équipe</a
+    ><a href="#objective">Créer une mission</a
+    ><a href="#attention-panel">À reprendre</a><a href="#missions">Résultats</a>
+    <div class="footnote">
+      CONÇU POUR LES TOURS ARENA<br />Autorité locale · identités signées<br />Pas
+      de réveil automatique
+    </div>
+  </aside>
+  <header>
+    <div class="eyebrow">Mission control · Arena-first</div>
+    <h1>Proxtrace · Multi-agents</h1>
+    <p>Plusieurs agents, un dossier de travail, vous gardez le contrôle.</p>
+    <p class="muted">
+      Lecture et création de fichiers uniquement. Pas de commandes, navigateur
+      ou bureau partagés. Arena ne réveille pas automatiquement une conversation
+      inactive.
+    </p>
+  </header>
+  <div id="error" role="alert" hidden></div>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <section id="setup">
+    <h2>1. Choisissez votre dossier</h2>
+    <p>
+      Les agents ne pourront accéder qu’aux fichiers autorisés dans ce dossier.
+      Choisissez un dossier de projet dédié, sans mots de passe ni données
+      inutiles.
+    </p>
+    <button id="pick">Choisir un dossier…</button
+    ><label
+      >Ou coller le chemin du dossier
+      <input
+        id="folder"
+        type="text"
+        placeholder="C:\Mes projets\Mon site" /></label
+    ><label
+      ><input id="consent" type="checkbox" /> J’accepte que Proxtrace conserve
+      sur ce PC les missions, messages, résultats et clés publiques pour
+      retrouver mon travail. Les clés privées restent chez les agents. Les
+      autorisations actives ne sont pas conservées.</label
+    ><button id="start">Ouvrir ma session</button>
+  </section>
+  <div id="session" hidden>
+    <div class="metrics" aria-label="État réel de la session">
+      <div class="metric">
+        <span>Agents récemment présents</span
+        ><strong id="metric-agents">0</strong>
+      </div>
+      <div class="metric">
+        <span>Tentatives en cours</span><strong id="metric-running">0</strong>
+      </div>
+      <div class="metric">
+        <span>Résultats reçus</span><strong id="metric-results">0</strong>
+      </div>
+      <div class="metric">
+        <span>Tâches à suivre</span><strong id="metric-attention">0</strong>
+      </div>
+    </div>
+    <section id="attention-panel">
+      <div class="eyebrow">Votre prochain geste</div>
+      <h2>Reprendre là où l’équipe s’est arrêtée</h2>
+      <p>
+        Une fin de tour Arena n’est pas une panne : les agents peuvent
+        maintenant sauvegarder leur contexte et libérer leurs ressources
+        volontairement. Copiez leur briefing pour reprendre.
+      </p>
+      <div id="attention"></div>
+    </section>
+    <section>
+      <h2>Votre session</h2>
+      <p id="where"></p>
+      <p id="connection" role="status"></p>
+      <button id="install" hidden>Installer le composant Cloudflare</button
+      ><button id="reconnect" class="secondary">Reconnecter</button
+      ><button id="add">Ajouter un agent</button
+      ><button id="stop" class="danger">Arrêter tous les agents</button
+      ><button id="close" class="secondary">Fermer cette session</button>
+      <p class="muted">
+        Une invitation par conversation. Autorisez seulement les demandes que
+        vous attendez. Une URL seule n’accorde aucun accès. Après un arrêt ou
+        une fermeture, les fichiers déjà créés restent sur le disque.
+      </p>
+      <details>
+        <summary>Données conservées sur ce PC</summary>
+        <p id="storage"></p>
+        <p>
+          Cette base locale contient les textes des missions, messages,
+          résultats et reçus de fichiers. Elle n’est pas chiffrée. Protégez
+          votre compte Windows. Aucune clé privée ni code d’appairage n’y est
+          conservé. Les anciennes missions du mode expert ne sont pas déplacées.
+        </p>
+      </details>
+    </section>
+    <section>
+      <h2>2. Demandes de connexion</h2>
+      <p class="muted">
+        Une demande reste à approuver pendant cinq minutes. Si elle a expiré,
+        créez une nouvelle invitation et renvoyez-la à cette conversation.
+      </p>
+      <div id="pending"></div>
+    </section>
+    <section>
+      <h2>Vos agents</h2>
+      <div id="agents" class="grid"></div>
+    </section>
+    <section>
+      <h2>3. Quelle est votre mission ?</h2>
+      <div class="template-card">
+        <strong>Un point de départ, pas une IA cachée</strong>
+        <p>
+          Préparez une chaîne de tâches éditable : contenu et design en
+          parallèle → site HTML → vérification croisée.
+        </p>
+        <button id="website-template" class="secondary">
+          Préparer un site web en équipe
+        </button>
+      </div>
+      <label
+        >Votre objectif, en français
+        <textarea
+          id="objective"
+          placeholder="Crée un petit site web. Un agent prépare le texte, un autre le design, un troisième vérifie le résultat."
+        ></textarea></label
+      ><label
+        >Répartition
+        <select id="mode">
+          <option value="manual">Je répartis</option>
+          <option value="coordinate">Un agent coordonne</option>
+        </select></label
+      >
+      <div id="manual">
+        <p>
+          Proxtrace n’a pas de modèle pour comprendre et découper seul votre
+          phrase. Ajoutez les tâches vous-même, ou choisissez un agent
+          coordinateur.
+        </p>
+        <div id="drafts"></div>
+        <button id="add-task" class="secondary">Ajouter une tâche</button>
+      </div>
+      <div id="coordinator-box" hidden>
+        <label
+          >Agent coordinateur
+          <select id="coordinator"></select
+        ></label>
+        <p>
+          Autorisez cet agent avec « Lecture, création et coordination ». Il
+          proposera une répartition que vous pourrez relire et approuver. S’il
+          ne travaille plus, copiez son message de relance.
+        </p>
+      </div>
+      <button id="launch">Lancer la mission</button>
+    </section>
+    <section>
+      <h2>Propositions à approuver</h2>
+      <div id="proposals"></div>
+    </section>
+    <section>
+      <h2>Missions et résultats reçus</h2>
+      <p>
+        « Résultat reçu » décrit une réponse de l’agent, pas une validation
+        indépendante du contenu. Vous pouvez demander une vérification à un
+        autre agent.
+      </p>
+      <label for="task-search">Chercher une tâche</label>
+      <div class="toolbar">
+        <input
+          id="task-search"
+          type="search"
+          placeholder="Nom ou objectif…"
+        /><select id="task-filter" aria-label="Filtrer les tâches">
+          <option value="all">Toutes les tâches</option>
+          <option value="running">En cours</option>
+          <option value="paused">En pause Arena</option>
+          <option value="pending">En attente</option>
+          <option value="done">Résultats reçus</option>
+          <option value="attention">À reprendre</option>
+        </select>
+      </div>
+      <progress id="mission-progress" value="0" max="1"></progress>
+      <p id="progress-label" class="muted"></p>
+      <div id="missions"></div>
+    </section>
+    <section>
+      <h2>Ressources occupées</h2>
+      <div id="locks"></div>
+    </section>
+    <section>
+      <h2>Messages et chronologie</h2>
+      <div id="messages"></div>
+      <details>
+        <summary>Voir les dernières actions</summary>
+        <div id="timeline"></div>
+      </details>
+    </section>
+  </div>
+  <button id="quit" class="secondary">Quitter le mode multi-agents</button>
+  <dialog id="copy-dialog">
+    <h2 id="copy-title">Texte à copier</h2>
+    <textarea id="copy-text" rows="16" readonly></textarea>
+    <p id="copy-hint"></p>
+    <button id="copy">Copier le texte</button
+    ><button id="copy-close" class="secondary">Fermer</button>
+  </dialog>
+  <dialog id="review">
+    <h2>Répartition proposée — à relire</h2>
+    <div id="review-body"></div>
+    <p>
+      Vérifiez les tâches, les agents et les fichiers avant d’autoriser ce plan.
+      Les messages d’agents ne sont jamais des autorisations de modifier les
+      permissions.
+    </p>
+    <button id="apply">Approuver la répartition</button
+    ><button id="review-close" class="secondary">Annuler</button>
+  </dialog>
+  <script src="/app.js" defer></script>
+</html>

@@ -3,7 +3,6 @@ No background model runner and no implicit delivery/wakeup guarantee.
 """
 import hashlib
 import json
-from pathlib import Path
 
 
 class HarnessMixin:
@@ -38,7 +37,7 @@ class HarnessMixin:
         receipts = [json.loads(r['result']) for r in records]
         evidence = []
         for output in outputs:
-            receipt = next((r for r in receipts if r['path'] == output), None)
+            receipt = next((r for r in reversed(receipts) if r['path'] == output), None)
             self._require(receipt is not None, 'required_output_not_created', 409)
             path = self.resolve_file(output)
             self._require(path.is_file(), 'required_output_missing', 409)

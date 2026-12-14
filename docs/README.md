@@ -1,3 +1,5 @@
+* [Harness Arena-first](ARENA-HARNESS.md) : tours, checkpoints, pauses, contrats de sortie, références et limites.
+
 * [Multi-agents sans programmation](MULTI-AGENTS-SIMPLE.md) : installer l’archive complète, inviter des agents et créer une mission par formulaires.
 * [Validation du parcours guidé](MULTI-AGENTS-SIMPLE-VALIDATION.md).
 

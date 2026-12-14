@@ -76,6 +76,38 @@ class ArenaHarnessTests(MultiTests):
         self.assertEqual(self.call(0, 'dependency', request)[0], 409)
         self.assertEqual(self.call(1, 'dependency', dict(request, dependency='unrelated'))[0], 403)
 
+    def test_paused_checkpoint_survives_restart_without_restoring_permissions(self):
+        from proxtrace_multi import Board
+        self.pair(1)
+        self.plan([{'id': 'a', 'title': 'Work across turns'}])
+        task = self.call(0, 'turn')[1]['task']
+        self.call(0, 'yield', {'task': task['id'], 'attempt': task['attempt'], 'seq': 1,
+                               'summary': 'Saved before reboot', 'next_step': 'Continue after human permission'})
+        old_session = self.board.session
+        self.board.db.close()
+        self.board = Board(self.root, self.state, lambda: self.now)
+        self.server.board = self.board
+        self.assertNotEqual(self.board.session, old_session)
+        self.assertEqual(self.call(0, 'turn')[0], 403)
+        self.board.grant(self.agents[0], ['read', 'write'], 600)
+        resumed = self.call(0, 'turn')[1]['task']
+        self.assertNotEqual(resumed['attempt'], task['attempt'])
+        self.assertEqual(resumed['checkpoint']['content']['summary'], 'Saved before reboot')
+
+    def test_expired_checkpoint_requires_human_reassignment(self):
+        self.pair(2)
+        self.plan([{'id': 'a', 'title': 'Interrupted analysis', 'agent': self.agents[0]}])
+        task = self.call(0, 'turn')[1]['task']
+        self.call(0, 'checkpoint', {'task': task['id'], 'attempt': task['attempt'], 'seq': 1,
+                                    'summary': 'Partial analysis', 'next_step': 'Verify evidence'})
+        self.now += 31
+        self.assertIsNone(self.call(0, 'turn')[1]['task'])
+        self.assertIsNone(self.call(1, 'turn')[1]['task'])
+        self.board.reassign(task['id'], self.agents[1])
+        handed = self.call(1, 'turn')[1]['task']
+        self.assertEqual(handed['checkpoint']['agent'], self.agents[0])
+        self.assertEqual(handed['checkpoint']['trust'], 'agent_report_not_authorization_or_verified_state')
+
     def test_checkpoint_sequence_and_revoked_yield_cannot_change_work(self):
         self.pair(1)
         self.plan([{'id': 'a', 'title': 'Work'}])
