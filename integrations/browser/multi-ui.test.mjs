@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -31,7 +31,7 @@ test('guided UI: invitation, two signed agents, manual mission, files/results, r
     await page.locator('#start').click();
     await page.locator('#session').waitFor({ state: 'visible' });
     let address;
-    const client = join(repo, 'clients/proxtrace_agent.py');
+    const client = join(work, 'proxtrace_agent.py');
     const keys = [join(work, 'one.key'), join(work, 'two.key')];
     function cli(index, action, payload) {
       const args = [client, 'multi', action, '--address', address, '--key', keys[index]];
@@ -49,6 +49,7 @@ test('guided UI: invitation, two signed agents, manual mission, files/results, r
       assert.equal(download.status, 200);
       const bytes = Buffer.from(await download.arrayBuffer());
       assert.equal(createHash('sha256').update(bytes).digest('hex'), invitation.match(/hexdigest\(\)=='([0-9a-f]{64})'/)[1]);
+      writeFileSync(client, bytes); // execute the downloaded client, not a repository-only copy
       execFileSync(python, [client, 'keygen', '--key', keys[i]], { stdio: 'ignore' });
       execFileSync(python, [client, 'multi', 'join', '--address', address, '--key', keys[i], '--name', 'Agent ' + (i+1), '--invitation', ticket, '--wait-seconds', '0'], { timeout: 10000 });
       await page.locator('#copy-close').click();

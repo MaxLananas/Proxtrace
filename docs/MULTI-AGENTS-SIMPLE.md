@@ -23,7 +23,7 @@ Proxtrace réutilise le composant Cloudflare configuré/installé, ou trouvé su
 
 1. Cliquer **Ajouter un agent**, puis **Copier le texte**.
 2. Coller cette invitation dans une première conversation Arena et demander à l’agent de suivre les étapes.
-3. Lorsque sa demande apparaît dans Proxtrace, vérifier le nom et sélectionner **Lecture et création de fichiers** ou **Lecture seulement**, puis **Autoriser cet agent**. Aucun identifiant à recopier, aucune clé à partager, aucun code à saisir.
+3. Lorsque sa demande apparaît dans Proxtrace (valable cinq minutes), vérifier le nom et sélectionner **Lecture et création de fichiers** ou **Lecture seulement**, puis **Autoriser cet agent**. Aucun identifiant à recopier, aucune clé à partager, aucun code à saisir.
 4. Refaire **Ajouter un agent** pour une deuxième conversation : invitation différente, clé différente.
 
 L’invitation indique à l’agent comment télécharger le client depuis votre application avec vérification de son empreinte, créer sa propre clé dans son environnement et demander l’accès. Ce n’est pas à vous d’exécuter ces commandes. Un agent compatible doit pouvoir exécuter Python, installer sa dépendance et joindre votre URL de tunnel. Si Arena ne permet pas l’une de ces opérations, cette conversation ne peut pas se connecter : Proxtrace ne peut pas lever ces restrictions.

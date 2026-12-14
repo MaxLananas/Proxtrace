@@ -95,6 +95,7 @@ class Application:
             self.board.pairing_notices = False
             self.board.silence_seconds = 180
             self.board.attempt_seconds = 900
+            self.board.pairing_seconds = 300
             self.worker = HttpServer(('0.0.0.0', 0), self.board)
             self.worker.client_bytes = self.client_bytes
             self.worker_thread = threading.Thread(target=self.worker.serve_forever, daemon=True)
@@ -179,9 +180,10 @@ class Application:
         self.board.invitations[ticket] = self.board.clock() + 600
         digest = hashlib.sha256(self.client_bytes).hexdigest()
         url = self.public_url
-        bootstrap = ("import urllib.request,hashlib,pathlib; b=urllib.request.urlopen('%s/pxm1/client.py',timeout=30).read(); "
-                     "assert hashlib.sha256(b).hexdigest()=='%s','Client different: arreter'; "
+        bootstrap = ("import urllib.request,hashlib,pathlib,sys; b=urllib.request.urlopen('%s/pxm1/client.py',timeout=30).read(); "
+                     "hashlib.sha256(b).hexdigest()=='%s' or sys.exit('Client different: arreter'); "
                      "pathlib.Path('proxtrace_agent.py').write_bytes(b)" % (url, digest))
+        suggested_name = 'Agent-' + str(len(self.board.rows('SELECT id FROM agents')) + len(self.board.pending) + len(self.board.invitations))
         invitation = f'''Tu es un agent de ma session Proxtrace. Invitation individuelle valable 10 minutes pour DEMANDER l'acces, pas une autorisation.
 URL : {url}
 Dans TON environnement compatible Python 3.10+, sans acces au depot necessaire :
@@ -192,7 +194,7 @@ python -m pip install blake3==1.0.12
 3. Cree TA cle privee, jamais partagee. Si agent.key existe deja pour un autre agent, choisis un nouveau nom de fichier, ne l'ecrase pas :
 python proxtrace_agent.py keygen --key agent.key
 4. Choisis ton propre nom et demande l'appairage :
-python proxtrace_agent.py multi join --address {url} --key agent.key --name Mon-agent --invitation {ticket}
+python proxtrace_agent.py multi join --address {url} --key agent.key --name {suggested_name} --invitation {ticket}
 J'autoriserai la demande dans mon interface. Tu peux attendre au maximum 60s ; si tu as arrete, reprends avec :
 python proxtrace_agent.py multi status --address {url} --key agent.key
 Puis :
@@ -298,6 +300,12 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                     require(self.board.summary(mission)['all_tasks_successful'], 'Des resultats manquent ou ont echoue.')
                     self.board.db.execute("UPDATE missions SET status='verified' WHERE id=?", (mission,))
                     self.board.event('local', mission, '', 'human_verified')
+                elif action == 'message':
+                    agent = payload.get('agent')
+                    self.board.one('SELECT id FROM agents WHERE id=? AND revoked=0', (agent,))
+                    mid = self.board.message('local', agent, '', 'user', payload.get('text'))
+                    self.board.event('local', '', '', 'message:' + str(mid))
+                    return {'message': mid}
                 elif action == 'reminder':
                     agent = self.board.one('SELECT id,name FROM agents WHERE id=?', (payload.get('agent'),))
                     address = self.public_url

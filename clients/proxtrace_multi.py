@@ -82,6 +82,7 @@ class Board:
         self.pairing_notices = True
         self.silence_seconds = 30
         self.attempt_seconds = 120
+        self.pairing_seconds = 120
         self.stopped = False
         self.db = sqlite3.connect(str(state), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -477,7 +478,7 @@ class Board:
                     require(isinstance(token, str) and self.invitations.get(token, 0) > self.clock(), 'invitation_expired', 403)
                     self.invitations.pop(token)
                 code = secrets.token_hex(6).upper()
-                self.pending[public] = [name, code, self.clock() + 120, 0]
+                self.pending[public] = [name, code, self.clock() + self.pairing_seconds, 0]
                 # Local human only. Never place this notice in shared chat/snapshot/audit/HTTP.
                 if self.pairing_notices:
                     print('\nPAIR %s public=%s code=%s (120s; identity is the key, not the name)' % (json.dumps(name, ensure_ascii=True), public, code), flush=True)
