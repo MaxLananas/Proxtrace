@@ -339,7 +339,8 @@ Si Python, pip ou cette URL sont inaccessibles depuis ta plateforme, signale-le 
                         lines.append("Tache : " + task['title'][:500] + " | Etat : " + task['status'])
                         checkpoint = self.board.rows('SELECT body FROM checkpoints WHERE task=? ORDER BY id DESC LIMIT 1', (task['id'],))
                         if checkpoint:
-                            lines.append("Dernier point de reprise (non verifie) : " + checkpoint[0]['body'][:1800])
+                            note = json.loads(checkpoint[0]['body'])
+                            lines.append("Dernier point de reprise (non verifie) : " + note['summary'][:1200] + "\nProchaine etape : " + note['next_step'][:600])
                     return {'text': '\n\n'.join(lines)}
                 elif action == 'close':
                     # Close outside the Board lock; worker requests may be waiting for it.

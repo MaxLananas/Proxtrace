@@ -42,7 +42,12 @@ async function api(action, data = {}) {
   return v.result;
 }
 async function act(fn) {
-  if (actionBusy) return;
+  if (actionBusy) {
+    notice(
+      "Une opération est déjà en cours. Réessayez dès qu’elle est terminée.",
+    );
+    return;
+  }
   actionBusy = true;
   $("error").hidden = true;
   try {

@@ -7,6 +7,54 @@ from test_proxtrace_multi import MultiTests
 
 class ArenaHarnessTests(MultiTests):
     # Reuses the real HTTP fixture. Prevent inheriting/rerunning base test cases below.
+    def test_seven_concurrent_arena_turns_yield_and_complete_real_outputs(self):
+        import concurrent.futures
+        import threading
+        self.pair(7)
+        plan = self.plan([{'id': str(i), 'title': 'Contribution %d' % i, 'agent': a,
+                           'resources': ['file:part%d.md' % i], 'outputs': ['part%d.md' % i]}
+                          for i, a in enumerate(self.agents)])
+        barrier = threading.Barrier(7, timeout=10)
+        def work(i):
+            first = self.call(i, 'turn')[1]['task']
+            barrier.wait()
+            self.assertTrue(self.call(i, 'yield', {'task': first['id'], 'attempt': first['attempt'], 'seq': 1,
+                                                   'summary': 'Analysis of contribution %d' % i, 'next_step': 'Create the output'})[1]['paused'])
+            barrier.wait()
+            resumed = self.call(i, 'turn')[1]['task']
+            self.assertNotEqual(first['attempt'], resumed['attempt'])
+            self.assertEqual(resumed['checkpoint']['content']['summary'], 'Analysis of contribution %d' % i)
+            request = {'task': resumed['id'], 'attempt': resumed['attempt'], 'path': 'part%d.md' % i,
+                       'text': 'Actual contribution %d' % i, 'operation': 'create-part-%d' % i}
+            self.assertEqual(self.call(i, 'create', request)[0], 200)
+            self.assertEqual(self.call(i, 'result', dict(request, result='Contribution %d received' % i))[0], 200)
+            return resumed['id']
+        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+            self.assertEqual(len(set(pool.map(work, range(7)))), 7)
+        summary = self.board.summary(plan['mission'])
+        self.assertTrue(summary['all_tasks_successful'])
+        self.assertEqual(len(summary['completion_proofs']), 7)
+        self.assertEqual(len(self.board.snapshot()['locks']), 0)
+
+    def test_reference_turn_refreshes_session_without_grant_escalation(self):
+        import base64
+        import subprocess
+        import sys
+        from pathlib import Path
+        import proxtrace_agent as client
+        self.pair(1, ('read',))
+        self.plan([{'id': 'a', 'title': 'Read-only reasoning', 'agent': self.agents[0]}])
+        key = Path(self.tmp.name) / 'arena-client.key'
+        key.write_text(base64.b64encode(self.seeds[0]).decode())
+        session = Path(str(key) + '.multi-session')
+        command = [sys.executable, str(Path(client.__file__)), 'multi', 'turn', '--address', self.url, '--key', str(key)]
+        output = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(output.returncode, 0, output.stderr + output.stdout)
+        self.assertEqual(session.read_text(), self.board.session)
+        self.assertEqual(self.board.grants[self.agents[0]][0], {'read'})
+        self.board.revoke(self.agents[0])
+        self.assertNotEqual(subprocess.run(command, capture_output=True, text=True, timeout=15).returncode, 0)
+
     def test_turn_is_idempotent_and_contains_scoped_context(self):
         self.pair(2)
         self.plan([{'id': 'a', 'title': 'First output', 'agent': self.agents[0], 'resources': ['file:a.md'], 'outputs': ['a.md']},

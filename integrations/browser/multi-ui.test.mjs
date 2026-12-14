@@ -193,6 +193,10 @@ test(
         .locator("#missions")
         .getByRole("button", { name: "Lire le récapitulatif" })
         .click();
+      await page.locator("#copy-dialog").waitFor({ state: "visible" });
+      await page.waitForFunction(() =>
+        document.getElementById("copy-text").value.includes("SHA-256"),
+      );
       assert.match(await page.locator("#copy-text").inputValue(), /SHA-256/);
       await page.locator("#copy-close").click();
       await page
