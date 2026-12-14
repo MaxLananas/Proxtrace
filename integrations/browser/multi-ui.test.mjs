@@ -78,7 +78,7 @@ test(
         await page.locator("#copy-dialog").waitFor({ state: "visible" });
         const invitation = await page.locator("#copy-text").inputValue();
         address = invitation.match(/URL : (\S+)/)[1];
-        const ticket = invitation.match(/--invitation (\S+)/)[1];
+        const ticket = invitation.match(/--invitation(?:=| )(\S+)/)[1];
         const download = await fetch(address + "/pxm1/client.py");
         assert.equal(download.status, 200);
         const bytes = Buffer.from(await download.arrayBuffer());
@@ -102,8 +102,7 @@ test(
             keys[i],
             "--name",
             "Agent " + (i + 1),
-            "--invitation",
-            ticket,
+            "--invitation=" + ticket,
             "--wait-seconds",
             "0",
           ],

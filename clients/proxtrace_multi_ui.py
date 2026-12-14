@@ -176,7 +176,7 @@ class Application:
         require(self.public_url and self.tunnel_state == 'pret', 'La connexion distante n est pas prete. Attendez ou reconnectez Cloudflare.', 400)
         self.board.invitations = {k: v for k, v in self.board.invitations.items() if v > self.board.clock()}
         require(len(self.board.invitations) < 32, 'Trop d invitations en attente. Attendez leur expiration.')
-        ticket = secrets.token_urlsafe(24)
+        ticket = 'pxi_' + secrets.token_urlsafe(24)
         self.board.invitations[ticket] = self.board.clock() + 600
         digest = hashlib.sha256(self.client_bytes).hexdigest()
         url = self.public_url
@@ -194,7 +194,7 @@ python -m pip install blake3==1.0.12
 3. Cree TA cle privee, jamais partagee. Si agent.key existe deja pour un autre agent, choisis un nouveau nom de fichier, ne l'ecrase pas :
 python proxtrace_agent.py keygen --key agent.key
 4. Choisis ton propre nom et demande l'appairage :
-python proxtrace_agent.py multi join --address {url} --key agent.key --name {suggested_name} --invitation {ticket}
+python proxtrace_agent.py multi join --address {url} --key agent.key --name {suggested_name} --invitation={ticket}
 J'autoriserai la demande dans mon interface. Tu peux attendre au maximum 60s ; si tu as arrete, reprends avec :
 python proxtrace_agent.py multi status --address {url} --key agent.key
 Puis :
