@@ -6,6 +6,10 @@ Référence avant cette tranche : `d026d8f`, [CI 49181825316](https://github.com
 
 Première tranche exécutable : `7b0b90a`, [CI 49261441329](https://github.com/MaxLananas/Proxtrace/actions/runs/49261441329), **quatre jobs réussis** : Linux, Windows, Chromium Windows historique, archive autonome. Les tests Python multi-agents ont été ajoutés aux deux OS ; les tests Rust historiques, la vraie fixture UIA et le navigateur historiques restent exécutés. Leur succès ne signifie pas que `/pxm1/` expose ces contrôleurs. La deuxième tranche `0528c1d` a également passé les quatre jobs dans la [CI 49262196657](https://github.com/MaxLananas/Proxtrace/actions/runs/49262196657).
 
+## Validation finale du code
+
+**`a159d20` : [CI 49262824603](https://github.com/MaxLananas/Proxtrace/actions/runs/49262824603), quatre jobs réussis.** Les 22 tests Python (13 multi-agents et neuf historiques) sont exécutés dans les jobs Linux et Windows, en plus des tests Rust, de la fixture UIA historique, du navigateur historique et du contrôle d’archive. Le lanceur Rust compile sans avertissement. La mise à jour documentaire qui consigne ce résultat ne change pas le code testé.
+
 ## Tests locaux réellement exécutés
 
 Commande : `.venv/bin/python -m unittest discover -s clients -p 'test_*.py' -v`.
