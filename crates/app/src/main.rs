@@ -87,6 +87,10 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     --port N          the loopback port to answer on, 0 to let the system choose
     --tool PATH       a tool to offer the agent, repeatable
 
+proxtrace multi
+    Open the guided Multi-agents interface (also available from the main folder picker).
+    The complete Windows archive includes its runtime; no Python setup is required.
+
 proxtrace multi --workspace DIR --state ABSOLUTE_PRIVATE_SQLITE --accept-private-state [--port N]
     Optional multi-agent terminal scheduler (Python 3.10+, cryptography, blake3). Separate pairing,
     permissions and /pxm1 protocol; folder-only read/create. No shared desktop/browser/commands.
@@ -224,7 +228,8 @@ fn main() {
         Some(flag) if flag.starts_with('-') => finish(open_command(&args)),
         Some("open") => finish(open_command(&args[1..])),
         Some("serve") => finish(serve_command(&args[1..])),
-        Some("multi") => finish(multi_command(&args[1..])),
+        Some("multi") => finish(if args.len() == 1 { multi_ui_command() } else { multi_command(&args[1..]) }),
+        Some("multi-ui") => finish(multi_ui_command()),
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(&args[1..]),
@@ -301,6 +306,13 @@ fn launcher() -> i32 {
             return 1;
         }
         match picking.choice() {
+            Some(launch::Choice::Multi) => {
+                if let Err(reason) = multi_ui_command() {
+                    eprintln!("{}", reason);
+                    println!("Appuyez sur Entree pour revenir a Proxtrace.");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                }
+            }
             Some(launch::Choice::Open(folder)) => {
                 let args = vec!["--workspace".to_string(), folder.display().to_string()];
                 // A folder that fails to open is a sentence and another turn of the list, not the end of the program.
@@ -315,6 +327,36 @@ fn launcher() -> i32 {
             _ => return 0,
         }
     }
+}
+
+/// Optional bundled control plane; no interpreter installation in the complete Windows archive.
+fn multi_ui_command() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let parent = exe.parent().unwrap_or(Path::new("."));
+    let bundled = parent.join("multi-agent").join("proxtrace-multi.exe");
+    let dir = paths::app_dir()?;
+    paths::ensure(&dir)?;
+    let settings = settings::load_settings(&dir).unwrap_or_default();
+    let helper = settings.helper.or_else(|| match fetch::status(&dir) {
+        fetch::Helper::Installed { path, .. } | fetch::Helper::OnPath { path } => Some(path),
+        fetch::Helper::None => None,
+    });
+    let mut command = if bundled.is_file() {
+        std::process::Command::new(bundled)
+    } else if let Some(python) = std::env::var_os("PROXTRACE_PYTHON") {
+        let mut command = std::process::Command::new(python);
+        let script = parent.join("proxtrace_multi_ui.py");
+        command.arg(if script.is_file() { script } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/proxtrace_multi_ui.py")
+        });
+        command
+    } else {
+        return Err("Le composant Multi-agents manque. Telechargez et extrayez l'archive Windows complete de cette version (pas le fichier proxtrace.exe seul), puis relancez Proxtrace. Aucun Python a installer avec cette archive.".into());
+    };
+    command.arg("--app-dir").arg(dir).arg("--proxtrace-exe").arg(&exe);
+    if let Some(helper) = helper { command.arg("--helper").arg(helper); }
+    let status = command.status().map_err(|e| format!("Impossible d'ouvrir Multi-agents : {e}. Reextrayez l'archive complete sans desactiver vos protections."))?;
+    if status.success() { Ok(()) } else { Err(format!("Multi-agents s'est ferme ({status}). Vos missions enregistrees restent sur ce PC.")) }
 }
 
 /// The optional scheduler has its own authority domain; never lends the legacy host lease.

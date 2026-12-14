@@ -48,6 +48,7 @@ pub struct History {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     Open(PathBuf),
+    Multi,
     Quit,
 }
 
@@ -59,6 +60,7 @@ enum Row {
     /// The machine's own settings, reachable without opening a folder first. Somebody who wants to turn the motion
     /// off or fetch the helper should not have to start a session to do it.
     Settings,
+    Multi,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +143,7 @@ impl Launcher {
             rows.push(Row::Folder { path: entry.path.clone(), note: describe(entry) });
         }
         rows.push(Row::Settings);
+        rows.push(Row::Multi);
         rows
     }
 
@@ -161,6 +164,7 @@ impl Launcher {
                 }
             }
             Some(Row::Settings) => self.mode = Mode::Settings,
+            Some(Row::Multi) => self.choose(Choice::Multi),
             None => {}
         }
     }
@@ -235,6 +239,7 @@ impl Launcher {
                 Key::Character('n') => self.mode = Mode::Name(String::new()),
                 Key::Character('o') => self.open_by_picking(),
                 Key::Character('s') => self.mode = Mode::Settings,
+                Key::Character('m') => self.choose(Choice::Multi),
                 Key::Character('h') => self.fetch_helper(),
                 // Two different things, and the difference matters: `x` forgets that this machine has opened the
                 // folder, `D` deletes the folder and everything in it.
@@ -548,6 +553,10 @@ impl Launcher {
                     let left = format!(" {} Create a new folder", marker);
                     let right = format!("in {} ", fit_text(&self.home_for_new.display().to_string(), columns / 2));
                     let line = two_parts(&left, &right, columns);
+                    frame.set(row, &decorate(&line, selected, false));
+                }
+                Row::Multi => {
+                    let line = two_parts(&format!(" {} Multi-agents", marker), "inviter, autoriser, creer une mission ", columns);
                     frame.set(row, &decorate(&line, selected, false));
                 }
                 Row::Settings => {
@@ -881,15 +890,28 @@ mod tests {
     }
 
     #[test]
+    fn multi_agents_is_reachable_from_the_main_launcher_by_keyboard_and_row() {
+        let app = a_dir("multi-choice");
+        let mut launcher = launcher_with(&app);
+        launcher.key(Key::Character('m'));
+        assert_eq!(launcher.choice(), Some(Choice::Multi));
+        let mut launcher = launcher_with(&app);
+        launcher.selected = launcher.rows().len() - 1;
+        launcher.key(Key::Enter);
+        assert_eq!(launcher.choice(), Some(Choice::Multi));
+    }
+
+    #[test]
     fn the_first_thing_on_the_list_is_making_a_folder_and_there_is_nothing_else_on_it_yet() {
         let app = a_dir("empty");
         let launcher = launcher_with(&app);
         let rows = launcher.rows();
         // The new folder, and the settings for this machine: those two are always there, whether or not a folder has
         // ever been opened.
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], Row::New);
         assert_eq!(rows[1], Row::Settings);
+        assert_eq!(rows[2], Row::Multi);
         // And the screen says so rather than showing a blank space.
         let frame = launcher.frame(Size::new(90, 20), 0);
         let all = (0..20).map(|row| frame.line(row).to_string()).collect::<Vec<_>>().join("\n");

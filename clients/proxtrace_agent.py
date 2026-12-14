@@ -314,10 +314,12 @@ def main(argv):
     browser.add_argument("--wait", action="store_true")
 
     multi = verbs.add_parser("multi", help="separate multi-agent orchestrator: signed /pxm1, not legacy PC authority")
-    multi.add_argument("action", choices=["pair", "begin", "prove", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
+    multi.add_argument("action", choices=["pair", "begin", "prove", "join", "status", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
     multi.add_argument("--address", required=True)
     multi.add_argument("--key", required=True)
     multi.add_argument("--name")
+    multi.add_argument("--invitation", help="one-use request token; not an admission or a private key")
+    multi.add_argument("--wait-seconds", type=int, default=60, help="bounded human admission wait for join (0..120)")
     multi.add_argument("--json", default="{}", dest="payload")
     multi.add_argument("--json-file", help="local UTF-8 JSON request, preferred for Windows quoting")
     multi.add_argument("--session", help="override separate .multi-session file")
@@ -330,6 +332,29 @@ def main(argv):
         if args.json_file:
             with open(args.json_file, encoding="utf-8-sig") as handle:
                 payload = json.load(handle)
+        if args.action in {"join", "status"}:
+            if not 0 <= args.wait_seconds <= 120:
+                parser.error("wait-seconds must be 0..120")
+            if args.action == "join":
+                if not args.name or not args.invitation:
+                    parser.error("join requires --name and --invitation")
+                status, reply = send(args.address, seed, "POST", "/pxm1/pair/begin", json.dumps({"name": args.name, "invitation": args.invitation}).encode(), "pair")
+                if status != 200:
+                    return show(status, reply)
+            until = time.monotonic() + (args.wait_seconds if args.action == "join" else 0)
+            while True:
+                status, reply = send(args.address, seed, "POST", "/pxm1/pair/status", b"{}", "pair")
+                result = json.loads(reply).get("result", {})
+                if status != 200 or result.get("admitted") or time.monotonic() >= until:
+                    break
+                time.sleep(2)
+            if result.get("admitted"):
+                fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(result["session"])
+            else:
+                print("Human approval pending. If this turn ends, ask the user to resume you, then run multi status with the same key.")
+            return show(status, reply)
         if args.action in {"pair", "begin", "prove", "resume"}:
             if args.action in {"pair", "begin"}:
                 if not args.name:

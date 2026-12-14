@@ -77,6 +77,11 @@ class Board:
         self.session = uid()
         self.pending, self.nonces, self.grants, self.seen = {}, {}, {}, {}
         self.coordinator = None
+        self.invitation_required = False
+        self.invitations = {}
+        self.pairing_notices = True
+        self.silence_seconds = 30
+        self.attempt_seconds = 120
         self.stopped = False
         self.db = sqlite3.connect(str(state), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -144,7 +149,7 @@ class Board:
             grant = self.grants.get(task['owner'])
             reason = ('task_deadline' if task['deadline'] <= now else
                       'permission_expired' if not grant or grant[1] <= now else
-                      'agent_unresponsive' if now - self.seen.get(task['owner'], 0) > 30 else None)
+                      'agent_unresponsive' if now - self.seen.get(task['owner'], 0) > self.silence_seconds else None)
             if reason:
                 self.end(task, 'expired', reason)
 
@@ -161,6 +166,16 @@ class Board:
         for task in self.rows("SELECT * FROM tasks WHERE owner=? AND status='running'", (agent,)):
             self.end(task, 'interrupted', 'agent_revoked')
         self.event('local', '', '', 'revoked:' + agent)
+
+    def admit(self, public):
+        candidate = self.pending.get(public)
+        require(candidate is not None and candidate[2] > self.clock(), 'pair_expired', 401)
+        require(not self.stopped, 'emergency_stopped', 403)
+        agent = uid()
+        self.db.execute('INSERT INTO agents VALUES(?,?,?,0)', (agent, candidate[0], public))
+        self.pending.pop(public)
+        self.event(agent, '', '', 'paired_no_permissions')
+        return {'agent': agent, 'session': self.session, 'permissions': []}
 
     def grant(self, agent, caps, seconds):
         require(set(caps) <= CAPS and isinstance(seconds, int) and 1 <= seconds <= 3600, 'invalid_grant', 400)
@@ -262,7 +277,7 @@ class Board:
             if any(self.conflict(resources, json.loads(t['resources'])) for t in active):
                 continue
             attempt = uid()
-            deadline = min(self.clock() + 120, self.grants[agent][1])
+            deadline = min(self.clock() + self.attempt_seconds, self.grants[agent][1])
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 self.db.execute("UPDATE tasks SET status='running',attempt=?,owner=?,deadline=?,error=NULL WHERE id=?",
@@ -379,7 +394,7 @@ class Board:
             age = self.clock() - self.seen.get(agent['id'], 0)
             busy = bool(self.rows("SELECT id FROM tasks WHERE status='running' AND owner=?", (agent['id'],)))
             agent.update(state=('revoked' if agent['revoked'] else 'lease_expired' if not grant or grant[1] <= self.clock()
-                                else 'disconnected' if age > 30 else 'busy' if busy else 'active' if age < 10 else 'connected'),
+                                else 'disconnected' if age > self.silence_seconds else 'busy' if busy else 'active' if age < 10 else 'connected'),
                          permissions=sorted(grant[0]) if grant and grant[1] > self.clock() else [],
                          lease_until=grant[1] if grant else None,
                          last_seen=self.seen.get(agent['id']))
@@ -416,7 +431,7 @@ class Board:
             Ed25519PublicKey.from_public_bytes(public).verify(signature, wire.canonical(method, path, body, ts, nonce, session))
         except (KeyError, ValueError, InvalidSignature, TypeError):
             raise Refusal('unauthorized', 401)
-        pairing = path in {PREFIX + 'pair/begin', PREFIX + 'pair/prove', PREFIX + 'pair/resume'}
+        pairing = path in {PREFIX + 'pair/begin', PREFIX + 'pair/prove', PREFIX + 'pair/resume', PREFIX + 'pair/status'}
         require(session == ('pair' if pairing else self.session), 'session_expired', 401)
         self.nonces = {k: deadline for k, deadline in self.nonces.items() if deadline > self.clock()}
         require(len(self.nonces) < 10000, 'nonce_capacity', 429)
@@ -437,6 +452,14 @@ class Board:
             require(isinstance(payload, dict), 'invalid_json_object', 400)
             self.expire()
             route = path[len(PREFIX):]
+            if route == 'pair/status':
+                require(not self.stopped, 'emergency_stopped', 403)
+                registered = self.rows('SELECT id FROM agents WHERE public=? AND revoked=0', (public,))
+                if registered:
+                    return {'agent': registered[0]['id'], 'session': self.session, 'admitted': True}
+                candidate = self.pending.get(public)
+                require(candidate is not None and candidate[2] > self.clock(), 'pair_expired', 401)
+                return {'pending': True}
             if route == 'pair/resume':
                 agent = self.one('SELECT id FROM agents WHERE public=? AND revoked=0', (public,))['id']
                 require(not self.stopped, 'emergency_stopped', 403)
@@ -449,10 +472,15 @@ class Board:
                 require(len(self.pending) < 32 and public not in self.pending, 'pair_pending', 429)
                 name = text(payload.get('name'), 80)
                 require('\n' not in name and '\t' not in name, 'invalid_name', 400)
+                if self.invitation_required:
+                    token = payload.get('invitation')
+                    require(isinstance(token, str) and self.invitations.get(token, 0) > self.clock(), 'invitation_expired', 403)
+                    self.invitations.pop(token)
                 code = secrets.token_hex(6).upper()
                 self.pending[public] = [name, code, self.clock() + 120, 0]
                 # Local human only. Never place this notice in shared chat/snapshot/audit/HTTP.
-                print('\nPAIR %s public=%s code=%s (120s; identity is the key, not the name)' % (json.dumps(name, ensure_ascii=True), public, code), flush=True)
+                if self.pairing_notices:
+                    print('\nPAIR %s public=%s code=%s (120s; identity is the key, not the name)' % (json.dumps(name, ensure_ascii=True), public, code), flush=True)
                 return {'pending': True}
             if route == 'pair/prove':
                 candidate = self.pending.get(public)
@@ -462,17 +490,13 @@ class Board:
                     self.pending.pop(public)
                     raise Refusal('pair_attempt_limit', 429)
                 require(isinstance(payload.get('code'), str) and hmac.compare_digest(candidate[1], payload['code']), 'pair_code', 401)
-                agent = uid()
-                self.db.execute('INSERT INTO agents VALUES(?,?,?,0)', (agent, candidate[0], public))
-                self.pending.pop(public)
-                self.event(agent, '', '', 'paired_no_permissions')
-                return {'agent': agent, 'session': self.session, 'permissions': []}
+                return self.admit(public)
             agent = self.one('SELECT * FROM agents WHERE public=? AND revoked=0', (public,))['id']
             require(not self.stopped, 'emergency_stopped', 403)
             self.seen[agent] = self.clock()
             if route == 'hello':
                 return {'agent': agent, 'session': self.session, 'grant': sorted(self.grants.get(agent, (set(), 0))[0]) if self.grants.get(agent, (set(), 0))[1] > self.clock() else [],
-                        'poll_required_seconds': 10, 'attempt_seconds_max': 120, 'capabilities': ['tasks', 'messages', 'read', 'create_only'],
+                        'poll_required_seconds': 10, 'attempt_seconds_max': self.attempt_seconds, 'silence_seconds': self.silence_seconds, 'capabilities': ['tasks', 'messages', 'read', 'create_only'],
                         'unsupported': ['exec', 'desktop', 'browser', 'overwrite', 'remote_permission_changes']}
             require(agent in self.grants and self.grants[agent][1] > self.clock(), 'permission_expired', 403)
             if route == 'poll':
@@ -516,6 +540,18 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(5)
+
+    def do_GET(self):
+        content = getattr(self.server, 'client_bytes', None)
+        if self.path != '/pxm1/client.py' or content is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Length', str(len(content)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(content)
 
     def do_POST(self):
         try:

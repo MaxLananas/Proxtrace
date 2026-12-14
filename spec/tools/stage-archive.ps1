@@ -42,6 +42,15 @@ if ($FakeExes) {
     foreach ($tool in $tools) { Copy-Item (Join-Path $From "$tool.exe") $Dist }
 }
 
+# Complete Windows builds include the runtime, never a dependency on system Python.
+if (-not $FakeExes) {
+    $runtime = 'target/multi-runtime/proxtrace-multi'
+    if (-not (Test-Path (Join-Path $runtime 'proxtrace-multi.exe'))) {
+        throw 'Missing autonomous multi-agent runtime. Run spec/tools/build-multi.ps1 before packaging.'
+    }
+    Copy-Item -Recurse $runtime (Join-Path $Dist 'multi-agent')
+}
+
 # The agent's side, in the same archive: a working client, so connecting is a command rather than an essay. `proxtrace
 # guide` explains the same protocol in prose, and the two name each other.
 foreach ($client in @('proxtrace_agent.py', 'proxtrace_multi.py', 'requirements-multi.txt')) {
