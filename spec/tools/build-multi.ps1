@@ -9,10 +9,13 @@ if (-not $IsWindows) { throw 'Build the Windows runtime on Windows.' }
 Set-Location (Join-Path $PSScriptRoot '../..')
 python -m pip install -r clients/requirements-multi.txt pyinstaller==6.22.3 --disable-pip-version-check
 if ($LASTEXITCODE -ne 0) { throw 'Runtime build dependencies failed.' }
+$uiHtml = (Resolve-Path clients/multi-ui.html).Path
+$uiJs = (Resolve-Path clients/multi-ui.js).Path
+$agentClient = (Resolve-Path clients/proxtrace_agent.py).Path
 python -m PyInstaller --noconfirm --clean --onedir --name proxtrace-multi `
     --distpath target/multi-runtime --workpath target/multi-work --specpath target/multi-spec `
-    --paths clients --copy-metadata cryptography --copy-metadata blake3 --copy-metadata pyinstaller --add-data 'clients/multi-ui.html:.' --add-data 'clients/multi-ui.js:.' `
-    --add-data 'clients/proxtrace_agent.py:.' clients/proxtrace_multi_ui.py
+    --paths clients --copy-metadata cryptography --copy-metadata blake3 --copy-metadata pyinstaller --add-data "${uiHtml}:." --add-data "${uiJs}:." `
+    --add-data "${agentClient}:." clients/proxtrace_multi_ui.py
 if ($LASTEXITCODE -ne 0) { throw 'Multi-agent runtime packaging failed.' }
 # Relocate before testing: don't accidentally use dependencies from the source tree.
 $pythonLicense = python -c "import sys,pathlib; print(pathlib.Path(sys.base_prefix)/'LICENSE.txt')"
