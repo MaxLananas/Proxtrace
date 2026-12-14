@@ -198,6 +198,34 @@ test(
       );
       assert.match(await page.locator("#copy-text").inputValue(), /SHA-256/);
       await page.locator("#copy-close").click();
+      page.on("dialog", (d) => d.accept());
+      await page.locator("#website-template").click();
+      const templateRows = page.locator("#drafts .card");
+      assert.equal(await templateRows.count(), 4);
+      const builder = await templateRows
+        .nth(2)
+        .getByLabel("Agent pour la tâche 3", { exact: true })
+        .inputValue();
+      const reviewer = await templateRows
+        .nth(3)
+        .getByLabel("Agent pour la tâche 4", { exact: true })
+        .inputValue();
+      assert.notEqual(builder, reviewer);
+      assert.equal(
+        await templateRows
+          .nth(2)
+          .locator("select[multiple] option:checked")
+          .count(),
+        2,
+      );
+      assert.equal(
+        await templateRows
+          .nth(3)
+          .locator("select[multiple] option:checked")
+          .count(),
+        3,
+      );
+      assert.equal(await page.locator("#missions h3").count(), 1); // a template is not an executed mission
       await page
         .locator("#agents .card")
         .first()
@@ -207,7 +235,6 @@ test(
         .locator("#agents")
         .getByText("Révoqué", { exact: true })
         .waitFor();
-      page.on("dialog", (d) => d.accept());
       await page.locator("#stop").click();
       await page.getByText(/Arrêt d’urgence activé/).waitFor();
       assert.deepEqual(errors, []);

@@ -760,14 +760,18 @@ function templateWebsite() {
     row.title.value = title;
     row.output.value = file;
     const team = (current?.agents || []).filter((a) => !a.revoked);
-    if (team.length) row.agent.value = team[(i === 3 ? 0 : i) % team.length].id;
+    if (team.length) {
+      const builder = 2 % team.length;
+      const index = i === 3 ? (builder + 1) % team.length : i % team.length;
+      row.agent.value = team[index].id;
+    }
     for (const option of row.deps.options)
       option.selected = deps.includes(option.value);
   }
   $("mode").value = "manual";
   $("mode").onchange();
   notice(
-    "Modèle préparé : deux travaux parallèles, une intégration, puis une vérification. Relisez avant de lancer. Aucun fichier existant ne sera écrasé.",
+    "Modèle préparé : deux travaux parallèles, une intégration, puis une vérification. Avec au moins deux agents, le vérificateur est différent de l’intégrateur. Relisez avant de lancer. Aucun fichier existant ne sera écrasé.",
   );
   $("objective").focus();
 }
