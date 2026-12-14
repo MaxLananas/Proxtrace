@@ -173,3 +173,8 @@ asynchronous job after approval; `GET /px1/host/status` returns the last job and
 `POST /px1/host/cancel` requests cancellation. All routes use the existing authentication and replay gate.
 See [the complete contract and risks](HOST-EXECUTION.md). `privilege: "user"` describes the initial process,
 not an OS sandbox. Workspace filesystem routes are unchanged.
+
+
+## Autorité multi-agents optionnelle
+
+Le scheduler `proxtrace multi` utilise un port/service distinct et le namespace `/pxm1/`, sans ouvrir les grants du serveur `/px1/` à plusieurs identités. Même canonicalisation de signatures et headers px1 ; session aléatoire propre par démarrage et nonces contrôlés. Le client `multi` conserve `.multi-session`, séparée de la session historique. Les routes sont POST JSON : pair/begin, pair/prove, pair/resume, hello, poll, claim, result, read, create, message, propose. Les routes administratives ne sont pas exposées sur le réseau : la console locale seule accorde/révoque et applique un plan. Les codes ne circulent jamais dans les réponses. Voir [le guide multi-agents](MULTI-AGENTS.md) pour les corps exacts, bornes, retries et limites. Aucun endpoint exec/desktop/browser n’est exposé par ce namespace.

@@ -1,3 +1,5 @@
+> **Multi-agents (optionnel)** : orchestrateur local signé, identités et permissions séparées, tâches/tentatives, résultats persistés et ressources exclusives. Tranche dossier read/create réellement testée à sept clients ; commandes/bureau/navigateur multi-agents non exposés. [Lancer deux puis sept agents](docs/MULTI-AGENTS.md) · [Validation et limites Arena](docs/MULTI-AGENTS-VALIDATION.md).
+
 > **Suite des capacités agent** : navigateur conservé entre plusieurs tours dans un job révocable, observation/action UIA dans un worker borné, export volontaire du carnet. [Guide actuel et limites](docs/NEXT-STAGE.md). Le courtier UAC reste non livré.
 
 > **Poste de contrôle agent Windows (évolution de branche)** : `/setup` guide les accès, `/dashboard` montre la session et `/recap` distingue les états vérifiés des effets inconnus. Mode `full` automatique explicitement confirmé, bureau DPI/fenêtres/focus et missions navigateur Playwright optionnelles. Aucun administrateur implicite. [Essayer le produit et connaître ses limites](docs/PRODUCT-LAB.md).

@@ -386,7 +386,8 @@ class Board:
     def summary(self, mission):
         detail = self.one('SELECT * FROM missions WHERE id=?', (mission,))
         tasks = self.rows('SELECT id,title,owner,status,attempt,result,error FROM tasks WHERE mission=?', (mission,))
-        return {'mission': detail, 'results': tasks, 'all_results_received': bool(tasks) and all(t['status'] == 'done' for t in tasks),
+        return {'mission': detail, 'results': tasks, 'all_results_received': bool(tasks) and all(t['status'] in {'done', 'failed'} and t['result'] is not None for t in tasks),
+                'all_tasks_successful': bool(tasks) and all(t['status'] == 'done' for t in tasks),
                 'verified': detail['status'] == 'verified',
                 'synthesis': 'Deterministic collection of received results; not AI synthesis or independent verification.'}
 
@@ -438,7 +439,7 @@ class Board:
                 code = secrets.token_hex(6).upper()
                 self.pending[public] = [name, code, self.clock() + 120, 0]
                 # Local human only. Never place this notice in shared chat/snapshot/audit/HTTP.
-                print('\nPAIR %s public=%s code=%s (120s; identity is the key, not the name)' % (name, public, code), flush=True)
+                print('\nPAIR %s public=%s code=%s (120s; identity is the key, not the name)' % (json.dumps(name, ensure_ascii=True), public, code), flush=True)
                 return {'pending': True}
             if route == 'pair/prove':
                 candidate = self.pending.get(public)
@@ -463,7 +464,8 @@ class Board:
             require(agent in self.grants and self.grants[agent][1] > self.clock(), 'permission_expired', 403)
             if route == 'poll':
                 after = payload.get('after', 0)
-                require(type(after) is int and after >= 0, 'invalid_cursor', 400)
+                maximum = self.db.execute('SELECT COALESCE(MAX(id),0) FROM messages').fetchone()[0]
+                require(type(after) is int and 0 <= after <= maximum, 'invalid_cursor', 400)
                 tasks = self.rows("SELECT * FROM tasks WHERE owner=? AND status='running'", (agent,))
                 return {'messages': self.rows('SELECT * FROM messages WHERE recipient=? AND id>? ORDER BY id LIMIT 100', (agent, after)), 'running': tasks}
             if route == 'claim':
@@ -611,7 +613,7 @@ def local(board, line):
             return {'message': board.message('local', agent, '', 'user', body)}
         elif command == '/verify':
             summary = board.summary(rest)
-            require(summary['all_results_received'], 'missing_results')
+            require(summary['all_tasks_successful'], 'missing_or_failed_results')
             board.db.execute("UPDATE missions SET status='verified' WHERE id=?", (rest,))
             board.event('local', rest, '', 'human_verified')
         elif command == '/stop':

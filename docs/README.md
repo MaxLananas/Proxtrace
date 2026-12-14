@@ -1,3 +1,8 @@
+# Multi-agents
+
+* [Guide opérationnel multi-agents](MULTI-AGENTS.md) : architecture, appairages séparés, mission complète, commandes terminal et limites Arena.
+* [Validation multi-agents](MULTI-AGENTS-VALIDATION.md) : tests réels du transport, clients simulés et limites du contrôle PC.
+
 # The documentation
 
 Proxtrace publishes one folder from one machine to one agent at a time, records every act before it happens, and

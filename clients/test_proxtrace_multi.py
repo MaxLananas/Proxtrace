@@ -118,6 +118,29 @@ class MultiTests(unittest.TestCase):
         local(self.board, '/verify ' + plan['mission'])
         self.assertTrue(self.board.summary(plan['mission'])['verified'])
 
+    def test_noninteractive_reference_pair_begin_prove_resume_and_no_key_overwrite(self):
+        key = Path(self.tmp.name) / 'independent.key'
+        script = str(Path(wire.__file__))
+        def cli(*words):
+            return subprocess.run([sys.executable, script, *words], capture_output=True, text=True, timeout=15)
+        self.assertEqual(cli('keygen', '--key', str(key)).returncode, 0)
+        original = key.read_bytes()
+        self.assertNotEqual(cli('keygen', '--key', str(key)).returncode, 0)
+        self.assertEqual(key.read_bytes(), original)
+        common = ['--address', self.url, '--key', str(key)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            begun = cli('multi', 'begin', *common, '--name', 'independent')
+        self.assertEqual(begun.returncode, 0, begun.stderr)
+        public = base64.b64encode(wire.public_key(wire.load_seed(str(key)))).decode()
+        proof = Path(self.tmp.name) / 'proof.json'
+        proof.write_text(json.dumps({'code': self.board.pending[public][1]}))
+        proved = cli('multi', 'prove', *common, '--json-file', str(proof))
+        self.assertEqual(proved.returncode, 0, proved.stderr)
+        self.assertEqual(Path(str(key) + '.multi-session').read_text(), self.board.session)
+        self.assertFalse(Path(str(key) + '.session').exists())
+        self.assertEqual(cli('multi', 'resume', *common).returncode, 0)
+        self.assertNotEqual(cli('multi', 'claim', *common).returncode, 0)  # no grants from pairing
+
     def test_two_reference_client_processes_execute_independent_tasks(self):
         self.pair(2)
         plan = self.plan([{'id': str(n), 'title': 'independent worker', 'agent': self.agents[n]} for n in range(2)])

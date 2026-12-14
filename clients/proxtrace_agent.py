@@ -314,7 +314,7 @@ def main(argv):
     browser.add_argument("--wait", action="store_true")
 
     multi = verbs.add_parser("multi", help="separate multi-agent orchestrator: signed /pxm1, not legacy PC authority")
-    multi.add_argument("action", choices=["pair", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
+    multi.add_argument("action", choices=["pair", "begin", "prove", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
     multi.add_argument("--address", required=True)
     multi.add_argument("--key", required=True)
     multi.add_argument("--name")
@@ -330,15 +330,19 @@ def main(argv):
         if args.json_file:
             with open(args.json_file, encoding="utf-8-sig") as handle:
                 payload = json.load(handle)
-        if args.action in {"pair", "resume"}:
-            if args.action == "pair":
+        if args.action in {"pair", "begin", "prove", "resume"}:
+            if args.action in {"pair", "begin"}:
                 if not args.name:
-                    parser.error("multi pair requires --name")
+                    parser.error("multi pair/begin requires --name")
                 status, reply = send(args.address, seed, "POST", "/pxm1/pair/begin", json.dumps({"name": args.name}).encode(), "pair")
                 if status != 200:
                     return show(status, reply)
+                if args.action == "begin":
+                    return show(status, reply)
                 code = input("Private code shown on the local orchestrator (only for this key): ").strip()
                 route, payload = "pair/prove", {"code": code}
+            elif args.action == "prove":
+                route = "pair/prove"
             else:
                 route = "pair/resume"
             status, reply = send(args.address, seed, "POST", "/pxm1/" + route, json.dumps(payload).encode(), "pair")
