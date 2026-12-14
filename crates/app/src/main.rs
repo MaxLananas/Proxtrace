@@ -87,6 +87,11 @@ proxtrace serve --workspace DIR [--helper PATH] [--port N] [--tool PATH ...]
     --port N          the loopback port to answer on, 0 to let the system choose
     --tool PATH       a tool to offer the agent, repeatable
 
+proxtrace multi --workspace DIR --state ABSOLUTE_PRIVATE_SQLITE --accept-private-state [--port N]
+    Optional multi-agent terminal scheduler (Python 3.10+, cryptography, blake3). Separate pairing,
+    permissions and /pxm1 protocol; folder-only read/create. No shared desktop/browser/commands.
+    PROXTRACE_PYTHON chooses a local Python interpreter. See docs/MULTI-AGENTS.md.
+
 proxtrace policy --workspace DIR [--allow CAP ...] [--deny CAP ...] [--ignore PATTERN ...] [--no-ignore PATTERN ...]
                  [--grant PATH[:read|write|readwrite] ...] [--no-grant PATH ...]
                  [--tool TOOL:auto|ask|deny ...] [--no-tool TOOL ...]
@@ -219,6 +224,7 @@ fn main() {
         Some(flag) if flag.starts_with('-') => finish(open_command(&args)),
         Some("open") => finish(open_command(&args[1..])),
         Some("serve") => finish(serve_command(&args[1..])),
+        Some("multi") => finish(multi_command(&args[1..])),
         Some("policy") => finish(policy_command(&args[1..])),
         Some("settings") => finish(settings_command(&args[1..])),
         Some("forget") => forget_command(&args[1..]),
@@ -309,6 +315,22 @@ fn launcher() -> i32 {
             _ => return 0,
         }
     }
+}
+
+/// The optional scheduler has its own authority domain; never lends the legacy host lease.
+fn multi_command(args: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundled = exe.parent().unwrap_or(Path::new(".")).join("proxtrace_multi.py");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/proxtrace_multi.py");
+    let script = if bundled.is_file() { bundled } else { source };
+    if !script.is_file() {
+        return Err("multi-agent scheduler source missing; use the full archive or source checkout (docs/MULTI-AGENTS.md)".into());
+    }
+    // A local interpreter selected by the human, never a remote request or a shell command string.
+    let python = std::env::var_os("PROXTRACE_PYTHON").unwrap_or_else(|| "python".into());
+    let status = std::process::Command::new(python).arg(script).args(args).status()
+        .map_err(|e| format!("Python 3.10+ and multi-agent dependencies required: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("multi-agent scheduler exited {status}")) }
 }
 
 fn finish(outcome: Result<(), String>) -> i32 {

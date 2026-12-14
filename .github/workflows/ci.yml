@@ -60,7 +60,7 @@ jobs:
       - name: signed reference client unit tests
         run: |
           python3 -m venv target/client-tests
-          target/client-tests/bin/python -m pip install blake3 --disable-pip-version-check
+          target/client-tests/bin/python -m pip install -r clients/requirements-multi.txt --disable-pip-version-check
           target/client-tests/bin/python -m unittest discover -s clients -p 'test_*.py' -v
 
   windows:
@@ -87,6 +87,12 @@ jobs:
       - name: build and selected Windows tests
         shell: pwsh
         run: ./spec/tools/test-windows.ps1
+
+      - name: signed multi-agent clients and real folder effects on Windows
+        shell: pwsh
+        run: |
+          python -m pip install -r clients/requirements-multi.txt --disable-pip-version-check
+          python -m unittest discover -s clients -p 'test_*.py' -v
 
       - name: real isolated UI Automation fixture
         shell: pwsh

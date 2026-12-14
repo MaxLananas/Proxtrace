@@ -313,7 +313,48 @@ def main(argv):
     browser.add_argument("--timeout-ms", type=int, default=180000)
     browser.add_argument("--wait", action="store_true")
 
+    multi = verbs.add_parser("multi", help="separate multi-agent orchestrator: signed /pxm1, not legacy PC authority")
+    multi.add_argument("action", choices=["pair", "resume", "hello", "poll", "claim", "result", "read", "create", "message", "propose"])
+    multi.add_argument("--address", required=True)
+    multi.add_argument("--key", required=True)
+    multi.add_argument("--name")
+    multi.add_argument("--json", default="{}", dest="payload")
+    multi.add_argument("--json-file", help="local UTF-8 JSON request, preferred for Windows quoting")
+    multi.add_argument("--session", help="override separate .multi-session file")
+
     args = parser.parse_args(argv)
+    if args.verb == "multi":
+        seed = load_seed(args.key)
+        state_path = args.key + ".multi-session"
+        payload = json.loads(args.payload)
+        if args.json_file:
+            with open(args.json_file, encoding="utf-8-sig") as handle:
+                payload = json.load(handle)
+        if args.action in {"pair", "resume"}:
+            if args.action == "pair":
+                if not args.name:
+                    parser.error("multi pair requires --name")
+                status, reply = send(args.address, seed, "POST", "/pxm1/pair/begin", json.dumps({"name": args.name}).encode(), "pair")
+                if status != 200:
+                    return show(status, reply)
+                code = input("Private code shown on the local orchestrator (only for this key): ").strip()
+                route, payload = "pair/prove", {"code": code}
+            else:
+                route = "pair/resume"
+            status, reply = send(args.address, seed, "POST", "/pxm1/" + route, json.dumps(payload).encode(), "pair")
+            if status == 200:
+                session = json.loads(reply)["result"]["session"]
+                fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(session)
+            return show(status, reply)
+        session = args.session
+        if not session:
+            with open(state_path, encoding="utf-8") as handle:
+                session = handle.read().strip()
+        status, reply = send(args.address, seed, "POST", "/pxm1/" + args.action, json.dumps(payload, ensure_ascii=True).encode(), session)
+        return show(status, reply)
+
     if args.verb == "browser":
         if args.keep_open:
             if args.wait or args.plan:
@@ -340,7 +381,7 @@ def main(argv):
 
     if args.verb == "keygen":
         seed = os.urandom(32)
-        with open(args.key, "w", encoding="utf-8") as handle:
+        with open(args.key, "x", encoding="utf-8") as handle:
             handle.write(base64.b64encode(seed).decode() + "\n")
         try:
             os.chmod(args.key, 0o600)
