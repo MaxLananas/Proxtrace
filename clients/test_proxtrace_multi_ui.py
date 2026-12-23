@@ -108,6 +108,15 @@ class GuidedTests(unittest.TestCase):
         self.assertIn('/pxm1/client.py', invitation)
         self.assertIn('hashlib.sha256', invitation)
 
+    def test_invitation_token_cannot_be_parsed_as_a_cli_option(self):
+        self.start()
+        with patch('proxtrace_multi_ui.secrets.token_urlsafe', return_value='-leading-dash'):
+            invitation = self.admin_call('invite')[1]['result']['invitation']
+        self.assertIn('--invitation=pxi_-leading-dash', invitation)
+        self.assertIn('pxi_-leading-dash', self.app.board.invitations)
+        seed = b'9' * 32
+        self.assertEqual(self.client(seed, 'pair/begin', {'name': 'CLI safe', 'invitation': 'pxi_-leading-dash'}, True)[0], 200)
+
     def test_request_requires_one_use_invitation_and_key_possession(self):
         self.start()
         seed = b'7' * 32

@@ -1,8 +1,10 @@
+> Nouvelle tranche : [reprise entre les tours Arena, pauses propres et sorties contrôlées](ARENA-HARNESS.md).
+
 # Multi-agents : démarrer sans programmer
 
 ## Installer cette version sur Windows
 
-1. Télécharger **[l’archive Windows complète testée](https://github.com/MaxLananas/Proxtrace/actions/runs/49267662507/artifacts/16741870238)**. Pour les constructions ultérieures, dans l’artefact `proxtrace-multi-agents-windows` de la dernière exécution CI réussie du fork : [ouvrir les téléchargements de test](https://github.com/MaxLananas/Proxtrace/actions/workflows/ci.yml?query=branch%3Aarena%2Fb552d913-proxtrace).
+1. Télécharger **[l’archive Windows complète testée](https://github.com/MaxLananas/Proxtrace/actions/runs/49281131083/artifacts/16749300860)**. Pour les constructions ultérieures, dans l’artefact `proxtrace-multi-agents-windows` de la dernière exécution CI réussie du fork : [ouvrir les téléchargements de test](https://github.com/MaxLananas/Proxtrace/actions/workflows/ci.yml?query=branch%3Aarena%2Fb552d913-proxtrace).
 2. Extraire tous les fichiers : ne pas lancer Proxtrace depuis l’intérieur du ZIP. Garder le dossier `multi-agent` à côté de `proxtrace.exe`. S’il y a un ZIP à l’intérieur du téléchargement GitHub, extraire aussi celui-ci.
 3. Double-cliquer sur `proxtrace.exe`, sans « Exécuter en tant qu’administrateur ».
 4. Sélectionner **Multi-agents**, puis Entrée (ou la touche `m`). L’interface s’ouvre dans le navigateur du PC. Garder la fenêtre Proxtrace ouverte.
@@ -28,7 +30,7 @@ Proxtrace réutilise le composant Cloudflare configuré/installé, ou trouvé su
 
 L’invitation indique à l’agent comment télécharger le client depuis votre application avec vérification de son empreinte, créer sa propre clé dans son environnement et demander l’accès. Ce n’est pas à vous d’exécuter ces commandes. Un agent compatible doit pouvoir exécuter Python, installer sa dépendance et joindre votre URL de tunnel. Si Arena ne permet pas l’une de ces opérations, cette conversation ne peut pas se connecter : Proxtrace ne peut pas lever ces restrictions.
 
-Si l’agent n’attend plus lorsque vous l’autorisez, utiliser **Copier une relance** sur sa carte et coller le texte dans sa conversation. Le nom de l’agent est une étiquette, pas une preuve de confiance : autorisez seulement la demande provoquée par l’invitation que vous venez de transmettre. Une invitation ne permet que de demander l’accès, elle ne donne pas de permission.
+Si l’agent n’attend plus lorsque vous l’autorisez, utiliser **Copier le briefing Arena** sur sa carte et coller le texte dans sa conversation. Le nom de l’agent est une étiquette, pas une preuve de confiance : autorisez seulement la demande provoquée par l’invitation que vous venez de transmettre. Une invitation ne permet que de demander l’accès, elle ne donne pas de permission.
 
 Pour sept agents, répéter le même parcours cinq fois. Pas de configuration supplémentaire.
 
@@ -54,7 +56,7 @@ Lorsque la proposition arrive, cliquer **Relire la répartition**, vérifier les
 
 ### Faire avancer les agents
 
-Si une conversation Arena est inactive, cliquer **Copier une relance** sur sa carte et lui envoyer le texte. Faites-le après l’autorisation, après la création/approbation d’une mission et quand une tâche dépendante devient disponible. Proxtrace ne peut pas réveiller une conversation Arena ni garantir son travail entre deux tours.
+Si une conversation Arena est inactive, cliquer **Copier le briefing Arena** sur sa carte et lui envoyer le texte. Faites-le après l’autorisation, après la création/approbation d’une mission et quand une tâche dépendante devient disponible. Proxtrace ne peut pas réveiller une conversation Arena ni garantir son travail entre deux tours.
 
 Le panneau montre les tâches en attente, en cours, bloquées, interrompues et les résultats réellement reçus. **Lire le récapitulatif** rassemble les réponses et reçus de fichiers. « J’ai vérifié ces résultats » enregistre votre acceptation, ce n’est pas une vérification automatique de qualité.
 

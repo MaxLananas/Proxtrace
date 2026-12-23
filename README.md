@@ -1,3 +1,5 @@
+> **Harness Arena-first** : reprise en un appel, checkpoints persistants, pause propre entre les tours, fichiers de sortie contrôlés et nouveau Mission Control. [Utilisation et garanties réelles](docs/ARENA-HARNESS.md). Aucun réveil automatique de conversation ni partage bureau fictif.
+
 > **Nouveau parcours simple Multi-agents** : ouvrir Proxtrace → Multi-agents → choisir un dossier → Ajouter un agent. L’archive Windows complète embarque le composant : aucun Python à installer sur le PC. [Guide sans programmation](docs/MULTI-AGENTS-SIMPLE.md) · [Validation et limites](docs/MULTI-AGENTS-SIMPLE-VALIDATION.md).
 
 > **Multi-agents (optionnel)** : orchestrateur local signé, identités et permissions séparées, tâches/tentatives, résultats persistés et ressources exclusives. Tranche dossier read/create réellement testée à sept clients ; commandes/bureau/navigateur multi-agents non exposés. [Lancer deux puis sept agents](docs/MULTI-AGENTS.md) · [Validation et limites Arena](docs/MULTI-AGENTS-VALIDATION.md).

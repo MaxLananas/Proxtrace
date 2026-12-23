@@ -33,6 +33,8 @@ def run():
                 return json.load(response)['result']
         try:
             assert b'Multi-agents' in urllib.request.urlopen(base, timeout=5).read()
+            assert b'--mint' in urllib.request.urlopen(base + '/app.css', timeout=5).read()
+            assert b'renderHarness' in urllib.request.urlopen(base + '/app.js', timeout=5).read()
             ask('start', {'folder': str(root), 'consent': True})
             worker = 'http://127.0.0.1:%d' % app.worker.server_port
             app.public_url, app.tunnel_state = worker, 'pret'
@@ -61,10 +63,15 @@ def run():
                 if i == 1:
                     assert len(ask('state')['agents']) == 2
             result = ask('plan', {'plan': {'objective': 'Creer sept vrais livrables', 'tasks': [
-                {'id': str(i), 'title': 'Resultat %d' % i, 'agent': a, 'resources': ['file:resultat%d.md' % i]}
+                {'id': str(i), 'title': 'Resultat %d' % i, 'agent': a, 'resources': ['file:resultat%d.md' % i], 'outputs': ['resultat%d.md' % i]}
                 for i, a in enumerate(agents)]}})
             for i in range(7):
-                task = call(i, 'claim')['task']
+                task = call(i, 'turn')['task']
+                old_attempt = task['attempt']
+                call(i, 'yield', {'task': task['id'], 'attempt': task['attempt'], 'seq': 1,
+                                   'summary': 'Prepared my text', 'next_step': 'Create the assigned output'})
+                task = call(i, 'turn')['task']
+                assert task['attempt'] != old_attempt and task['checkpoint']['content']['summary'] == 'Prepared my text'
                 call(i, 'create', {'task': task['id'], 'attempt': task['attempt'],
                                    'operation': 'create-%d' % i, 'path': 'resultat%d.md' % i, 'text': 'Travail reel %d' % i})
                 call(i, 'result', {'task': task['id'], 'attempt': task['attempt'], 'result': 'Livrable %d cree et relu' % i})
