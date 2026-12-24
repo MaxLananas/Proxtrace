@@ -96,20 +96,28 @@ jobs:
           $zip = "proxtrace-x86_64-pc-windows-msvc.zip"
           $hash = Get-Content "$zip.sha256"
           $exe_hash = Get-Content "proxtrace.exe.sha256"
-          $notes = @"
-          Built from ${{ github.sha }} on ${{ github.ref_name }}.
+          # A single-quoted here-string, then plain substitution. In a double-quoted one the backtick is PowerShell's
+          # escape character, and the notes of 2.2.9 came out with their code fence reduced to one stray backtick and
+          # the two hashes wrapped in what was left. `--notes-file` keeps the text away from the command line's own
+          # quoting as well, which is the other half of the same mistake.
+          $notes = @'
+          Built from __SHA__ on __TAG__.
 
           The archive:
 
-          ``$hash``
+          ```
+          __ARCHIVE__
+          ```
 
-          The program on its own, which is what ``proxtrace update`` fetches:
+          The program on its own, which is what `proxtrace update` fetches:
 
-          ``$exe_hash``
+          ```
+          __EXE__
+          ```
 
           The hashes are what they are: proof the file did not change in transit, and not a signature. The signature
-          is a separate file, ``latest.json``, which names this version and the blake3 of ``proxtrace.exe`` and is
-          signed by the release key. ``proxtrace update`` reads it before it reads the program.
+          is a separate file, `latest.json`, which names this version and the blake3 of `proxtrace.exe` and is
+          signed by the release key. `proxtrace update` reads it before it reads the program.
 
           **This workflow cannot sign, on purpose.** The private half of the release key is not a secret in this
           repository, and a build machine that can sign is a build machine that can be made to sign anything. Signing
@@ -118,18 +126,23 @@ jobs:
           ```
           cargo run --release --example sign_manifest -- \
             --exe proxtrace.exe --version $env:PROXTRACE_VERSION --key <key file> --notes "..."
-          gh release upload "${{ github.ref_name }}" latest.json
+          gh release upload __TAG__ latest.json
           ```
 
           A release published without that file is not a release 2.0.0 will install: it says so and stops, rather than
           taking something unsigned.
-          "@
+          '@
+          $notes = $notes.Replace('__SHA__', $env:GITHUB_SHA)
+          $notes = $notes.Replace('__TAG__', $env:GITHUB_REF_NAME)
+          $notes = $notes.Replace('__ARCHIVE__', $hash)
+          $notes = $notes.Replace('__EXE__', $exe_hash)
+          Set-Content -Path 'release-notes.md' -Value $notes -Encoding utf8
           # A version below 1.0 is a pre-release, because it is one: the README says which phases are built and
           # which are not, and a release page that did not say so would be the one place the project overstated
           # itself.
           $flags = @()
           if ($env:PROXTRACE_VERSION.StartsWith("0.")) { $flags += "--prerelease" }
-          gh release create "${{ github.ref_name }}" $zip "$zip.sha256" proxtrace.exe proxtrace.exe.sha256 `
-            --title "Proxtrace ${{ github.ref_name }}" `
-            --notes $notes `
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" proxtrace.exe proxtrace.exe.sha256 `
+            --title "Proxtrace $env:GITHUB_REF_NAME" `
+            --notes-file release-notes.md `
             --verify-tag @flags
