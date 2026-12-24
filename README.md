@@ -116,7 +116,8 @@ before you run it on a machine that matters.
 
 ## Status
 
-1.8.6. All six phases are built, 499 tests pass with no warnings and one more is opt-in, and the app runs.
+2.2.9. All six phases are built, the whole suite passes on Linux and Windows with a warning treated as a failure, one
+more test is opt-in because it needs the internet, and the app runs.
 
 **Works today.** A folder is opened and jailed, with ignore patterns and folders lent to one session. An agent
 pairs with a code you read out, and is refused until it does. Signed, replay-protected requests read, list,
