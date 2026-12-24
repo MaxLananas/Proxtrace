@@ -334,6 +334,21 @@ public `trycloudflare.com` address, pairs an agent by reading the code off the o
 through that address and is refused a path outside it. It needs the internet, so it is `#[ignore]`d; the command to
 run it is in the file.
 
+## Download
+
+The built Windows program is on the [releases page](https://github.com/MaxLananas/Proxtrace/releases/latest), which is
+also where the hashes are. Nothing here is compiled on the machine of whoever wants to run it.
+
+| File | What it is |
+|---|---|
+| `proxtrace-x86_64-pc-windows-msvc.zip` | Unpack it and run `proxtrace.exe`. The archive holds the program, the seven `px-*.exe` tools beside it, the multi-agent runtime, the clients, the documents and the spec. |
+| `proxtrace.exe` | The program on its own. The seven tools are separate programs, so this file alone gives a session the folder and its own file operations, and no tools. |
+| `*.sha256` | The SHA-256 of the file named beside it. It says the download arrived unchanged; it does not say who built it. |
+
+The executable carries an icon and the four version strings Explorer shows, and no code signature, because signing a
+Windows binary needs a certificate this project does not have. SmartScreen will ask once, and saying so here is more
+honest than a download page that pretends otherwise.
+
 ## Building
 
 Rust 1.85.1 or newer, pinned by `rust-toolchain.toml`.
